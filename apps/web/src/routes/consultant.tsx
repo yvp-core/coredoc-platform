@@ -1,6 +1,6 @@
 import { type UseQueryResult, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { ChevronLeft, LogOut, TriangleAlert } from 'lucide-react';
+import { ChevronLeft, Info, LogOut, TriangleAlert } from 'lucide-react';
 import { type ReactNode, useEffect, useRef } from 'react';
 
 import { ApiError } from '@/api/client';
@@ -20,7 +20,7 @@ import { Button } from '@/components/ui/button';
 import { QuestionRecord, When } from '@/features/consultant/QuestionRecord';
 import { hasAdminAccess } from '@/lib/roles';
 
-import { BrandMark, findWorkspace, useLogout } from './workspace';
+import { findWorkspace, useLogout } from './workspace';
 
 const UNTITLED = 'Untitled run';
 
@@ -38,10 +38,20 @@ function plural(n: number, one: string, many: string): string {
   return n === 1 ? `1 ${one}` : `${n} ${many}`;
 }
 
+const H1 = 'text-[22px] font-semibold leading-tight tracking-[-0.02em] text-ink-1 focus:outline-none';
+
+function EmptyBox({ children }: { children: ReactNode }) {
+  return (
+    <div className="rounded-xl border border-dashed border-axis bg-surface px-6 py-10 text-center text-[14px] text-ink-2">
+      {children}
+    </div>
+  );
+}
+
 function RunBadge({ open, unanswered }: { open: number; unanswered: number }) {
   if (open > 0) {
     return (
-      <Badge variant="warn">
+      <Badge variant="warn" className="font-medium">
         <span aria-hidden="true">{open} waiting</span>
         <span className="sr-only">{plural(open, 'question waits', 'questions wait')} for an answer</span>
       </Badge>
@@ -49,7 +59,7 @@ function RunBadge({ open, unanswered }: { open: number; unanswered: number }) {
   }
   if (unanswered > 0) {
     return (
-      <Badge variant="err">
+      <Badge variant="err" className="font-medium">
         <span aria-hidden="true">{unanswered} unanswered</span>
         <span className="sr-only">{plural(unanswered, 'question was', 'questions were')} closed without an answer</span>
       </Badge>
@@ -78,7 +88,7 @@ function RunsPanel({
       {list.runs.length === 0 ? (
         <EmptyNote>{offset === 0 ? 'No runs yet.' : 'No older runs.'}</EmptyNote>
       ) : (
-        <ul className="flex flex-col gap-0.5 px-2">
+        <ul className="flex flex-col gap-1">
           {list.runs.map((run) => {
             const current = run.id === selected;
             return (
@@ -88,15 +98,19 @@ function RunsPanel({
                   params={{ slug }}
                   search={{ run: run.id, offset: offset || undefined }}
                   aria-current={current ? 'page' : undefined}
-                  className={`flex flex-col gap-0.5 rounded-lg px-2.5 py-2 transition-colors ${
-                    current ? 'bg-brand-wash text-brand-text' : 'text-ink-2 hover:bg-surface-2'
+                  className={`flex min-h-11 flex-col gap-1 rounded-[10px] border px-3 py-2.5 transition-colors ${
+                    current ? 'border-brand/45 bg-brand-wash' : 'border-transparent hover:bg-surface-2'
                   }`}
                 >
                   <span className="flex items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate text-[13.5px] text-ink-1">{run.name ?? UNTITLED}</span>
+                    <span
+                      className={`min-w-0 flex-1 truncate text-[14px] text-ink-1 ${current ? 'font-semibold' : 'font-medium'}`}
+                    >
+                      {run.name ?? UNTITLED}
+                    </span>
                     <RunBadge open={run.openQuestions} unanswered={run.unansweredQuestions} />
                   </span>
-                  <span className="text-[12.5px] text-ink-4">
+                  <span className="text-[12px] text-ink-3">
                     Updated <When iso={run.updatedAt} />
                   </span>
                 </Link>
@@ -106,28 +120,26 @@ function RunsPanel({
         </ul>
       )}
       {(offset > 0 || list.nextOffset !== null) && (
-        <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border-soft px-4 py-3">
-          <span aria-live="polite" className="num text-[12.5px] text-ink-4">
+        <div className="mt-auto flex items-center gap-2 border-t border-border-soft px-2 pt-3">
+          <span aria-live="polite" className="num flex-1 text-[12px] text-ink-3">
             {list.runs.length > 0 ? `Runs ${offset + 1}–${offset + list.runs.length}` : ''}
           </span>
-          <span className="flex gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={offset === 0}
-              onClick={() => page(Math.max(0, offset - CONSULTANT_RUN_LIST_LIMIT))}
-            >
-              Newer
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={list.nextOffset === null}
-              onClick={() => list.nextOffset !== null && page(list.nextOffset)}
-            >
-              Older
-            </Button>
-          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={offset === 0}
+            onClick={() => page(Math.max(0, offset - CONSULTANT_RUN_LIST_LIMIT))}
+          >
+            Newer
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={list.nextOffset === null}
+            onClick={() => list.nextOffset !== null && page(list.nextOffset)}
+          >
+            Older
+          </Button>
         </div>
       )}
     </>
@@ -147,39 +159,34 @@ function RunView({ data }: { data: ConsultantRunQuestions }) {
 
   return (
     <>
-      <div className="min-w-0">
-        <div className="text-[12px] uppercase tracking-[0.06em] text-ink-4">Coredoc Cloud</div>
-        <h1
-          ref={heading}
-          tabIndex={-1}
-          className="mt-0.5 break-words text-[22px] font-medium leading-tight tracking-[-0.02em] text-ink-1"
-        >
+      <div className="flex min-w-0 flex-col gap-1">
+        <h1 ref={heading} tabIndex={-1} className={`break-words ${H1}`}>
           {data.run.name ?? UNTITLED}
         </h1>
-        <div className="mt-[3px] text-[13.5px] text-ink-3">
+        <p className="text-[13.5px] text-ink-2">
           Started <When iso={data.run.createdAt} />
-        </div>
-      </div>
-      {data.records.length === 0 ? (
-        <EmptyNote>No questions on this run yet.</EmptyNote>
-      ) : (
-        <>
-          {open.length > 0 ? (
-            <a href={`#q-${open[0]!.requestId}`} className="text-[13.5px] text-ink-2 hover:underline">
+        </p>
+        {data.records.length > 0 &&
+          (open.length > 0 ? (
+            <a
+              href={`#q-${open[0]!.requestId}`}
+              className="mt-1.5 self-start text-[13.5px] font-medium text-warn-text underline-offset-2 hover:underline"
+            >
               {plural(open.length, 'question waits', 'questions wait')} for an answer
             </a>
           ) : unanswered > 0 ? (
-            <p className="flex items-center gap-1.5 text-[13.5px] text-danger-text">
+            <p className="mt-1.5 flex items-center gap-1.5 text-[13.5px] font-medium text-danger-text">
               <TriangleAlert className="size-3.5 shrink-0" aria-hidden="true" />
               {plural(unanswered, 'question was', 'questions were')} closed without an answer
             </p>
           ) : (
-            <p className="text-[13.5px] text-ink-2">No open questions</p>
-          )}
-          {data.records.map((record) => (
-            <QuestionRecord key={record.requestId} record={record} />
+            <p className="mt-1.5 text-[13.5px] font-medium text-ink-2">No open questions</p>
           ))}
-        </>
+      </div>
+      {data.records.length === 0 ? (
+        <EmptyBox>No questions on this run yet.</EmptyBox>
+      ) : (
+        data.records.map((record) => <QuestionRecord key={record.requestId} record={record} />)
       )}
     </>
   );
@@ -190,11 +197,7 @@ function NoAccess({ email, workspaceName }: { email: string; workspaceName: stri
   return (
     <main className="flex min-h-screen items-center justify-center bg-ground px-4">
       <div className="w-full max-w-sm rounded-xl border border-border bg-surface p-8 shadow-card">
-        <div className="flex items-center justify-center gap-2.5">
-          <BrandMark className="size-7 shrink-0" />
-          <span className="text-[15px] font-medium tracking-[-0.01em]">CoreDoc</span>
-        </div>
-        <h1 className="mt-5 text-center text-[18px] font-medium tracking-[-0.02em]">No access to this page</h1>
+        <h1 className="text-center text-[18px] font-medium tracking-[-0.02em]">No access to this page</h1>
         <p className="mt-2 text-center text-[13.5px] text-ink-3">
           You are signed in as <span className="text-ink-1">{email}</span>, but your access to {workspaceName} has
           changed. Reload to see what you can open now, or ask a workspace admin.
@@ -227,13 +230,9 @@ function ConsultantLayout({ workspace, email }: { workspace: Workspace; email: s
   }
 
   return (
-    <div className="flex h-screen flex-col bg-ground text-ink-1">
-      <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-border bg-surface px-4">
-        <div className="flex items-center gap-2 pr-1">
-          <BrandMark className="size-6 shrink-0" />
-          <span className="text-[14.5px] font-medium tracking-[-0.01em]">CoreDoc</span>
-        </div>
-        <span className="truncate text-[13.5px] text-ink-2">{workspace.name}</span>
+    <div className="flex h-dvh flex-col bg-ground text-ink-1">
+      <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-border bg-surface pr-1 pl-4">
+        <span className="min-w-0 truncate text-[15px] font-medium tracking-[-0.01em]">{workspace.name}</span>
         <div className="flex-1" />
         <span className="hidden max-w-[240px] truncate text-[13px] text-ink-3 sm:block">{email}</span>
         <button
@@ -241,16 +240,22 @@ function ConsultantLayout({ workspace, email }: { workspace: Workspace; email: s
           aria-label="Log out"
           title="Log out"
           onClick={logout}
-          className="grid size-8 shrink-0 place-items-center rounded-lg text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink-1"
+          className="grid size-11 shrink-0 place-items-center rounded-lg text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink-1"
         >
-          <LogOut className="size-3.5" />
+          <LogOut className="size-4" aria-hidden="true" />
         </button>
       </header>
 
       {hasAdminAccess(workspace.role) && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-blue-wash px-4 py-2 text-[13px] text-blue">
-          <span>Preview: this is what consultants see in this workspace.</span>
-          <Link to="/w/$slug" params={{ slug }} className="underline">
+        <div
+          role="note"
+          className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-border bg-blue-wash px-4 py-2.5 text-[13px] text-blue"
+        >
+          <span className="flex flex-1 items-center gap-2">
+            <Info className="size-[15px] shrink-0" aria-hidden="true" />
+            Preview: this is what consultants see in this workspace.
+          </span>
+          <Link to="/w/$slug" params={{ slug }} className="font-medium underline underline-offset-2">
             Back to the workspace
           </Link>
         </div>
@@ -259,38 +264,37 @@ function ConsultantLayout({ workspace, email }: { workspace: Workspace; email: s
       <div className="flex min-h-0 flex-1">
         <nav
           aria-label="Runs"
-          className={`${run ? 'hidden md:flex' : 'flex'} w-full shrink-0 flex-col overflow-y-auto border-r border-border bg-surface md:w-[300px]`}
+          className={`${run ? 'hidden md:flex' : 'flex'} w-full shrink-0 flex-col gap-3 overflow-y-auto border-r border-border bg-surface px-3 py-4 md:w-[300px]`}
         >
-          <div className="px-4 pt-4 pb-2 text-[11.5px] uppercase tracking-[0.04em] text-ink-4">Runs</div>
-          <div className="flex min-h-0 flex-1 flex-col">
-            <KeepLoaded query={runs}>
-              {(list) => <RunsPanel slug={slug} list={list} selected={run} offset={offset} />}
-            </KeepLoaded>
-          </div>
+          <h2 className="px-2 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-ink-3">Runs</h2>
+          <KeepLoaded query={runs}>
+            {(list) => <RunsPanel slug={slug} list={list} selected={run} offset={offset} />}
+          </KeepLoaded>
         </nav>
 
-        <main className={`${run ? 'flex' : 'hidden md:flex'} min-w-0 flex-1 overflow-y-auto`}>
-          <div className="mx-auto flex w-full max-w-[80ch] flex-col gap-4 p-4 sm:p-6">
+        {/* A block scroller, not a flex row: as a flex item the column would be held to the viewport height. */}
+        <main className={`${run ? 'block' : 'hidden md:block'} min-w-0 flex-1 overflow-y-auto`}>
+          <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 p-4 sm:p-6">
             {run && (
               <Link
                 to="/consultant/$slug"
                 params={{ slug }}
                 search={{ offset: offset || undefined }}
-                className="inline-flex items-center gap-1 text-[13px] text-ink-3 hover:text-ink-1 md:hidden"
+                className="-my-1 inline-flex min-h-11 items-center gap-1 self-start text-[13.5px] text-ink-2 hover:text-ink-1 md:hidden"
               >
-                <ChevronLeft className="size-3.5" aria-hidden="true" />
+                <ChevronLeft className="size-4" aria-hidden="true" />
                 All runs
               </Link>
             )}
             {!run ? (
               <>
-                <h1 className="text-[22px] font-medium leading-tight tracking-[-0.02em] text-ink-1">Runs</h1>
-                <EmptyNote>Choose a run to see its questions.</EmptyNote>
+                <h1 className={H1}>Runs</h1>
+                <EmptyBox>Choose a run to see its questions.</EmptyBox>
               </>
             ) : isStatus(questions.error, 404) ? (
               <>
-                <h1 className="text-[22px] font-medium leading-tight tracking-[-0.02em] text-ink-1">Runs</h1>
-                <EmptyNote>This run is not available. Choose another run from the list.</EmptyNote>
+                <h1 className={H1}>Runs</h1>
+                <EmptyBox>This run is not available. Choose another run from the list.</EmptyBox>
               </>
             ) : (
               <KeepLoaded query={questions}>{(data) => <RunView data={data} />}</KeepLoaded>
@@ -306,6 +310,18 @@ export function ConsultantPage() {
   const { slug } = useParams({ from: '/consultant/$slug' });
   const { data: me } = useSuspenseQuery(meQueryOptions);
   const workspace = findWorkspace(me, slug);
+  const workspaceName = workspace?.name;
+
+  // The page carries no product name: the tab shows the workspace while it is open.
+  useEffect(() => {
+    if (!workspaceName) return;
+    const previous = document.title;
+    document.title = workspaceName;
+    return () => {
+      document.title = previous;
+    };
+  }, [workspaceName]);
+
   // Unreachable in practice: the route guard redirects an unknown slug.
   if (!workspace) return null;
   return <ConsultantLayout workspace={workspace} email={me.user.email} />;

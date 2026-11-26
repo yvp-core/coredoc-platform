@@ -1,9 +1,9 @@
-import { Check, TriangleAlert } from 'lucide-react';
+import { Check, Clock, TriangleAlert } from 'lucide-react';
 import { useId } from 'react';
 
 import type { ConsultantQuestionRecord } from '@/api/queries/consultant-runs';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardBody, CardHead } from '@/components/ui/card';
+import { Card } from '@/components/ui/card';
 import type { AskedQuestion, QuestionAnswer } from '@/features/agent-runs/types';
 import { IntentMarkdown } from '@/features/intent/intent-markdown';
 import { formatRelativeTime } from '@/lib/time';
@@ -16,19 +16,23 @@ export function When({ iso }: { iso: string }) {
   );
 }
 
-const TITLE: Record<ConsultantQuestionRecord['state'], string> = {
-  open: 'Waiting for an answer',
-  answered: 'Answered',
-  cancelled: 'Closed without an answer',
-};
+const STATE = {
+  open: { label: 'Waiting for an answer', variant: 'warn', Icon: Clock },
+  answered: { label: 'Answered', variant: 'ok', Icon: Check },
+  cancelled: { label: 'Closed without an answer', variant: 'err', Icon: TriangleAlert },
+} as const;
 
 function QuestionBlock({ question, answer }: { question: AskedQuestion; answer: QuestionAnswer | undefined }) {
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-ink-1">
-        <Badge variant="neutral">{question.header}</Badge>
-        <IntentMarkdown inline noRemote text={question.question} />
-        {question.multiSelect && <span className="text-[12px] text-ink-4">Any number can be chosen</span>}
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col items-start gap-2">
+        <span className="rounded-md bg-border-soft px-2 py-0.5 text-[11.5px] font-medium text-ink-2">
+          {question.header}
+        </span>
+        <h2 className="text-[15px] font-medium leading-[1.45] text-ink-1">
+          <IntentMarkdown inline noRemote text={question.question} />
+        </h2>
+        {question.multiSelect && <span className="text-[12px] text-ink-3">Any number can be chosen</span>}
       </div>
       <ul aria-label={`Options: ${question.header}`} className="flex flex-col gap-2">
         {question.options.map((option, index) => {
@@ -37,40 +41,51 @@ function QuestionBlock({ question, answer }: { question: AskedQuestion; answer: 
             <li
               // biome-ignore lint/suspicious/noArrayIndexKey: options are a fixed list and their labels can repeat.
               key={index}
-              className={`grid grid-cols-[16px_minmax(0,1fr)] gap-2 rounded-lg border px-3 py-2 text-[13.5px] ${
-                chosen ? 'border-brand bg-brand-wash' : 'border-border-soft'
+              className={`flex gap-2.5 rounded-[10px] border px-3 py-2.5 ${
+                chosen ? 'border-brand/45 bg-brand-wash' : 'border-border-soft bg-surface'
               }`}
             >
-              <span className="pt-0.5">
-                {chosen && <Check className="size-4 text-brand-text" aria-hidden="true" />}
+              <span
+                aria-hidden="true"
+                className={`mt-px grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] ${
+                  chosen ? 'border-brand-text bg-brand-text text-white' : 'border-ink-4 bg-surface'
+                }`}
+              >
+                {chosen && <Check className="size-[11px]" strokeWidth={3.5} />}
               </span>
-              <span className="flex min-w-0 flex-col gap-1">
-                <span className="flex flex-wrap items-center gap-2 text-ink-1">
-                  {option.label}
-                  {chosen && <Badge variant="ok">Chosen</Badge>}
-                </span>
-                <span className="text-ink-3">{option.description}</span>
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[13.5px] font-medium text-ink-1">{option.label}</span>
+                  {chosen && (
+                    <Badge variant="ok" className="font-medium">
+                      Chosen
+                    </Badge>
+                  )}
+                </div>
+                <span className="text-[13.5px] leading-[1.45] text-ink-2">{option.description}</span>
                 {option.preview && (
                   // Agent-written, so shown as text; whitespace-pre keeps aligned columns, scrolling sideways in the box.
                   <section
                     // biome-ignore lint/a11y/noNoninteractiveTabindex: the keyboard needs focus to scroll the preview.
                     tabIndex={0}
                     aria-label={`Example for ${option.label}`}
-                    className="overflow-x-auto rounded-md bg-surface-2"
+                    className="mt-1 overflow-x-auto rounded-lg border border-border-soft bg-surface-2"
                   >
-                    <pre className="whitespace-pre p-2 font-mono text-[12px] text-ink-2">{option.preview}</pre>
+                    <pre className="w-max whitespace-pre px-3 py-2.5 font-mono text-[12px] leading-[1.55] text-ink-2">
+                      {option.preview}
+                    </pre>
                   </section>
                 )}
-              </span>
+              </div>
             </li>
           );
         })}
       </ul>
       {answer?.other && (
-        <p className="pl-[42px] text-[13.5px]">
-          <span className="text-ink-3">Own answer: </span>
-          <span className="text-ink-1">{answer.other}</span>
-        </p>
+        <div className="flex flex-col gap-1 rounded-[10px] border border-brand/30 bg-brand-wash px-3 py-2.5">
+          <span className="text-[11.5px] font-medium text-brand-text">Own answer</span>
+          <span className="text-[13.5px] leading-[1.45] text-ink-1">{answer.other}</span>
+        </div>
       )}
     </div>
   );
@@ -78,39 +93,31 @@ function QuestionBlock({ question, answer }: { question: AskedQuestion; answer: 
 
 export function QuestionRecord({ record }: { record: ConsultantQuestionRecord }) {
   const titleId = useId();
+  const state = STATE[record.state];
   return (
     <Card>
-      <article id={`q-${record.requestId}`} aria-labelledby={titleId}>
-        <CardHead
-          title={<span id={titleId}>{TITLE[record.state]}</span>}
-          sub={
-            record.state === 'answered' && record.answeredAt ? (
+      <article id={`q-${record.requestId}`} aria-labelledby={titleId} className="scroll-mt-4">
+        <div className="flex flex-wrap items-center gap-2 border-b border-border-soft bg-surface-2 px-4 py-2.5">
+          <Badge variant={state.variant} className="gap-1.5 px-[9px] py-[3px] text-[12px] font-medium">
+            <state.Icon className="size-3" strokeWidth={3} aria-hidden="true" />
+            <span id={titleId}>{state.label}</span>
+          </Badge>
+          <span className="ml-auto text-[12px] text-ink-3">
+            Asked <When iso={record.askedAt} />
+            {record.state === 'answered' && record.answeredAt && (
               <>
-                Asked <When iso={record.askedAt} /> · answered <When iso={record.answeredAt} />
+                {' · answered '}
+                <When iso={record.answeredAt} />
               </>
-            ) : (
-              <>
-                Asked <When iso={record.askedAt} />
-              </>
-            )
-          }
-          right={
-            record.state === 'open' ? (
-              <Badge variant="warn">Open</Badge>
-            ) : record.state === 'cancelled' ? (
-              <Badge variant="err">
-                <TriangleAlert className="size-3" aria-hidden="true" />
-                Closed without an answer
-              </Badge>
-            ) : null
-          }
-        />
-        <CardBody className="flex flex-col gap-4">
+            )}
+          </span>
+        </div>
+        <div className="flex flex-col gap-5 p-4">
           {record.questions.map((question, index) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: questions are a fixed list and their text can repeat.
             <QuestionBlock key={index} question={question} answer={record.answers?.[index]} />
           ))}
-        </CardBody>
+        </div>
       </article>
     </Card>
   );

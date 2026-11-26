@@ -246,11 +246,23 @@ describe('consultant page', () => {
 
     const articles = screen.getAllByRole('article');
     expect(articles.map((article) => article.id)).toEqual(['q-r-open', 'q-r-answered', 'q-r-cancelled']);
-    expect(screen.getByRole('article', { name: 'Waiting for an answer' })).toHaveTextContent('Open');
     expect(screen.getByRole('article', { name: 'Waiting for an answer' })).toHaveTextContent('CSV (Recommended)');
+    // Each record head carries a state pill: text, an icon and the state's tint, so colour is never the only signal.
+    for (const [state, tint] of [
+      ['Waiting for an answer', 'bg-warn-wash'],
+      ['Answered', 'bg-brand-wash'],
+      ['Closed without an answer', 'bg-danger-wash'],
+    ] as const) {
+      const pill = within(screen.getByRole('article', { name: state })).getByText(state).parentElement!;
+      expect(pill).toHaveClass(tint);
+      expect(pill.querySelector('svg')).not.toBeNull();
+    }
 
     const answered = screen.getByRole('article', { name: 'Answered' });
     expect(answered).toHaveTextContent('Asked yesterday · answered yesterday');
+    expect(
+      within(answered).getByRole('heading', { level: 2, name: 'How should partial units round?' }),
+    ).toBeInTheDocument();
     const rounding = within(answered).getByRole('list', { name: 'Options: Rounding' });
     const [up, down] = within(rounding).getAllByRole('listitem');
     expect(within(up!).getByText('Chosen')).toBeInTheDocument();
@@ -263,14 +275,10 @@ describe('consultant page', () => {
     expect(text?.textContent).toBe('In     Out\n7.05   7.25');
     expect(within(answered).getByText('Any number can be chosen')).toBeInTheDocument();
     expect(within(answered).getByText('Only on weekdays').parentElement).toHaveTextContent(
-      'Own answer: Only on weekdays',
+      /^Own answerOnly on weekdays$/,
     );
 
     const cancelled = screen.getByRole('article', { name: 'Closed without an answer' });
-    const mark = within(cancelled)
-      .getAllByText('Closed without an answer')
-      .find((element) => element.classList.contains('bg-danger-wash'));
-    expect(mark?.querySelector('svg')).not.toBeNull();
     expect(within(cancelled).queryByText('Chosen')).toBeNull();
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByRole('textbox')).toBeNull();
@@ -357,6 +365,46 @@ describe('consultant page', () => {
       `${LIST_PATH}/${RUN_C}/questions`,
       `${LIST_PATH}?limit=50&offset=0`,
     ]);
+  });
+});
+
+function brandMentions(): string[] {
+  const found = [document.title, document.body.textContent ?? ''].filter((text) => /coredoc/i.test(text));
+  for (const element of document.body.querySelectorAll('[aria-label],[title],[alt]')) {
+    for (const name of ['aria-label', 'title', 'alt']) {
+      const value = element.getAttribute(name);
+      if (value && /coredoc/i.test(value)) found.push(`${name}=${value}`);
+    }
+  }
+  return found;
+}
+
+describe('consultant page without the product name', () => {
+  it('names the tab after the workspace and restores the previous title on leaving', async () => {
+    otherReadsAllowed = true;
+    role = 'admin';
+    document.title = 'Coredoc Cloud';
+    const router = mount(`/consultant/acme?run=${RUN_A}`);
+    await screen.findByRole('heading', { level: 1, name: 'Export settings' });
+    expect(document.title).toBe('Acme');
+
+    fireEvent.click(screen.getByRole('link', { name: 'Back to the workspace' }));
+    await landsOn(router, '/w/acme');
+    await waitFor(() => expect(document.title).toBe('Coredoc Cloud'));
+  });
+
+  it.each(['consultant', 'admin'])('shows no product name to a %s, in text or attributes', async (viewer) => {
+    role = viewer;
+    document.title = 'Coredoc Cloud';
+    mount(`/consultant/acme?run=${RUN_A}`);
+    await screen.findByRole('heading', { level: 1, name: 'Export settings' });
+    expect(brandMentions()).toEqual([]);
+
+    cleanup();
+    questionsStatus = 403;
+    mount(`/consultant/acme?run=${RUN_A}`);
+    await screen.findByRole('heading', { level: 1, name: 'No access to this page' });
+    expect(brandMentions()).toEqual([]);
   });
 });
 
