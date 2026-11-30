@@ -34,7 +34,8 @@ export function RunNotifications({ wsId, slug, userId }: { wsId: string; slug: s
   });
 
   useEffect(() => {
-    if (!data) return;
+    // The runs page fills this shared query even while ours is disabled.
+    if (!data || permission !== 'granted') return;
     // The first load only records what is already waiting.
     const fresh = seen.current ? newlyWaiting(seen.current, data.runs, userId) : [];
     seen.current = new Map(data.runs.map((run) => [run.id, run.status]));
@@ -51,7 +52,7 @@ export function RunNotifications({ wsId, slug, userId }: { wsId: string; slug: s
         notification.close();
       };
     }
-  }, [data, userId, slug, navigate]);
+  }, [data, permission, userId, slug, navigate]);
 
   if (permission !== 'default') return null;
   return (
