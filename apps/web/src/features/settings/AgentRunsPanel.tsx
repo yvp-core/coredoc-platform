@@ -489,6 +489,9 @@ function SettingsForm({ wsId, settings }: { wsId: string; settings: AgentRunSett
   const [startedRuns, setStartedRuns] = useState(String(settings.maxStartedRuns));
   const [repositories, setRepositories] = useState(String(settings.maxRepositories));
   const [model, setModel] = useState(settings.model ?? '');
+  const [autoChecks, setAutoChecks] = useState(settings.autoContinueChecks.join(', '));
+  const [autoOnReview, setAutoOnReview] = useState(settings.autoContinueOnReview);
+  const [autoMax, setAutoMax] = useState(String(settings.maxAutoContinuations));
   const save = useMutation({
     mutationFn: updateAgentRunSettings,
     onSuccess: (next) => queryClient.setQueryData(agentRunSettingsQueryOptions(wsId).queryKey, next),
@@ -512,6 +515,12 @@ function SettingsForm({ wsId, settings }: { wsId: string; settings: AgentRunSett
           waitingLimitSeconds: Math.round(Number(waitingDays) * DAY),
           maxStartedRuns: Number(startedRuns),
           maxRepositories: Number(repositories),
+          autoContinueChecks: autoChecks
+            .split(',')
+            .map((pattern) => pattern.trim())
+            .filter(Boolean),
+          autoContinueOnReview: autoOnReview,
+          maxAutoContinuations: Number(autoMax),
           model: model.trim() || null,
           // The server refuses a named member who has left, so an untouched map is not resent.
           ...(accessChanged ? { workflowAccess } : {}),
@@ -605,6 +614,32 @@ function SettingsForm({ wsId, settings }: { wsId: string; settings: AgentRunSett
           onChange={(e) => setModel(e.target.value)}
         />
       </div>
+      <fieldset className="flex flex-col gap-2">
+        <legend className="text-[13px] text-ink-3">
+          Continue a delivered run by itself, from what its pull requests show
+        </legend>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="agent-runs-auto-checks">Checks whose failure continues the run</Label>
+          <Input
+            id="agent-runs-auto-checks"
+            value={autoChecks}
+            placeholder="test*, lint — empty: none"
+            onChange={(e) => setAutoChecks(e.target.value)}
+          />
+        </div>
+        <label className="flex items-center gap-2 text-[13px]">
+          <input type="checkbox" checked={autoOnReview} onChange={(e) => setAutoOnReview(e.target.checked)} />
+          Also when a review requests changes, ten minutes after the last activity on the pull request
+        </label>
+        <div className="sm:max-w-xs">
+          <NumberField
+            id="agent-runs-auto-max"
+            label="Automatic continuations per run"
+            value={autoMax}
+            onChange={setAutoMax}
+          />
+        </div>
+      </fieldset>
       <WorkflowAccessField wsId={wsId} value={workflowAccess} onChange={setWorkflowAccess} />
       {emptyList && <p className={ERROR_CLASS}>Tick at least one member for each workflow limited to named members.</p>}
       {save.error && <p className={ERROR_CLASS}>{message(save.error, 'Failed to save the settings')}</p>}

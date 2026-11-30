@@ -1,9 +1,10 @@
-import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
+import { HttpException, HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
 import { DEFAULT_WORKFLOW_ID, RepositoryMode } from '@coredoc/core/agent-runner';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { AgentRunSettings, CloudAgentRun, CloudAgentRunTurn } from '../../generated/prisma/client.js';
 import { GithubRepositoryResolver } from '../../libs/github/github-repository-resolver.service.js';
 import { normalizeJiraBaseUrl } from '../delivery/jira-client.js';
+import type { AutoContinueState } from './auto-continue.js';
 import { CloudAgentRunAvailability } from './cloud-agent-run-availability.service.js';
 import {
   CloudAgentRunDeliveryService,
@@ -329,7 +330,33 @@ export class CloudAgentRunService {
       );
     }
 
-    // Under the creation lock: a reopened run counts as an open one, like a started run.
+    await this.reopen(seen, settings, { by: actorId, text });
+    return this.detail(workspaceId, runId);
+  }
+
+  /**
+   * Continues a delivered run without a person, on what its pull requests show (failed checks, a review
+   * that requests changes). False when the run moved meanwhile or cannot start now; the next poll decides again.
+   */
+  async continueAutomatically(seen: CloudAgentRun, text: string, autoContinue: AutoContinueState): Promise<boolean> {
+    try {
+      const settings = await this.startableSettings(seen.workspaceId);
+      await this.reopen(seen, settings, { by: null, text, autoContinue });
+      return true;
+    } catch (error) {
+      if (error instanceof HttpException) return false;
+      throw error;
+    }
+  }
+
+  /** Under the creation lock: a reopened run counts as an open one, like a started run. */
+  private async reopen(
+    seen: CloudAgentRun,
+    settings: AgentRunSettings,
+    continued: { by: string | null; text: string; autoContinue?: AutoContinueState },
+  ): Promise<void> {
+    const { workspaceId, id: runId } = seen;
+    const { by, text } = continued;
     await this.createLocked(workspaceId, seen.issueKey, async (tx) => {
       const run = await lockRun(tx, workspaceId, runId);
       if (!run) throw runNotFound();
@@ -371,6 +398,7 @@ export class CloudAgentRunService {
           unknownSpendTurns: 0,
           outcomeLessCount: 0,
           jiraOutcome: {},
+          ...(continued.autoContinue ? { autoContinue: continued.autoContinue } : {}),
         },
         [
           {
@@ -378,7 +406,8 @@ export class CloudAgentRunService {
             payload: continuedPayload(
               {
                 code: RunEventCode.Continued,
-                by: actorId,
+                // Null: continued by the server, on what the pull requests show.
+                by,
                 // The reopened run clears these; the timeline keeps how it had ended.
                 from: run.status,
                 failureCode: run.failureCode,
@@ -394,13 +423,12 @@ export class CloudAgentRunService {
         tx,
         updated,
         phase,
-        phase === RunPhase.Delivery ? null : continuationInput(run, isGatedPhase(run, phase), text),
+        phase === RunPhase.Delivery ? null : continuationInput(run, isGatedPhase(run, phase), text, by === null),
         at,
       );
       await promoteQueuedRuns(tx, workspaceId, settings, at);
       return run.id;
     });
-    return this.detail(workspaceId, runId);
   }
 
   async cancel(workspaceId: string, runId: string) {
@@ -624,7 +652,12 @@ function continuationInput(
   run: Pick<CloudAgentRun, 'status' | 'failureCode' | 'failureReason' | 'pullRequests'>,
   gated: boolean,
   text: string,
+  automatic = false,
 ): string {
+  if (automatic) {
+    const pulls = recordedPullRequests(run).map((pull) => pull.url);
+    return `This run was continued automatically after it was delivered, because of what its pull requests show:\n\n${text}\n\nRead the checks and the review with read_pr_feedback, make the changes in the run branch and call submit_result again. Its pull requests are open and are updated, not reopened: ${pulls.join(', ')}.`;
+  }
   const stopped =
     run.status === RunStatus.Done
       ? 'was delivered'

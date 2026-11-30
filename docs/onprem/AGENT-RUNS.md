@@ -503,6 +503,30 @@ session from the last state archive.
 - A continued run joins the queue like a new one: it starts in its phase when
   the workspace has a free started-run slot, after the runs queued before it.
 
+**A delivered run can continue by itself.** Off by default; an admin sets it in
+*Settings → Agent runs*. Every five minutes a worker reads the pull requests of
+runs delivered in the last 14 days, with the GitHub connector's token (no
+webhook is needed), and puts a run back in its final phase when:
+
+- **a watched check failed** on the pull request's head commit. *Checks whose
+  failure continues the run* lists name patterns (`*` matches any text, for
+  example `test*, lint`). A check outside the patterns, such as a deployment or
+  an environment sync, is ignored, also while it still runs. The run waits
+  until every watched check of that commit has finished, and continues once per
+  commit;
+- **a review requests changes** (optional): a submitted review with *Request
+  changes*, by a reviewer who has not approved since, ten minutes after the last
+  activity on the pull request. Single comments and *Comment* reviews do not
+  continue a run by themselves; the agent reads them once something else does,
+  or a person continues the run.
+
+The agent's turn starts from the reasons and reads the checks and comments
+with `read_pr_feedback`. Each continuation gets a fresh spend allowance, like
+one a person starts, so *Automatic continuations per run* (default 3) bounds
+the spend nobody approved. A run stops being read once a pull request of it is
+merged or closed. The connector's token needs read access to checks and pull
+requests; without it that trigger stays silent.
+
 Runs queue without a runner and say they are waiting, so a runner restart
 never refuses a start. The runner logs its runner, SDK, Claude Code and plugin
 versions at start-up.

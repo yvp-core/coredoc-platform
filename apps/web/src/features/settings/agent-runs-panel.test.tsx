@@ -52,6 +52,9 @@ beforeEach(() => {
     waitingLimitSeconds: 7 * 86_400,
     maxStartedRuns: 2,
     maxRepositories: 5,
+    autoContinueChecks: [],
+    autoContinueOnReview: false,
+    maxAutoContinuations: 3,
     model: null,
     google: { configured: false, sharedDriveId: null },
     availability: { available: true, reasons: [] },
@@ -229,6 +232,11 @@ describe('AgentRunsPanel', () => {
     fireEvent.change(screen.getByLabelText('Started runs at once'), { target: { value: '4' } });
     fireEvent.change(screen.getByLabelText('Repositories per run'), { target: { value: '3' } });
     fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'test-model' } });
+    fireEvent.change(screen.getByLabelText('Checks whose failure continues the run'), {
+      target: { value: 'test*,  lint ,' },
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: /when a review requests changes/ }));
+    fireEvent.change(screen.getByLabelText('Automatic continuations per run'), { target: { value: '2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
 
     await waitFor(() =>
@@ -251,6 +259,9 @@ describe('AgentRunsPanel', () => {
             waitingLimitSeconds: 259_200,
             maxStartedRuns: 4,
             maxRepositories: 3,
+            autoContinueChecks: ['test*', 'lint'],
+            autoContinueOnReview: true,
+            maxAutoContinuations: 2,
             model: 'test-model',
           },
         },

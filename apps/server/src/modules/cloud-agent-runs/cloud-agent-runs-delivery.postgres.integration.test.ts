@@ -27,6 +27,7 @@ import { graphRepoHashOf } from '../repos/repo-intent-identity.js';
 import { TokensController } from '../tokens/tokens.controller.js';
 import { TokensService } from '../tokens/tokens.service.js';
 import { CLOUD_AGENT_RUN_ARCHIVE_STORE } from './cloud-agent-run-archive.store.js';
+import { CloudAgentRunAutoContinue } from './cloud-agent-run-auto-continue.service.js';
 import { CloudAgentRunSweep } from './cloud-agent-run-sweep.service.js';
 import { CloudAgentRunService } from './cloud-agent-run.service.js';
 import { CloudAgentRunnerController } from './cloud-agent-runner.controller.js';
@@ -85,6 +86,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: delivery (PostgreSQL inte
   let app: INestApplication;
   let sweep: CloudAgentRunSweep;
   let runs: CloudAgentRunService;
+  let autoContinue: CloudAgentRunAutoContinue;
   let workspaceId: string;
   let runnerToken: string;
   let issueSeed = 0;
@@ -186,6 +188,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: delivery (PostgreSQL inte
     await app.listen(0, '127.0.0.1');
     sweep = moduleRef.get(CloudAgentRunSweep);
     runs = moduleRef.get(CloudAgentRunService);
+    autoContinue = moduleRef.get(CloudAgentRunAutoContinue);
 
     await setAgentRunsEnabled(prisma, workspaceId);
     await advertiseWorkflows(prisma, workspaceId);
@@ -1161,6 +1164,53 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: delivery (PostgreSQL inte
       expect(comments).toHaveLength(2);
       expect(commentHasMarker(comments[1]!.body, runMarker(runId, 'done', 1))).toBe(true);
       expect(commentHasMarker(comments[0]!.body, runMarker(runId, 'done', 1))).toBe(false);
+    });
+
+    it('a delivered run whose watched check failed continues by itself with the failure as its input, up to the allowed number of times', async () => {
+      await api()
+        .put(`${runsBase()}/settings`)
+        .set('Authorization', human(ADMIN))
+        .send({ autoContinueChecks: ['test*'], maxAutoContinuations: 1 })
+        .expect(200);
+      const { runId, reports } = await done();
+      const number = reports[1]!.pullRequest!.number;
+      // Runs delivered by earlier tests share the fake's checks; only this one is watched.
+      await prisma.cloudAgentRun.updateMany({
+        where: { workspaceId, id: { not: runId } },
+        data: { autoContinue: { stopped: true } },
+      });
+
+      // Nothing failed yet, and a failure outside the patterns is not the agent's to fix.
+      github.checks.set('example-org/orders-api', [{ name: 'sync-env', status: 'completed', conclusion: 'failure' }]);
+      await autoContinue.tick(workspaceId);
+      expect((await detail(runId)).status).toBe('done');
+
+      github.checks.set('example-org/orders-api', [{ name: 'tests', status: 'completed', conclusion: 'failure' }]);
+      await autoContinue.tick(workspaceId);
+      expect(await detail(runId)).toMatchObject({ status: 'running', continuations: 1 });
+      const continued = (await events(runId)).find((event) => event.payload.code === 'continued');
+      expect(continued?.payload).toMatchObject({ by: null, from: 'done' });
+      const implement = await claimTurn();
+      expect(implement.body.turn.inputText).toContain('continued automatically');
+      expect(implement.body.turn.inputText).toContain(`orders-api #${number}: checks failed on ccccccc: tests`);
+
+      await turnCall(implement, 'submit-result', {
+        summary: 'Fixed the test.',
+        repositories: [
+          { key: 'orders-api', summary: 'Fixed' },
+          { key: 'billing-api', summary: 'Unchanged' },
+        ],
+      }).expect(200);
+      await complete(implement, { repositories: [pushed('orders-api'), pushed('billing-api')] }).expect(200);
+      await complete(await claimTurn(), { deliveries: reports }).expect(200);
+      await sweep.tick();
+      await sweep.tick();
+      expect((await detail(runId)).status).toBe('done');
+
+      // The check still fails, but the run used its one automatic continuation: a person decides now.
+      await autoContinue.tick(workspaceId);
+      expect(await detail(runId)).toMatchObject({ status: 'done', continuations: 1 });
+      github.checks.clear();
     });
 
     it('a failed run whose pull request was merged meanwhile is refused; a long multibyte message keeps the event', async () => {

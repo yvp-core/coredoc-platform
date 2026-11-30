@@ -158,7 +158,7 @@ export type ConversationItem =
   | { kind: 'result'; id: string; at: string; result: AgentRunResult; points: string[]; pulls: AgentRunPullRequest[] }
   | { kind: 'delivery'; id: string; at: string; pulls: AgentRunPullRequest[]; lines: JiraLine[] }
   | { kind: 'ended'; id: string; at: string; status: 'done' | 'failed' | 'cancelled'; text: string }
-  | { kind: 'continued'; id: string; at: string; text: string };
+  | { kind: 'continued'; id: string; at: string; text: string; automatic: boolean };
 
 const TRIGGER_TEXT: Record<string, string> = {
   jira_label: 'Started by the Jira label',
@@ -353,6 +353,8 @@ export function conversationItems(
       id: `continued-${event.seq}`,
       at: event.createdAt,
       text: text(event.payload.text) ?? '',
+      // The server continued it, on failed checks or a review: no person is named.
+      automatic: event.payload.by === null,
     });
   }
 
