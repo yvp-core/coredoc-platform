@@ -58,7 +58,7 @@ describe('loadManifest', () => {
   it('reads a stdio MCP server’s environment from the runner variable it names, and refuses a server with both a command and a URL', async () => {
     const path = join(dir, 'stdio.json');
     const figma = {
-      command: 'figma-mcp',
+      command: '/usr/local/bin/figma-mcp',
       args: ['--stdio'],
       env: { FIGMA_API_KEY: 'env:ACME_FIGMA_TOKEN', MODE: 'ro' },
     };
@@ -83,17 +83,24 @@ describe('loadManifest', () => {
 
     const loaded = await loadManifest({ COREDOC_RUNNER_MANIFEST: path, ACME_FIGMA_TOKEN: 'figd_s3cret' }, '/opt/x');
     expect(loaded.manifest.workflows[0]?.mcpServers.figma).toEqual({
-      command: 'figma-mcp',
+      command: '/usr/local/bin/figma-mcp',
       args: ['--stdio'],
       env: { FIGMA_API_KEY: 'figd_s3cret', MODE: 'ro' },
     });
     expect(loaded.secrets).toEqual(['figd_s3cret']);
     await expect(loadManifest({ COREDOC_RUNNER_MANIFEST: path }, '/opt/x')).rejects.toThrow(/ACME_FIGMA_TOKEN/);
 
-    await write({ ...figma, url: 'https://tools.acme.example/mcp' });
-    await expect(loadManifest({ COREDOC_RUNNER_MANIFEST: path, ACME_FIGMA_TOKEN: 'x' }, '/opt/x')).rejects.toThrow(
-      /manifest is invalid/,
-    );
+    // Neither both ways at once, nor a command the repository checkout or PATH could stand in for.
+    for (const refused of [
+      { ...figma, url: 'https://tools.acme.example/mcp' },
+      { ...figma, command: 'npx' },
+      { ...figma, command: './figma-mcp' },
+    ]) {
+      await write(refused);
+      await expect(loadManifest({ COREDOC_RUNNER_MANIFEST: path, ACME_FIGMA_TOKEN: 'x' }, '/opt/x')).rejects.toThrow(
+        /manifest is invalid/,
+      );
+    }
   });
 
   it('reports the file’s digest, and refuses an invalid file instead of falling back to the defaults', async () => {

@@ -55,9 +55,12 @@ const httpMcpServer = z.strictObject({
     )
     .default({}),
 });
-/** A program of the runner image: Claude Code starts it for the session and speaks MCP over its stdio. */
+/**
+ * A program of the runner image: Claude Code starts it for the session and speaks MCP over its stdio.
+ * An absolute path, so nothing in the repository checkout or on `PATH` can stand in for it.
+ */
 const stdioMcpServer = z.strictObject({
-  command: oneLine,
+  command: oneLine.startsWith('/'),
   args: z.array(oneLine).max(32).default([]),
   env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), oneLine).default({}),
 });

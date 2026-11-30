@@ -760,8 +760,10 @@ export class ClaudeExecutor implements TurnExecutor {
             }
           : {
               type: 'stdio',
-              command: server.command,
-              args: server.args,
+              // Started from `/`, not the session's working directory: a program that reads `./.env` or
+              // resolves modules from where it starts must not take them from the repository checkout.
+              command: '/bin/sh',
+              args: ['-c', 'cd / && exec "$0" "$@"', server.command, ...server.args],
               env: server.env,
               timeout: MCP_TOOL_TIMEOUT_MS,
             };
