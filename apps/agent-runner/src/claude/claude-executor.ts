@@ -234,6 +234,25 @@ export class ClaudeExecutor implements TurnExecutor {
         clones.map((clone) => clone.repository),
         turn.run.branch,
       );
+    control.saveProgress = async () => {
+      const saved = await this.publish(turnGit, clones, null);
+      if (saved.kind === 'blocked') {
+        throw new Error(
+          `The secret scan blocked the push, so nothing was saved. Fix these and call again: ${saved.findings.join('; ')}`,
+        );
+      }
+      if (saved.kind === 'failed') {
+        throw new Error(
+          saved.outcome.kind === 'failed' ? saved.outcome.reason : 'The push failed, so nothing was saved.',
+        );
+      }
+      const heads = saved.reports
+        .filter((report) => report.pushedHead)
+        .map((report) => `${report.key} at ${report.pushedHead!.slice(0, 7)}`);
+      return heads.length
+        ? `Saved: ${turn.run.branch} is pushed in ${heads.join(', ')}. Continue your work.`
+        : 'There is nothing to save yet. Continue your work.';
+    };
     // request_repo under automatic acceptance: the server added the repository, so clone it mid-turn.
     let cloneFailure: TurnFailure | null = null;
     control.cloneRepository = async (repository) => {
@@ -934,7 +953,7 @@ function resumeInput(turn: TurnAssignment, clones: Clone[]): string {
 }
 
 const RECLONED_NOTICE =
-  'The repositories were cloned again from the pushed run branch: dependencies, build output and files outside the repositories are gone, so set the repositories up again before running anything.';
+  'The repositories were cloned again from the pushed run branch: dependencies, build output and files outside the repositories are gone, so set the repositories up again before running anything. The branch may hold work that an interrupted attempt saved after the last thing you remember: read `git log` before redoing it.';
 
 export const SUBAGENT_RUN_CONTROL_REFUSAL =
   'Only the main agent may call run-control tools; return what you need to the main agent instead.';

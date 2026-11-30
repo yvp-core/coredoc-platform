@@ -376,6 +376,47 @@ describe('implement turns in the runner loop', () => {
     expect(existsSync(scratch) ? await readdir(scratch) : []).toEqual([]);
   });
 
+  it('save_progress pushes the work so far during the session; later work is the turn’s own commit on top', async () => {
+    const { bare, repo } = await orders();
+    let savedHead: string | null = null;
+    const { done, seen } = runTurn(implementAssignment([repo]), [
+      {
+        calls: [(cwd) => writeFile(join(cwd, 'orders-api', 'src', 'export.ts'), 'export {};\n')],
+        save: true,
+        act: async (cwd) => {
+          savedHead = remoteHead(bare, BRANCH);
+          await writeFile(join(cwd, 'orders-api', 'src', 'csv.ts'), 'export {};\n');
+        },
+        submit: RESULT,
+      },
+    ]);
+    await expect(done).resolves.toBe('completed');
+
+    // Pushed while the session was still running, as a work-in-progress commit.
+    expect(savedHead).not.toBeNull();
+    expect(seen[0]!.toolResults[0]).toContain(`Saved: ${BRANCH} is pushed in orders-api at ${savedHead!.slice(0, 7)}`);
+    expect(git(bare, 'log', '--format=%s', `main..${BRANCH}`).split('\n')).toEqual([
+      'PROJ-1: Orders export',
+      expect.stringMatching(/^wip\(PROJ-1\): turn \d+$/),
+    ]);
+    expect(remoteFiles(bare, BRANCH)).toEqual(['README.md', 'src/csv.ts', 'src/export.ts', 'src/orders.ts']);
+    expect(api.completions[0]!.body.repositories[0]!.pushedHead).toBe(remoteHead(bare, BRANCH));
+  });
+
+  it('a turn that changes nothing after save_progress still reports the saved head', async () => {
+    const { bare, repo } = await orders();
+    const { done } = runTurn(implementAssignment([repo]), [
+      {
+        calls: [(cwd) => writeFile(join(cwd, 'orders-api', 'src', 'export.ts'), 'export {};\n')],
+        save: true,
+        submit: RESULT,
+      },
+    ]);
+    await expect(done).resolves.toBe('completed');
+    expect(remoteHead(bare, BRANCH)).not.toBeNull();
+    expect(api.completions[0]!.body.repositories[0]!.pushedHead).toBe(remoteHead(bare, BRANCH));
+  });
+
   it('an unavailable model sends the turn back to the queue without pushing the attempt’s work', async () => {
     const { bare, repo } = await orders();
     const turn = implementAssignment([repo]);

@@ -89,6 +89,8 @@ export function cloneDirName(key: string): string {
 
 export class TurnGit {
   private readonly retryDelay: RetryDelay;
+  /** What earlier publishes of this turn (a mid-turn save) pushed, so the turn's last report still names it. */
+  private readonly pushedBinaryPaths = new Map<string, string[]>();
 
   constructor(private readonly options: TurnGitOptions) {
     this.retryDelay = options.retryDelay ?? defaultRetryDelay;
@@ -227,6 +229,13 @@ export class TurnGit {
         throw error;
       }
       entry.report.pushedHead = await git.output(['rev-parse', 'HEAD'], clone.dir);
+      // A later publish of this turn that finds nothing new still reports this head.
+      clone.remoteRunHead = entry.report.pushedHead;
+    }
+    for (const report of reports) {
+      const earlier = this.pushedBinaryPaths.get(report.key) ?? [];
+      report.binaryPaths = [...new Set([...earlier, ...report.binaryPaths])].sort();
+      this.pushedBinaryPaths.set(report.key, report.binaryPaths);
     }
     return { kind: 'published', reports };
   }
@@ -237,7 +246,7 @@ export class TurnGit {
       pushedHead: clone.remoteRunHead,
       withheldPaths: [],
       workflowDiff: null,
-      binaryPaths: [],
+      binaryPaths: this.pushedBinaryPaths.get(clone.repository.key) ?? [],
     }));
   }
 
