@@ -13,6 +13,7 @@ import { connectorClient, defaultGithubFactory, transientGithub } from './github
 import { GithubRepositoryResolver } from '../../libs/github/github-repository-resolver.service.js';
 import { GITHUB_CLIENT_FACTORY, type GithubClientFactory } from '../delivery/github-importer.service.js';
 import { strictPullWithHeadSchema } from '../../libs/github/github-pull.js';
+import type { PullSignals } from './auto-continue.js';
 import { CloudAgentRunImplementService, type RunResult, runRepositories } from './cloud-agent-run-implement.service.js';
 import { assemblePullRequest } from './pull-request-body.js';
 import { CLOUD_AGENT_RUNS_RETRY_DELAY, withRetries } from './retry.js';
@@ -172,6 +173,46 @@ export class CloudAgentRunDeliveryService {
       if (pull.merged || pull.state !== 'open') closed.push(recorded);
     }
     return closed;
+  }
+
+  /** What an automatic continuation is decided from: each recorded pull request with its reviews and checks. */
+  async pullSignals(run: CloudAgentRun): Promise<PullSignals[]> {
+    const signals: PullSignals[] = [];
+    for (const recorded of recordedPullRequests(run)) {
+      const { owner, name, client } = await this.repository(run, recorded.repository);
+      const raw = await withRetries(
+        () => client.getPullMetadata(owner, name, recorded.number),
+        transientGithub,
+        this.retryDelay,
+      );
+      const parsed = strictPullWithHeadSchema.safeParse(raw);
+      if (!parsed.success) {
+        throw new Error(
+          `GitHub's answer for pull request #${recorded.number} in ${recorded.repository} could not be read.`,
+        );
+      }
+      const pull = parsed.data;
+      const open = !pull.merged && pull.state === 'open';
+      const updatedAt = (raw as { updated_at?: unknown }).updated_at;
+      // A connector token that cannot read reviews or checks leaves that trigger silent.
+      // ponytail: one page of 100; a full page may hide later items, so it counts as unread. Page when a pull request needs it.
+      const read = (list: () => Promise<unknown[]>) =>
+        open
+          ? list()
+              .then((items) => (items.length >= 100 ? null : items))
+              .catch(() => null)
+          : null;
+      signals.push({
+        repository: recorded.repository,
+        number: recorded.number,
+        open,
+        head: pull.head.sha,
+        updatedAt: typeof updatedAt === 'string' ? updatedAt : null,
+        reviews: await read(() => client.listReviews(owner, name, recorded.number)),
+        checks: await read(() => client.listCheckRuns(owner, name, pull.head.sha)),
+      });
+    }
+    return signals;
   }
 
   private async fetchPull(run: CloudAgentRun, key: string, number: number) {

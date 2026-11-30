@@ -19,6 +19,7 @@ import { CloudAgentRunRepositoryRequestService } from './cloud-agent-run-reposit
 import { CloudAgentRunSettingsService } from './cloud-agent-run-settings.service.js';
 import { CloudAgentRunSweep } from './cloud-agent-run-sweep.service.js';
 import { CloudAgentRunSweepCron } from './cloud-agent-run-sweep.cron.js';
+import { CloudAgentRunAutoContinue } from './cloud-agent-run-auto-continue.service.js';
 import { CloudAgentRunTriggerCron } from './cloud-agent-run-trigger.cron.js';
 import { CloudAgentRunTrigger } from './cloud-agent-run-trigger.service.js';
 import { CloudAgentRunService } from './cloud-agent-run.service.js';
@@ -44,6 +45,7 @@ export const cloudAgentRunsCoreProviders = [
   CloudAgentRunWorkflows,
   CloudAgentRunJiraConnector,
   CloudAgentRunTrigger,
+  CloudAgentRunAutoContinue,
   CloudAgentRunQuestionService,
   CloudAgentRunRepositoryRequestService,
   CloudAgentRunSweep,
