@@ -403,6 +403,35 @@ describe('implement turns in the runner loop', () => {
     expect(api.completions[0]!.body.repositories[0]!.pushedHead).toBe(remoteHead(bare, BRANCH));
   });
 
+  it('a save_progress whose push failed is pushed by the turn’s end, though nothing changed since', async () => {
+    const { bare, repo } = await orders();
+    const { done, seen } = runTurn(implementAssignment([repo]), [
+      {
+        calls: [
+          async (cwd) => {
+            await writeFile(join(cwd, 'orders-api', 'src', 'export.ts'), 'export {};\n');
+            // The remote stops accepting objects for the save, then recovers.
+            await chmod(join(bare, 'objects'), 0o555);
+          },
+        ],
+        save: true,
+        act: () => chmod(join(bare, 'objects'), 0o755),
+        submit: RESULT,
+      },
+    ]);
+    try {
+      await expect(done).resolves.toBe('completed');
+    } finally {
+      await chmod(join(bare, 'objects'), 0o755);
+    }
+    expect(JSON.parse(seen[0]!.toolResults[0]!).isError).toBe(true);
+    expect(remoteFiles(bare, BRANCH)).toContain('src/export.ts');
+    expect(api.completions[0]!.body).toMatchObject({
+      outcome: { kind: 'ended' },
+      repositories: [{ key: 'orders-api', pushedHead: remoteHead(bare, BRANCH) }],
+    });
+  });
+
   it('a turn that changes nothing after save_progress still reports the saved head', async () => {
     const { bare, repo } = await orders();
     const { done } = runTurn(implementAssignment([repo]), [
