@@ -35,11 +35,36 @@ const tools = z
 const RESERVED_MCP_SERVERS = new Set(['agent_run']);
 /** Set by the runner on every request to a workflow's server, so a manifest cannot forge the run's identity. */
 export const RUN_CONTEXT_HEADER_PREFIX = 'x-coredoc-';
-/** A header value read from a runner variable at start-up. */
+/** A header or environment value read from a runner variable at start-up. */
 export const ENV_REFERENCE = /^env:([A-Za-z_][A-Za-z0-9_]*)$/;
+const oneLine = z
+  .string()
+  .min(1)
+  .regex(/^[^\r\n]*$/);
+const httpMcpServer = z.strictObject({
+  url: z.url({ protocol: /^https?$/ }),
+  headers: z
+    .record(
+      z
+        .string()
+        .regex(/^[A-Za-z0-9-]+$/)
+        .refine((name) => !name.toLowerCase().startsWith(RUN_CONTEXT_HEADER_PREFIX), {
+          error: `${RUN_CONTEXT_HEADER_PREFIX}* headers are set by the runner`,
+        }),
+      oneLine,
+    )
+    .default({}),
+});
+/** A program of the runner image: Claude Code starts it for the session and speaks MCP over its stdio. */
+const stdioMcpServer = z.strictObject({
+  command: oneLine,
+  args: z.array(oneLine).max(32).default([]),
+  env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), oneLine).default({}),
+});
 /**
- * MCP servers a deployment runs itself and gives to this workflow's sessions, beyond the platform's
- * own. A header value is literal, or `env:<VARIABLE>` for a runner variable.
+ * MCP servers a deployment gives to this workflow's sessions, beyond the platform's own: one it runs
+ * itself over HTTP, or a program in the runner image. A header or environment value is literal, or
+ * `env:<VARIABLE>` for a runner variable.
  */
 const mcpServers = z
   .record(
@@ -49,23 +74,7 @@ const mcpServers = z
       .refine((name) => !RESERVED_MCP_SERVERS.has(name) && !name.includes('coredoc'), {
         error: 'the name is reserved for the runner',
       }),
-    z.strictObject({
-      url: z.url({ protocol: /^https?$/ }),
-      headers: z
-        .record(
-          z
-            .string()
-            .regex(/^[A-Za-z0-9-]+$/)
-            .refine((name) => !name.toLowerCase().startsWith(RUN_CONTEXT_HEADER_PREFIX), {
-              error: `${RUN_CONTEXT_HEADER_PREFIX}* headers are set by the runner`,
-            }),
-          z
-            .string()
-            .min(1)
-            .regex(/^[^\r\n]*$/),
-        )
-        .default({}),
-    }),
+    z.union([httpMcpServer, stdioMcpServer]),
   )
   .refine((servers) => Object.keys(servers).length <= 10, { error: 'at most 10 servers' })
   .default({});

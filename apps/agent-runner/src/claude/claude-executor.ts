@@ -749,8 +749,22 @@ export class ClaudeExecutor implements TurnExecutor {
       'X-Coredoc-Phase': turn.turn.kind,
       'X-Coredoc-Issue': turn.run.issueKey,
     };
-    for (const [name, { url, headers }] of Object.entries(workflow.mcpServers)) {
-      mcpServers[name] = { type: 'http', url, headers: { ...headers, ...runContext }, timeout: MCP_TOOL_TIMEOUT_MS };
+    for (const [name, server] of Object.entries(workflow.mcpServers)) {
+      mcpServers[name] =
+        'url' in server
+          ? {
+              type: 'http',
+              url: server.url,
+              headers: { ...server.headers, ...runContext },
+              timeout: MCP_TOOL_TIMEOUT_MS,
+            }
+          : {
+              type: 'stdio',
+              command: server.command,
+              args: server.args,
+              env: server.env,
+              timeout: MCP_TOOL_TIMEOUT_MS,
+            };
     }
     return {
       cwd: paths.work,

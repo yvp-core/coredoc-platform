@@ -46,13 +46,54 @@ describe('loadManifest', () => {
       { COREDOC_RUNNER_MANIFEST: path, ACME_TOOLS_TOKEN: 'Bearer s3cret-value' },
       '/opt/x',
     );
-    expect(loaded.manifest.workflows[0]?.mcpServers.slack?.headers).toEqual({
-      Authorization: 'Bearer s3cret-value',
-      'X-Team': 'ops',
+    expect(loaded.manifest.workflows[0]?.mcpServers.slack).toEqual({
+      url: 'https://tools.acme.example/mcp',
+      headers: { Authorization: 'Bearer s3cret-value', 'X-Team': 'ops' },
     });
     expect(loaded.secrets).toEqual(['Bearer s3cret-value']);
 
     await expect(loadManifest({ COREDOC_RUNNER_MANIFEST: path }, '/opt/x')).rejects.toThrow(/ACME_TOOLS_TOKEN/);
+  });
+
+  it('reads a stdio MCP server’s environment from the runner variable it names, and refuses a server with both a command and a URL', async () => {
+    const path = join(dir, 'stdio.json');
+    const figma = {
+      command: 'figma-mcp',
+      args: ['--stdio'],
+      env: { FIGMA_API_KEY: 'env:ACME_FIGMA_TOKEN', MODE: 'ro' },
+    };
+    const write = (server: object) =>
+      writeFile(
+        path,
+        JSON.stringify({
+          version: 2,
+          workflows: {
+            design: {
+              title: 'Design',
+              repositories: 'none',
+              delivery: 'none',
+              plugins: [{ path: '/opt/acme/design' }],
+              mcpServers: { figma: server },
+              phases: [{ id: 'design', gate: 'none', entrySkill: 'design:run' }],
+            },
+          },
+        }),
+      );
+    await write(figma);
+
+    const loaded = await loadManifest({ COREDOC_RUNNER_MANIFEST: path, ACME_FIGMA_TOKEN: 'figd_s3cret' }, '/opt/x');
+    expect(loaded.manifest.workflows[0]?.mcpServers.figma).toEqual({
+      command: 'figma-mcp',
+      args: ['--stdio'],
+      env: { FIGMA_API_KEY: 'figd_s3cret', MODE: 'ro' },
+    });
+    expect(loaded.secrets).toEqual(['figd_s3cret']);
+    await expect(loadManifest({ COREDOC_RUNNER_MANIFEST: path }, '/opt/x')).rejects.toThrow(/ACME_FIGMA_TOKEN/);
+
+    await write({ ...figma, url: 'https://tools.acme.example/mcp' });
+    await expect(loadManifest({ COREDOC_RUNNER_MANIFEST: path, ACME_FIGMA_TOKEN: 'x' }, '/opt/x')).rejects.toThrow(
+      /manifest is invalid/,
+    );
   });
 
   it('reports the file’s digest, and refuses an invalid file instead of falling back to the defaults', async () => {
