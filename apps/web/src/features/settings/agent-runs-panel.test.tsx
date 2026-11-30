@@ -233,7 +233,7 @@ describe('AgentRunsPanel', () => {
     fireEvent.change(screen.getByLabelText('Repositories per run'), { target: { value: '3' } });
     fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'test-model' } });
     fireEvent.change(screen.getByLabelText('Checks whose failure continues the run'), {
-      target: { value: 'test*,  lint ,' },
+      target: { value: 'test (linux, node22)\n  lint \n\n' },
     });
     fireEvent.click(screen.getByRole('checkbox', { name: /when a review requests changes/ }));
     fireEvent.change(screen.getByLabelText('Automatic continuations per run'), { target: { value: '2' } });
@@ -259,7 +259,7 @@ describe('AgentRunsPanel', () => {
             waitingLimitSeconds: 259_200,
             maxStartedRuns: 4,
             maxRepositories: 3,
-            autoContinueChecks: ['test*', 'lint'],
+            autoContinueChecks: ['test (linux, node22)', 'lint'],
             autoContinueOnReview: true,
             maxAutoContinuations: 2,
             model: 'test-model',

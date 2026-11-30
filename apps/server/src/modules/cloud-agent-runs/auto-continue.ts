@@ -116,6 +116,8 @@ export function decideAutoContinue(input: {
   if (pulls.some((pull) => !pull.open)) return { kind: 'stop' };
   const reviewedSince = Math.max(input.deliveredAt.getTime(), state.reviewedAt ? Date.parse(state.reviewedAt) : 0);
   const reasons: string[] = [];
+  // Heads whose failed checks this continuation hands to the agent; any other commit is looked at again.
+  const reported: Record<string, string> = {};
   let waiting = false;
   for (const pull of pulls) {
     const label = `${pull.repository} #${pull.number}`;
@@ -125,6 +127,7 @@ export function decideAutoContinue(input: {
       // The agent gets every failure of a commit at once, not the first one to finish.
       if (watched.some((check) => check.status !== 'completed')) waiting = true;
       else if (failed.length) {
+        reported[pull.repository] = pull.head;
         reasons.push(
           `${label}: checks failed on ${pull.head.slice(0, 7)}: ${failed.map((check) => (check.url ? `${check.name} (${check.url})` : check.name)).join(', ')}`,
         );
@@ -145,11 +148,7 @@ export function decideAutoContinue(input: {
     text: reasons.map((reason) => `- ${reason}`).join('\n'),
     state: {
       count: state.count + 1,
-      // Only commits whose checks were read: an unread one is looked at again.
-      heads: {
-        ...state.heads,
-        ...Object.fromEntries(pulls.filter((pull) => pull.checks).map((pull) => [pull.repository, pull.head])),
-      },
+      heads: { ...state.heads, ...reported },
       reviewedAt: now.toISOString(),
     },
   };

@@ -509,8 +509,8 @@ runs delivered in the last 14 days, with the GitHub connector's token (no
 webhook is needed), and puts a run back in its final phase when:
 
 - **a watched check failed** on the pull request's head commit. *Checks whose
-  failure continues the run* lists name patterns (`*` matches any text, for
-  example `test*, lint`). A check outside the patterns, such as a deployment or
+  failure continues the run* lists name patterns, one per line (`*` matches
+  any text, for example `test*` and `lint`). A check outside the patterns, such as a deployment or
   an environment sync, is ignored, also while it still runs. The run waits
   until every watched check of that commit has finished, and continues once per
   commit;

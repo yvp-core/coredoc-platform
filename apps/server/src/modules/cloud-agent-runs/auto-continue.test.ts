@@ -112,10 +112,11 @@ describe('decideAutoContinue', () => {
     expect((both as { text: string }).text.split('\n')).toHaveLength(2);
   });
 
-  it('names a failed check with its link, and leaves a pull request whose checks were not read to a later poll', () => {
+  it('names a failed check with its link, and leaves pull requests whose checks were unread or not there yet to a later poll', () => {
     const decision = decide([
       pull({ checks: [{ ...check('test', 'failure'), html_url: 'https://github.example/runs/2' }] }),
       pull({ repository: 'billing-api', number: 3, head: 'b'.repeat(40), checks: null }),
+      pull({ repository: 'web', number: 4, head: 'c'.repeat(40), checks: [] }),
     ]);
     expect(decision).toMatchObject({
       kind: 'continue',

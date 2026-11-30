@@ -24,6 +24,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Segmented } from '@/components/ui/segmented';
 import { Select } from '@/components/ui/select';
@@ -489,7 +490,7 @@ function SettingsForm({ wsId, settings }: { wsId: string; settings: AgentRunSett
   const [startedRuns, setStartedRuns] = useState(String(settings.maxStartedRuns));
   const [repositories, setRepositories] = useState(String(settings.maxRepositories));
   const [model, setModel] = useState(settings.model ?? '');
-  const [autoChecks, setAutoChecks] = useState(settings.autoContinueChecks.join(', '));
+  const [autoChecks, setAutoChecks] = useState(settings.autoContinueChecks.join('\n'));
   const [autoOnReview, setAutoOnReview] = useState(settings.autoContinueOnReview);
   const [autoMax, setAutoMax] = useState(String(settings.maxAutoContinuations));
   const save = useMutation({
@@ -515,8 +516,9 @@ function SettingsForm({ wsId, settings }: { wsId: string; settings: AgentRunSett
           waitingLimitSeconds: Math.round(Number(waitingDays) * DAY),
           maxStartedRuns: Number(startedRuns),
           maxRepositories: Number(repositories),
+          // One per line: a check's name may hold a comma, as in "test (linux, node22)".
           autoContinueChecks: autoChecks
-            .split(',')
+            .split('\n')
             .map((pattern) => pattern.trim())
             .filter(Boolean),
           autoContinueOnReview: autoOnReview,
@@ -620,10 +622,10 @@ function SettingsForm({ wsId, settings }: { wsId: string; settings: AgentRunSett
         </legend>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="agent-runs-auto-checks">Checks whose failure continues the run</Label>
-          <Input
+          <Textarea
             id="agent-runs-auto-checks"
             value={autoChecks}
-            placeholder="test*, lint — empty: none"
+            placeholder={'One name pattern per line, for example:\ntest*\nlint'}
             onChange={(e) => setAutoChecks(e.target.value)}
           />
         </div>
