@@ -12,6 +12,8 @@ export const PULL_FEEDBACK_NOTICE =
 const FAILED = new Set(['failure', 'timed_out']);
 const PASSED = new Set(['success', 'neutral', 'skipped']);
 
+/** What `listCheckRuns` asks for. */
+const CHECKS_PAGE = 100;
 const CHECKS_CUT = 'Further check output is not shown.';
 
 /**
@@ -41,9 +43,13 @@ async function checkLines(
   const link = (run: CheckRun) => (run.html_url ? ` (${run.html_url})` : '');
   const summary = `Checks on ${sha.slice(0, 7)}: ${completed.length - failed.length - other.length} passed, ${failed.length} failed, ${other.length} ended otherwise, ${runs.length - completed.length} still running.`;
   if (!add([summary])) return [CHECKS_CUT];
+  // ponytail: one page; a commit with more checks says so instead of paging.
+  if (runs.length >= CHECKS_PAGE) add([`Only the first ${CHECKS_PAGE} checks were read; others may have failed.`]);
   for (const run of failed) {
-    const log = budget.logs > 0 ? await github.jobLogTail(repository, run.id, LOG_TAIL_BYTES) : null;
-    if (log) budget.logs -= 1;
+    // An attempt spends the budget too: a blocked storage host costs each one its timeout.
+    const attempt = budget.logs > 0;
+    if (attempt) budget.logs -= 1;
+    const log = attempt ? await github.jobLogTail(repository, run.id, LOG_TAIL_BYTES) : null;
     const indented = (log ?? '')
       .trimEnd()
       .split('\n')

@@ -207,7 +207,7 @@ describe('request_repo in implement turns', () => {
     expect(github.requests.find((request) => request.path === '/log-storage/2')!.authorization).toBeUndefined();
   });
 
-  it('read_pr_feedback shows four logs at most and cuts the checks at half of its 64 KiB, leaving room for comments', async () => {
+  it('read_pr_feedback asks for four logs at most, readable or not, and cuts the checks at half of its 64 KiB, leaving room for comments', async () => {
     const orders = await remote('orders-api');
     github.pulls.push({
       repository: 'example-org/orders-api',
@@ -231,7 +231,8 @@ describe('request_repo in implement turns', () => {
         html_url: null,
       })),
     );
-    for (let id = 100; id < 110; id += 1) github.jobLogs.set(id, `${`${'x'.repeat(200)}\n`.repeat(200)}`);
+    // The first failed job has no readable log.
+    for (let id = 101; id < 110; id += 1) github.jobLogs.set(id, `${`${'x'.repeat(200)}\n`.repeat(200)}`);
     github.feedback.set('example-org/orders-api#10', {
       reviews: [],
       comments: [],
@@ -242,7 +243,9 @@ describe('request_repo in implement turns', () => {
     ]);
     await expect(done).resolves.toBe('completed');
     const text = JSON.parse(seen[0]!.toolResults[0]!).content[0].text as string;
-    expect(text.match(/the end of its log:/g)).toHaveLength(4);
+    expect(text.match(/the end of its log:/g)).toHaveLength(3);
+    expect(github.requests.filter((request) => /\/actions\/jobs\/\d+\/logs$/.test(request.path))).toHaveLength(4);
+    expect(text).toContain('Only the first 100 checks were read; others may have failed.');
     expect(text).toContain('Further check output is not shown.');
     expect(text).toContain('Please fix CI.');
     expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(64 * 1024);
