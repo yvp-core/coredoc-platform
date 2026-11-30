@@ -20,7 +20,12 @@ const check = (name: string, conclusion: string | null) => ({
   status: conclusion ? 'completed' : 'in_progress',
   conclusion,
 });
-const review = (login: string, state: string, at: string) => ({ user: { login }, state, submitted_at: at });
+const review = (login: string, state: string, at: string, association = 'MEMBER') => ({
+  user: { login },
+  state,
+  submitted_at: at,
+  author_association: association,
+});
 
 const decide = (pulls: PullSignals[], state = FRESH, settings: { checks?: string[]; onReview?: boolean } = {}) =>
   decideAutoContinue({
@@ -105,6 +110,17 @@ describe('decideAutoContinue', () => {
     const both = decide([failing, pull({ reviews: requested, updatedAt: '2026-10-10T11:45:00Z' })]);
     expect(both).toMatchObject({ kind: 'continue' });
     expect((both as { text: string }).text.split('\n')).toHaveLength(2);
+  });
+
+  it('a review by someone outside the repository never continues a run', () => {
+    for (const association of ['NONE', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR']) {
+      expect(
+        decide([pull({ reviews: [review('mallory', 'CHANGES_REQUESTED', '2026-10-10T11:00:00Z', association)] })]),
+      ).toEqual({ kind: 'wait' });
+    }
+    expect(
+      decide([pull({ reviews: [review('carol', 'CHANGES_REQUESTED', '2026-10-10T11:00:00Z', 'COLLABORATOR')] })]).kind,
+    ).toBe('continue');
   });
 
   it('stops for good once a pull request is merged or closed, and stays silent with both triggers off', () => {

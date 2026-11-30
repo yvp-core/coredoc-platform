@@ -32,6 +32,8 @@ export type AutoContinueDecision =
 export const REVIEW_QUIET_MS = 10 * 60_000;
 
 const FAILED = new Set(['failure', 'timed_out']);
+/** GitHub's `author_association` values for people with a standing in the repository. */
+const TRUSTED_REVIEWERS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
 export function readAutoContinue(value: unknown): AutoContinueState {
   const stored = (value && typeof value === 'object' ? value : {}) as Partial<AutoContinueState>;
@@ -76,7 +78,14 @@ function checksOf(raw: unknown[]): Check[] {
 function changeRequests(raw: unknown[], since: number): string[] {
   const latest = new Map<string, { state: string; at: number }>();
   for (const item of raw) {
-    const review = (item ?? {}) as { user?: { login?: unknown } | null; state?: unknown; submitted_at?: unknown };
+    const review = (item ?? {}) as {
+      user?: { login?: unknown } | null;
+      state?: unknown;
+      submitted_at?: unknown;
+      author_association?: unknown;
+    };
+    // On a public repository anyone can submit a review: only the repository's own people start a run.
+    if (!TRUSTED_REVIEWERS.has(String(review.author_association))) continue;
     const login = typeof review.user?.login === 'string' ? review.user.login : null;
     const at = typeof review.submitted_at === 'string' ? Date.parse(review.submitted_at) : Number.NaN;
     // A plain comment neither gives nor withdraws a verdict.
