@@ -749,8 +749,24 @@ export class ClaudeExecutor implements TurnExecutor {
       'X-Coredoc-Phase': turn.turn.kind,
       'X-Coredoc-Issue': turn.run.issueKey,
     };
-    for (const [name, { url, headers }] of Object.entries(workflow.mcpServers)) {
-      mcpServers[name] = { type: 'http', url, headers: { ...headers, ...runContext }, timeout: MCP_TOOL_TIMEOUT_MS };
+    for (const [name, server] of Object.entries(workflow.mcpServers)) {
+      mcpServers[name] =
+        'url' in server
+          ? {
+              type: 'http',
+              url: server.url,
+              headers: { ...server.headers, ...runContext },
+              timeout: MCP_TOOL_TIMEOUT_MS,
+            }
+          : {
+              type: 'stdio',
+              // Started from `/`, not the session's working directory: a program that reads `./.env` or
+              // resolves modules from where it starts must not take them from the repository checkout.
+              command: '/bin/sh',
+              args: ['-c', 'cd / && exec "$0" "$@"', server.command, ...server.args],
+              env: server.env,
+              timeout: MCP_TOOL_TIMEOUT_MS,
+            };
     }
     return {
       cwd: paths.work,

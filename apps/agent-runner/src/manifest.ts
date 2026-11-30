@@ -10,7 +10,7 @@ export interface LoadedManifest {
   manifest: ResolvedManifest;
   /** Null when the platform defaults apply (no manifest file). */
   digest: string | null;
-  /** The runner variables the manifest's MCP server headers read, for masking. */
+  /** The runner variables the manifest's MCP servers read, for masking. */
   secrets: string[];
 }
 
@@ -31,21 +31,22 @@ export async function loadManifest(env: NodeJS.ProcessEnv, defaultPluginPath: st
   };
 }
 
-/** Replaces each `env:<VARIABLE>` header value with the variable, in place; an unset one is a manifest error. */
+/** Replaces each `env:<VARIABLE>` header or environment value with the variable, in place; an unset one is a manifest error. */
 function resolveHeaderVariables(manifest: ResolvedManifest, env: NodeJS.ProcessEnv): string[] {
   const secrets: string[] = [];
   for (const workflow of manifest.workflows) {
-    for (const [server, { headers }] of Object.entries(workflow.mcpServers)) {
-      for (const [header, value] of Object.entries(headers)) {
+    for (const [server, config] of Object.entries(workflow.mcpServers)) {
+      const [field, values] = 'url' in config ? (['headers', config.headers] as const) : (['env', config.env] as const);
+      for (const [key, value] of Object.entries(values)) {
         const name = ENV_REFERENCE.exec(value)?.[1];
         if (!name) continue;
         const resolved = env[name]?.trim();
         if (!resolved || /[\r\n]/.test(resolved)) {
           throw new ManifestError(
-            `The runner manifest is invalid: ${workflow.id}: mcpServers.${server}.headers.${header} reads ${name}, which is not set to a one-line value`,
+            `The runner manifest is invalid: ${workflow.id}: mcpServers.${server}.${field}.${key} reads ${name}, which is not set to a one-line value`,
           );
         }
-        headers[header] = resolved;
+        values[key] = resolved;
         secrets.push(resolved);
       }
     }
