@@ -631,6 +631,12 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
   Its migration rewrites run statuses and session columns: rolling the server
   back needs that migration reversed by hand, and runs of any workflow other than
   `default` must be cancelled first, because the older server cannot hold them.
+- **A killed runner loses only what was not saved.** An out-of-memory kill or
+  a lost node gives the turn no time to checkpoint: it runs again from the run
+  branch and the previous state archive. In an implement turn the agent can
+  call `save_progress`, which commits and pushes its changes so far through
+  the same secret scan as the turn's own push, as a `wip(<issue>): turn <n>`
+  commit, so the next attempt finds that work on the branch.
 - **Rollouts checkpoint in-flight turns.** On SIGTERM the runner tells the
   session to stop, pushes the work, archives its state and completes the turn
   as a checkpoint that the next turn continues. If that takes longer than

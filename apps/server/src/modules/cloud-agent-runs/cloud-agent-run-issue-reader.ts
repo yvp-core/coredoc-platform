@@ -97,7 +97,7 @@ export class CloudAgentRunIssueReader {
     };
   }
 
-  /** `epicKey`: the issue itself when it is an epic, else its parent epic, else null. */
+  /** `epicKey`: the issue itself when it is an epic, else its parent epic or its parent's, else null. */
   async readPrd(
     workspaceId: string,
     jiraIssueId: string,
@@ -126,11 +126,22 @@ export class CloudAgentRunIssueReader {
       }
     }
 
+    // A sub-task's epic is its parent story's parent.
+    let epic = parent;
+    if (text(parent.key) && !isEpic(fields.issuetype) && !isEpic(record(parent.fields).issuetype)) {
+      try {
+        const story = await this.readIssue(connector, String(parent.key), ['parent', 'project']);
+        epic = record(record(story.fields).parent);
+      } catch (error) {
+        if (!(error instanceof JiraReadFailure && error.code === RunFailureCode.IssueNotReadable)) throw error;
+      }
+    }
+
     return {
       issueKey,
       markdown: buildPrdDocument({ siteUrl: connector.siteUrl, issue: toPrdIssue(issue), epicChildren, parentEpic }),
       // The parent's key and type come with the issue, even when the epic itself is outside the projects.
-      epicKey: isEpic(fields.issuetype) ? issueKey : isEpic(record(parent.fields).issuetype) ? text(parent.key) : null,
+      epicKey: isEpic(fields.issuetype) ? issueKey : isEpic(record(epic.fields).issuetype) ? text(epic.key) : null,
     };
   }
 
