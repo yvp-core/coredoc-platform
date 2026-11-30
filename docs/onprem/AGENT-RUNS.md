@@ -124,7 +124,10 @@ Use **one** of these, and never grant `workflow`:
 - **A fine-grained token** (preferred), limited to the agent-run repositories,
   with **Contents: read and write**, **Pull requests: read and write** and
   **Metadata: read**. No Workflows and no Administration. Approve it where your
-  organisation requires approval of fine-grained tokens.
+  organisation requires approval of fine-grained tokens. Add **Checks: read**
+  and **Actions: read** for the agent to see the checks of its pull requests
+  and the end of a failed job's log; without them it sees review comments
+  only.
 - **A classic token with `repo` and `read:packages`**, only when the
   repositories install packages from **GitHub Packages**, whose npm registry
   accepts no fine-grained token. The bot account's repository access then
@@ -524,6 +527,11 @@ Delivery analytics already uses both. The server still calls no LLM.
 - the **model API**: `api.anthropic.com`, or your gateway;
 - **GitHub**: `github.com` and `api.github.com`, or the single GitHub
   Enterprise Server host, which serves git and the REST API under `/api/v3`;
+- optionally the host GitHub serves **Actions job logs** from (on github.com,
+  under `*.actions.githubusercontent.com` and `*.blob.core.windows.net`): the
+  runner fetches the end of a failed job's log from it without the bot's
+  token. Where it is not allowed, the agent sees which checks failed, with
+  their links, and no log;
 - the **package registries** your toolchains install from, preferably
   read-only internal mirrors;
 - the **Coredoc API** (in-cluster by default).

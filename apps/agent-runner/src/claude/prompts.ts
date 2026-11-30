@@ -74,7 +74,7 @@ function runControlLines(turn: TurnAssignment, final: boolean, repositories: boo
           `- ${READ_REPO_TOOL}: read a workspace repository at a branch (its default branch when omitted), as a shallow read-only clone for reference; it answers with the path. Nothing in it is pushed: ask with ${REQUEST_REPO_TOOL} for a repository the change must modify.`,
         ]
       : []),
-    `- ${READ_PR_FEEDBACK_TOOL}: reads the review feedback on this run's pull requests.`,
+    `- ${READ_PR_FEEDBACK_TOOL}: reads the checks and the review feedback on this run's pull requests.`,
     turn.run.scopeAcceptancePolicy === 'automatic'
       ? `- ${REQUEST_REPO_TOOL}: ask for a repository the accepted scope left out, by its durable repository key, with the reason. A repository that passes the checks is added and cloned at once, and the tool answers with its path.`
       : `- ${REQUEST_REPO_TOOL}: ask for a repository the accepted scope left out, by its durable repository key, with the reason. A person decides whether to add it, so the request ends your turn; the decision arrives when your session resumes.`,

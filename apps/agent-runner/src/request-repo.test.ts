@@ -163,6 +163,48 @@ describe('request_repo in implement turns', () => {
     expect(text).not.toContain('(COMMENTED)');
   });
 
+  it('read_pr_feedback shows the checks of the pull request’s head and the end of each failed job’s log, read without the bot’s token', async () => {
+    const orders = await remote('orders-api');
+    github.pulls.push({
+      repository: 'example-org/orders-api',
+      number: 9,
+      head: `example-org:${BRANCH}`,
+      base: 'main',
+      title: 'Orders',
+      body: '',
+      draft: true,
+      state: 'open',
+      merged: false,
+      sha: 'abc1234def',
+    });
+    const run = (id: number, name: string, status: string, conclusion: string | null) => ({
+      id,
+      name,
+      status,
+      conclusion,
+      html_url: `https://github.example/runs/${id}`,
+    });
+    github.checks.set('example-org/orders-api@abc1234def', [
+      run(1, 'lint', 'completed', 'success'),
+      run(2, 'test', 'completed', 'failure'),
+      run(3, 'sync-env', 'completed', 'failure'),
+      run(4, 'build', 'in_progress', null),
+    ]);
+    github.jobLogs.set(2, `${'noise\n'.repeat(5_000)}FAIL src/export.test.ts\n  expected 2 rows, received 3\n`);
+    const { done, seen } = runTurn(implementAssignment([orders.repo]), [
+      { readFeedback: true, submit: { summary: 'Orders.', repositories: [{ key: 'orders-api', summary: 'Orders' }] } },
+    ]);
+    await expect(done).resolves.toBe('completed');
+    const text = JSON.parse(seen[0]!.toolResults[0]!).content[0].text as string;
+    expect(text).toContain('Checks on abc1234: 1 passed, 2 failed, 1 still running.');
+    expect(text).toContain('- check "test" failed (https://github.example/runs/2); the end of its log:');
+    expect(text).toContain('    expected 2 rows, received 3');
+    // Only the end of a long log, and a job whose log cannot be read is still named.
+    expect(text.match(/noise/g)!.length).toBeLessThan(1_100);
+    expect(text).toContain('- check "sync-env" failed (https://github.example/runs/3); its log is not shown.');
+    expect(github.requests.find((request) => request.path === '/log-storage/2')!.authorization).toBeUndefined();
+  });
+
   it('read_pr_feedback keeps the newest comments of a long pull request within 64 KiB and says how many it left out', async () => {
     const orders = await remote('orders-api');
     github.pulls.push({

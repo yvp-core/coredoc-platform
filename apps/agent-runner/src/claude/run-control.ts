@@ -164,7 +164,7 @@ export function runControlServer(
   );
   const readPrFeedback = tool(
     'read_pr_feedback',
-    "Read the reviews, review comments and conversation comments on this run's pull requests, oldest first.",
+    "Read the checks (with the end of each failed job's log), reviews, review comments and conversation comments on this run's pull requests, oldest first.",
     {},
     async () => {
       try {
