@@ -338,6 +338,19 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: scope phase (PostgreSQL i
     expect(turn.body.branchScan.epicKey).toBe(epic.key);
   });
 
+  it('a sub-task of a story under an epic is scanned for branches named after that epic', async () => {
+    const epic = newIssue('Shared decisions for exports.', { issueType: 'Epic' });
+    const story = newIssue('Export the invoices.', { parent: epic.key });
+    const subTask = newIssue('Export the invoices: backend.', { issueType: 'Sub-task', parent: story.key });
+    await api()
+      .post(runsBase())
+      .set('Authorization', human(MEMBER))
+      .send({ workflow: 'default', issueKey: subTask.key })
+      .expect(201);
+    const turn = await claimTurn();
+    expect(turn.body.branchScan.epicKey).toBe(epic.key);
+  });
+
   it('a proposal’s base branches must be valid and exist; an accepted one reaches the implement turn', async () => {
     githubApi.branches.add('example-org/orders-api:feat/PROJ-1-exports');
     const run = await startRun();
