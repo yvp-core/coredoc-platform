@@ -366,6 +366,8 @@ export interface SessionStep {
   reads?: ReadRepoRequest[];
   /** Calls `read_pr_feedback` before `act`; its result lands in `toolResults`. */
   readFeedback?: boolean;
+  /** Calls `save_progress` after `calls` and before `act`; its result lands in `toolResults`. */
+  save?: boolean;
   /** Edits the agent makes; `cwd` is the work directory holding the clones. */
   act?: (cwd: string) => Promise<void>;
   submit?: SubmitResultRequest;
@@ -463,6 +465,10 @@ export function fakeImplementQuery(steps: SessionStep[], seen: SeenSession[]): Q
       }
       if (step.readFeedback) {
         const answer = await callTool('read_pr_feedback', {});
+        record.toolResults.push(JSON.stringify({ isError: answer.isError ?? false, content: answer.content }));
+      }
+      if (step.save) {
+        const answer = await callTool('save_progress', {});
         record.toolResults.push(JSON.stringify({ isError: answer.isError ?? false, content: answer.content }));
       }
       await step.act?.(options.cwd!);

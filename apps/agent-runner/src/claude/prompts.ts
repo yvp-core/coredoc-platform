@@ -7,6 +7,7 @@ export const SUBMIT_RESULT_TOOL = 'mcp__agent_run__submit_result';
 export const REQUEST_REPO_TOOL = 'mcp__agent_run__request_repo';
 export const READ_REPO_TOOL = 'mcp__agent_run__read_repo';
 export const READ_PR_FEEDBACK_TOOL = 'mcp__agent_run__read_pr_feedback';
+export const SAVE_PROGRESS_TOOL = 'mcp__agent_run__save_progress';
 
 /** The turn's phase ends with a result, not with a proposal a person accepts. */
 function endsWithResult(turn: TurnAssignment): boolean {
@@ -75,6 +76,7 @@ function runControlLines(turn: TurnAssignment, final: boolean, repositories: boo
         ]
       : []),
     `- ${READ_PR_FEEDBACK_TOOL}: reads the checks and the review feedback on this run's pull requests.`,
+    `- ${SAVE_PROGRESS_TOOL}: commits and pushes your changes so far to the run branch, without ending your turn. Call it before a long or memory-heavy command (a build, a typecheck, a test run): if the runner is killed, the turn starts again from the run branch, and work that was not pushed is lost.`,
     turn.run.scopeAcceptancePolicy === 'automatic'
       ? `- ${REQUEST_REPO_TOOL}: ask for a repository the accepted scope left out, by its durable repository key, with the reason. A repository that passes the checks is added and cloned at once, and the tool answers with its path.`
       : `- ${REQUEST_REPO_TOOL}: ask for a repository the accepted scope left out, by its durable repository key, with the reason. A person decides whether to add it, so the request ends your turn; the decision arrives when your session resumes.`,
