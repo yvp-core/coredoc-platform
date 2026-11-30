@@ -189,6 +189,7 @@ describe('request_repo in implement turns', () => {
       run(2, 'test', 'completed', 'failure'),
       run(3, 'sync-env', 'completed', 'failure'),
       run(4, 'build', 'in_progress', null),
+      run(5, 'deploy', 'completed', 'cancelled'),
     ]);
     github.jobLogs.set(2, `${'noise\n'.repeat(5_000)}FAIL src/export.test.ts\n  expected 2 rows, received 3\n`);
     const { done, seen } = runTurn(implementAssignment([orders.repo]), [
@@ -196,13 +197,55 @@ describe('request_repo in implement turns', () => {
     ]);
     await expect(done).resolves.toBe('completed');
     const text = JSON.parse(seen[0]!.toolResults[0]!).content[0].text as string;
-    expect(text).toContain('Checks on abc1234: 1 passed, 2 failed, 1 still running.');
+    expect(text).toContain('Checks on abc1234: 1 passed, 2 failed, 1 ended otherwise, 1 still running.');
+    expect(text).toContain('- check "deploy" ended as cancelled (https://github.example/runs/5)');
     expect(text).toContain('- check "test" failed (https://github.example/runs/2); the end of its log:');
     expect(text).toContain('    expected 2 rows, received 3');
     // Only the end of a long log, and a job whose log cannot be read is still named.
     expect(text.match(/noise/g)!.length).toBeLessThan(1_100);
     expect(text).toContain('- check "sync-env" failed (https://github.example/runs/3); its log is not shown.');
     expect(github.requests.find((request) => request.path === '/log-storage/2')!.authorization).toBeUndefined();
+  });
+
+  it('read_pr_feedback shows four logs at most and cuts the checks at half of its 64 KiB, leaving room for comments', async () => {
+    const orders = await remote('orders-api');
+    github.pulls.push({
+      repository: 'example-org/orders-api',
+      number: 10,
+      head: `example-org:${BRANCH}`,
+      base: 'main',
+      title: 'Orders',
+      body: '',
+      draft: true,
+      state: 'open',
+      merged: false,
+      sha: 'fed9876abc',
+    });
+    github.checks.set(
+      'example-org/orders-api@fed9876abc',
+      Array.from({ length: 100 }, (_, index) => ({
+        id: 100 + index,
+        name: `job-${index}-${'n'.repeat(400)}`,
+        status: 'completed',
+        conclusion: 'failure',
+        html_url: null,
+      })),
+    );
+    for (let id = 100; id < 110; id += 1) github.jobLogs.set(id, `${`${'x'.repeat(200)}\n`.repeat(200)}`);
+    github.feedback.set('example-org/orders-api#10', {
+      reviews: [],
+      comments: [],
+      conversation: [{ user: { login: 'carol' }, body: 'Please fix CI.', created_at: '2026-10-05' }],
+    });
+    const { done, seen } = runTurn(implementAssignment([orders.repo]), [
+      { readFeedback: true, submit: { summary: 'Orders.', repositories: [{ key: 'orders-api', summary: 'Orders' }] } },
+    ]);
+    await expect(done).resolves.toBe('completed');
+    const text = JSON.parse(seen[0]!.toolResults[0]!).content[0].text as string;
+    expect(text.match(/the end of its log:/g)).toHaveLength(4);
+    expect(text).toContain('Further check output is not shown.');
+    expect(text).toContain('Please fix CI.');
+    expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(64 * 1024);
   });
 
   it('read_pr_feedback keeps the newest comments of a long pull request within 64 KiB and says how many it left out', async () => {

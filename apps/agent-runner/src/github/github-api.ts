@@ -196,11 +196,13 @@ export class GithubApi {
         redirect: 'error',
         signal: AbortSignal.timeout(30_000),
       });
-      if (!log.ok) return null;
-      // A host that ignores the range sends the whole log.
-      return Buffer.from(await log.arrayBuffer())
-        .subarray(-maxBytes)
-        .toString('utf8');
+      if (!log.ok || !log.body) return null;
+      // A host that ignores the range sends the whole log: only its end is ever held.
+      let tail = Buffer.alloc(0);
+      for await (const chunk of log.body as unknown as AsyncIterable<Uint8Array>) {
+        tail = Buffer.concat([tail, chunk]).subarray(-maxBytes);
+      }
+      return tail.toString('utf8');
     } catch {
       return null;
     }

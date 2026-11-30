@@ -12,27 +12,49 @@ export const PULL_FEEDBACK_NOTICE =
 const FAILED = new Set(['failure', 'timed_out']);
 const PASSED = new Set(['success', 'neutral', 'skipped']);
 
-/** The pull request's checks on its head commit, with the end of each failed job's log. */
-async function checkLines(github: GithubApi, repository: AssignedRepository, sha: string): Promise<string[]> {
+const CHECKS_CUT = 'Further check output is not shown.';
+
+/**
+ * The pull request's checks on its head commit: every check that did not pass, with the end of a
+ * failed job's log while the call's budget lasts.
+ */
+async function checkLines(
+  github: GithubApi,
+  repository: AssignedRepository,
+  sha: string,
+  budget: { bytes: number; logs: number },
+): Promise<string[]> {
   const runs = await github.listCheckRuns(repository, sha);
   if (!runs.length) return [];
-  const count = (matches: (run: CheckRun) => boolean) => runs.filter(matches).length;
-  const failed = runs.filter((run) => run.status === 'completed' && FAILED.has(run.conclusion ?? ''));
-  const lines = [
-    `Checks on ${sha.slice(0, 7)}: ${count((run) => run.status === 'completed' && PASSED.has(run.conclusion ?? ''))} passed, ${failed.length} failed, ${count((run) => run.status !== 'completed')} still running.`,
-  ];
-  for (const [index, run] of failed.entries()) {
-    const log = index < MAX_LOGS ? await github.jobLogTail(repository, run.id, LOG_TAIL_BYTES) : null;
-    lines.push(
-      `- check "${run.name}" failed${run.html_url ? ` (${run.html_url})` : ''}${log ? '; the end of its log:' : '; its log is not shown.'}`,
-    );
-    if (log)
-      lines.push(
-        ...log
-          .trimEnd()
-          .split('\n')
-          .map((line) => `    ${line}`),
-      );
+  const completed = runs.filter((run) => run.status === 'completed');
+  const failed = completed.filter((run) => FAILED.has(run.conclusion ?? ''));
+  // Cancelled, action required, stale: not a failure to fix, but not a pass either.
+  const other = completed.filter((run) => !FAILED.has(run.conclusion ?? '') && !PASSED.has(run.conclusion ?? ''));
+  const lines: string[] = [];
+  const add = (block: string[]): boolean => {
+    const size = block.reduce((sum, line) => sum + bytes(line), 0);
+    if (size + bytes(CHECKS_CUT) > budget.bytes) return false;
+    budget.bytes -= size;
+    lines.push(...block);
+    return true;
+  };
+  const link = (run: CheckRun) => (run.html_url ? ` (${run.html_url})` : '');
+  const summary = `Checks on ${sha.slice(0, 7)}: ${completed.length - failed.length - other.length} passed, ${failed.length} failed, ${other.length} ended otherwise, ${runs.length - completed.length} still running.`;
+  if (!add([summary])) return [CHECKS_CUT];
+  for (const run of failed) {
+    const log = budget.logs > 0 ? await github.jobLogTail(repository, run.id, LOG_TAIL_BYTES) : null;
+    if (log) budget.logs -= 1;
+    const indented = (log ?? '')
+      .trimEnd()
+      .split('\n')
+      .map((line) => `    ${line}`);
+    const name = `- check "${run.name}" failed${link(run)}`;
+    if (log && add([`${name}; the end of its log:`, ...indented])) continue;
+    if (!add([`${name}; its log is not shown.`])) return [...lines, CHECKS_CUT];
+  }
+  for (const run of other) {
+    if (!add([`- check "${run.name}" ended as ${run.conclusion ?? 'unknown'}${link(run)}`]))
+      return [...lines, CHECKS_CUT];
   }
   return lines;
 }
@@ -51,6 +73,8 @@ export async function pullFeedback(
   branch: string,
 ): Promise<string> {
   const pulls: Array<{ heading: string; checks: string[]; items: Item[] }> = [];
+  // Shared by every pull request of the call, so checks leave half of the answer to the comments.
+  const checkBudget = { bytes: MAX_BYTES / 2, logs: MAX_LOGS };
   let skipped = 0;
   let bot: string | undefined;
   for (const repository of repositories) {
@@ -86,7 +110,7 @@ export async function pullFeedback(
       heading: `## ${repository.key}: pull request #${pull.number} ${pull.url}`,
       // A token without the permission to read checks still reads the comments.
       checks: pull.head
-        ? await checkLines(github, repository, pull.head).catch(() => [
+        ? await checkLines(github, repository, pull.head, checkBudget).catch(() => [
             "Its checks are not readable with the bot's token.",
           ])
         : [],
