@@ -195,7 +195,13 @@ export class CloudAgentRunDeliveryService {
       const open = !pull.merged && pull.state === 'open';
       const updatedAt = (raw as { updated_at?: unknown }).updated_at;
       // A connector token that cannot read reviews or checks leaves that trigger silent.
-      const read = (list: () => Promise<unknown[]>) => (open ? list().catch(() => null) : null);
+      // ponytail: one page of 100; a full page may hide later items, so it counts as unread. Page when a pull request needs it.
+      const read = (list: () => Promise<unknown[]>) =>
+        open
+          ? list()
+              .then((items) => (items.length >= 100 ? null : items))
+              .catch(() => null)
+          : null;
       signals.push({
         repository: recorded.repository,
         number: recorded.number,

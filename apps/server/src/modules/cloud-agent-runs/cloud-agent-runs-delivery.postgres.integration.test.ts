@@ -1184,6 +1184,10 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: delivery (PostgreSQL inte
       github.checks.set('example-org/orders-api', [{ name: 'sync-env', status: 'completed', conclusion: 'failure' }]);
       await autoContinue.tick(workspaceId);
       expect((await detail(runId)).status).toBe('done');
+      // The poll is stamped, so the least recently checked runs come first next time.
+      expect((await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: runId } })).autoContinue).toMatchObject({
+        checkedAt: expect.any(String),
+      });
 
       github.checks.set('example-org/orders-api', [{ name: 'tests', status: 'completed', conclusion: 'failure' }]);
       await autoContinue.tick(workspaceId);

@@ -35,16 +35,26 @@ export class CloudAgentRunAutoContinue {
     if (!settings.enabled) return;
     if (!settings.autoContinueOnReview && settings.autoContinueChecks.length === 0) return;
     const now = this.now();
-    const delivered = await this.prisma.cloudAgentRun.findMany({
-      where: {
-        workspaceId,
-        status: RunStatus.Done,
-        finishedAt: { gte: new Date(now.getTime() - WATCH_MS) },
-        NOT: { pullRequests: { equals: [] } },
-      },
-      orderBy: { finishedAt: 'desc' },
-      take: BATCH,
-    });
+    // Least recently checked first, so a batch of runs with nothing to do never hides the others.
+    const due = await this.prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT id
+      FROM cloud_agent_runs
+      WHERE workspace_id = ${workspaceId}::uuid
+        AND status = ${RunStatus.Done}
+        AND finished_at >= ${new Date(now.getTime() - WATCH_MS)}
+        AND pull_requests <> '[]'::jsonb
+        AND COALESCE(auto_continue->>'stopped', 'false') <> 'true'
+        AND COALESCE((auto_continue->>'count')::int, 0) < ${settings.maxAutoContinuations}
+      ORDER BY auto_continue->>'checkedAt' NULLS FIRST, finished_at DESC
+      LIMIT ${BATCH}`;
+    const ids = due.map(({ id }) => id);
+    if (!ids.length) return;
+    // Stamped before GitHub is read, so a run that keeps failing to read does not stay first.
+    await this.prisma.$executeRaw`
+      UPDATE cloud_agent_runs
+      SET auto_continue = jsonb_set(auto_continue, '{checkedAt}', to_jsonb(${now.toISOString()}::text))
+      WHERE id = ANY(${ids}::uuid[]) AND status = ${RunStatus.Done}`;
+    const delivered = await this.prisma.cloudAgentRun.findMany({ where: { id: { in: ids }, status: RunStatus.Done } });
     for (const run of delivered) {
       const state = readAutoContinue(run.autoContinue);
       if (state.stopped || state.count >= settings.maxAutoContinuations || !run.finishedAt) continue;

@@ -62,6 +62,7 @@ interface Check {
   name: string;
   status: string;
   conclusion: string | null;
+  url: string | null;
 }
 
 function checksOf(raw: unknown[]): Check[] {
@@ -69,7 +70,12 @@ function checksOf(raw: unknown[]): Check[] {
     const run = (item ?? {}) as Record<string, unknown>;
     if (typeof run.name !== 'string' || typeof run.status !== 'string') return [];
     return [
-      { name: run.name, status: run.status, conclusion: typeof run.conclusion === 'string' ? run.conclusion : null },
+      {
+        name: run.name,
+        status: run.status,
+        conclusion: typeof run.conclusion === 'string' ? run.conclusion : null,
+        url: typeof run.html_url === 'string' ? run.html_url : null,
+      },
     ];
   });
 }
@@ -120,7 +126,7 @@ export function decideAutoContinue(input: {
       if (watched.some((check) => check.status !== 'completed')) waiting = true;
       else if (failed.length) {
         reasons.push(
-          `${label}: checks failed on ${pull.head.slice(0, 7)}: ${failed.map((check) => check.name).join(', ')}`,
+          `${label}: checks failed on ${pull.head.slice(0, 7)}: ${failed.map((check) => (check.url ? `${check.name} (${check.url})` : check.name)).join(', ')}`,
         );
       }
     }
@@ -139,7 +145,11 @@ export function decideAutoContinue(input: {
     text: reasons.map((reason) => `- ${reason}`).join('\n'),
     state: {
       count: state.count + 1,
-      heads: { ...state.heads, ...Object.fromEntries(pulls.map((pull) => [pull.repository, pull.head])) },
+      // Only commits whose checks were read: an unread one is looked at again.
+      heads: {
+        ...state.heads,
+        ...Object.fromEntries(pulls.filter((pull) => pull.checks).map((pull) => [pull.repository, pull.head])),
+      },
       reviewedAt: now.toISOString(),
     },
   };
