@@ -9,6 +9,14 @@ import type { AgentRun } from './types.js';
 
 const WAITING = new Set(['awaiting_answer', 'awaiting_scope_acceptance']);
 
+const PERMISSION_DECIDED = 'coredoc:notification-permission';
+
+/** Call from a click: browsers show the prompt only on a user gesture. Does nothing once the member has decided. */
+export function askForRunNotifications(): void {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'default') return;
+  void Notification.requestPermission().then(() => window.dispatchEvent(new Event(PERMISSION_DECIDED)));
+}
+
 /** The member's own runs (started by them, or acting as them when Jira started it) that began waiting since `seen`. */
 export function newlyWaiting(seen: ReadonlyMap<string, string>, runs: AgentRun[], userId: string): AgentRun[] {
   return runs.filter(
@@ -25,6 +33,12 @@ export function RunNotifications({ wsId, slug, userId }: { wsId: string; slug: s
   const supported = typeof Notification !== 'undefined';
   const [permission, setPermission] = useState(supported ? Notification.permission : 'denied');
   const navigate = useNavigate();
+  // Starting a run asks too, from another component.
+  useEffect(() => {
+    const sync = () => setPermission(Notification.permission);
+    window.addEventListener(PERMISSION_DECIDED, sync);
+    return () => window.removeEventListener(PERMISSION_DECIDED, sync);
+  }, []);
   const seen = useRef<Map<string, string> | null>(null);
   const { data } = useQuery({
     ...agentRunsQueryOptions(wsId),
@@ -60,7 +74,7 @@ export function RunNotifications({ wsId, slug, userId }: { wsId: string; slug: s
       type="button"
       aria-label="Notify me when my agent runs need an answer"
       title="Notify me when my agent runs need an answer"
-      onClick={() => void Notification.requestPermission().then(setPermission)}
+      onClick={askForRunNotifications}
       className="grid size-8 place-items-center rounded-lg text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink-1"
     >
       <Bell className="size-3.5" />

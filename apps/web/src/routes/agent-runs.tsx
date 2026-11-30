@@ -27,6 +27,7 @@ import {
   statusTone,
   waitingForRunnerSince,
 } from '@/features/agent-runs/agent-run-presentation';
+import { askForRunNotifications } from '@/features/agent-runs/RunNotifications';
 import { Table, Td, Th, Tr } from '@/features/teams/table';
 import { hasAdminAccess } from '@/lib/roles';
 import { formatRelativeTime } from '@/lib/time';
@@ -70,7 +71,8 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
               .map((value) => value.trim())
               .filter(Boolean);
             const trimmedNotes = notes.trim();
-            if (key && workflow)
+            if (key && workflow) {
+              askForRunNotifications();
               mutation.mutate({
                 wsId,
                 workflow: workflow.id,
@@ -78,6 +80,7 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
                 ...(usesRepositories && repositoryKeys.length ? { repositoryKeys } : {}),
                 ...(trimmedNotes ? { notes: trimmedNotes } : {}),
               });
+            }
           }}
         >
           <div className="flex min-w-[200px] flex-col gap-1.5">
