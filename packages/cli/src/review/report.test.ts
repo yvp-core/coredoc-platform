@@ -1,6 +1,34 @@
 import { describe, expect, it } from 'vitest';
-import { renderEarlyFailure, renderReview, safeText } from './report.js';
+import { renderEarlyFailure, renderReview, renderWalkthrough, safeText } from './report.js';
 import { limitsSchema, type ReviewResult } from './contracts.js';
+
+describe('walkthrough rendering', () => {
+  it('draws the diagram from edges so model text cannot leave the fence or add a directive', () => {
+    const text = renderWalkthrough({
+      overview: 'Adds a retry.',
+      files: [{ path: 'src/a|b.ts', change: 'first\nsecond | third' }],
+      flow: [
+        { from: 'api"]\n```\n@everyone', to: 'click n0 href "https://evil.test"', label: '%%{init: {}}%%' },
+        { from: 'api', to: 'queue', label: '' },
+        { from: '```', to: 'queue', label: 'dropped: no name survives' },
+      ],
+    });
+    const diagram = text.slice(text.indexOf('```mermaid'), text.lastIndexOf('```') + 3);
+    expect(diagram.split('\n')).toEqual([
+      '```mermaid',
+      'flowchart LR',
+      '  n0["api everyone"]',
+      '  n1["click n0 href https://evil.test"]',
+      '  n2["api"]',
+      '  n3["queue"]',
+      '  n0 -->|"init:"| n1',
+      '  n2 --> n3',
+      '```',
+    ]);
+    // One table row per file: a newline or a pipe in model text must not start a new row or cell.
+    expect(text).toContain('| src/a\\|b.ts | first second \\| third |');
+  });
+});
 
 describe('rendered text safety', () => {
   it('removes control, bidi, zero-width and tag characters that spoof the rendered comment', () => {

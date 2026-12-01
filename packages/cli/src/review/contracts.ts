@@ -140,6 +140,8 @@ export const requestSchema = z
       ),
     limits: limitsSchema.default(() => limitsSchema.parse({})),
     exclude: z.array(z.string().min(1).max(500)).max(100).default([]),
+    // Opt-in: one extra tool-less model call that describes the change for the summary comment.
+    walkthrough: z.boolean().default(false),
     graph: z
       .object({
         url: z.string().url().optional(),
@@ -313,9 +315,28 @@ export const rechecksSchema = z
       .max(20),
   })
   .strict();
+/** A description of the change for a human reader. Unverified model text: it never carries a defect. */
+export const walkthroughSchema = z
+  .object({
+    overview: z.string().min(1).max(1500),
+    // One line per changed file, so the cap is the largest maxFiles a request may carry.
+    files: z
+      .array(z.object({ path: z.string().min(1).max(1000), change: z.string().min(1).max(300) }).strict())
+      .max(200),
+    // Edges, not Mermaid source: the host draws the diagram, so model text never reaches the fence raw.
+    flow: z
+      .array(
+        z
+          .object({ from: z.string().min(1).max(60), to: z.string().min(1).max(60), label: z.string().max(80) })
+          .strict(),
+      )
+      .max(20),
+  })
+  .strict();
+export type Walkthrough = z.infer<typeof walkthroughSchema>;
 /** Metadata only: no prompt, response, reasoning, tool payload or provider error text. */
 export interface ModelCallDiagnostic {
-  phase: 'router' | 'discovery' | 'verification' | 'recheck';
+  phase: 'router' | 'discovery' | 'verification' | 'recheck' | 'walkthrough';
   /** The discovery lens this call belongs to; absent on the router and the later phases. */
   lens?: string;
   step: number;
@@ -356,6 +377,8 @@ export interface ReviewResult {
     unsupportedSampling: string[];
   };
   summary: string;
+  /** Present only when the request asked for it and the call answered. */
+  walkthrough?: Walkthrough;
   findings: Finding[];
   /**
    * Every merged discovery candidate and what became of it, so an operator can see which claim was

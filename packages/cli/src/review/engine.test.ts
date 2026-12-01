@@ -2082,6 +2082,49 @@ describe('review engine', () => {
   });
 });
 
+describe('walkthrough', () => {
+  // `dispatch` serves any task it does not recognise from `recheck`: here that is the walkthrough call.
+  const lens = (_id: string, call: number) =>
+    call === 1 ? [read('lens')] : [text({ summary: 'One candidate', findings: [finding] })];
+  const verify = (call: number) =>
+    call === 1
+      ? [read('verify')]
+      : [text({ verdicts: [{ id: finding.id, decision: 'confirm', reason: 'Divisor is zero at head' }] })];
+  it('describes the change after the review and keeps only changed paths', async () => {
+    const result = await runReview(request({ walkthrough: true }), {
+      source: source(),
+      model: dispatch({
+        route: { lenses: [] },
+        lens,
+        verify,
+        recheck: () => [
+          text({
+            overview: 'Changes the divisor.',
+            files: [
+              { path: 'src/a.ts', change: 'Divides by zero' },
+              { path: 'src/invented.ts', change: 'Not in the diff' },
+            ],
+            flow: [{ from: 'caller', to: 'divide', label: 'calls' }],
+          }),
+        ],
+      }),
+    });
+    expect(result.walkthrough?.files).toEqual([{ path: 'src/a.ts', change: 'Divides by zero' }]);
+    expect(result.modelCalls?.at(-1)?.phase).toBe('walkthrough');
+    expect(result.status).toBe('completed');
+  });
+  it('keeps the findings and the status when the description cannot be produced', async () => {
+    const result = await runReview(request({ walkthrough: true }), {
+      source: source(),
+      model: dispatch({ route: { lenses: [] }, lens, verify }),
+    });
+    expect(result.walkthrough).toBeUndefined();
+    expect(result.coverage.gaps).toContain('WALKTHROUGH_UNAVAILABLE');
+    expect(result.findings.map((f) => f.id)).toEqual([finding.id]);
+    expect(result.status).toBe('completed');
+  });
+});
+
 describe('intent lens', () => {
   const rule = { id: 'br-cap', kind: 'business_rule', title: 'Divisor', statement: 'divide never divides by zero' };
   const intentRequest = () =>
@@ -2279,7 +2322,7 @@ function claudeQuery(
         type: 'system',
         subtype: 'init',
         session_id: 's1',
-        tools: options.allowedTools ?? [],
+        tools: [...(options.allowedTools ?? []), 'StructuredOutput'],
         mcp_servers: Object.keys(options.mcpServers ?? {}).map((name) => ({ name, status: 'connected' })),
         agents: [],
         plugins: [],
