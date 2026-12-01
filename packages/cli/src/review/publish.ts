@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { changedLines } from './access.js';
 import { findingSchema, ReviewError, type Finding, type ReviewRequest, type ReviewResult } from './contracts.js';
-import { safeText } from './report.js';
+import { renderWalkthrough, safeText } from './report.js';
 import { GithubReadClient, GithubSourceReader } from './source.js';
 
 export type Publication = NonNullable<ReviewResult['publication']>;
@@ -407,7 +407,7 @@ export async function publishReview(
       : '';
     const body = tagged(
       summaryMeta,
-      `## Coredoc review — ${safeText(result.status)}\n\nReviewed \`${request.headSha}\`.\n\n${safeText(result.summary)}\n\n${ids.length} inline findings.${candidateLine}\n${ids.map((id) => `- [Finding](https://github.com/${request.repository}/pull/${pr}#discussion_r${id})`).join('\n')}\n\n${result.coverage.gaps.map(safeText).join(', ')}${fallback.length ? `\n\n### Findings without an inline anchor\n\n${fallback.join('\n\n')}` : ''}${runLink}\n\nExperimental review; completion is not an approval.`,
+      `## Coredoc review — ${safeText(result.status)}\n\nReviewed \`${request.headSha}\`.\n\n${safeText(result.summary)}\n\n${result.walkthrough ? `${renderWalkthrough(result.walkthrough)}\n\n` : ''}${ids.length} inline findings.${candidateLine}\n${ids.map((id) => `- [Finding](https://github.com/${request.repository}/pull/${pr}#discussion_r${id})`).join('\n')}\n\n${result.coverage.gaps.map(safeText).join(', ')}${fallback.length ? `\n\n### Findings without an inline anchor\n\n${fallback.join('\n\n')}` : ''}${runLink}\n\nExperimental review; completion is not an approval.`,
     );
     const summaries = await list(api, summaryPath);
     const current = summaries.find((c) => marker(c, pr)?.key === summaryKey);
@@ -424,6 +424,31 @@ export async function publishReview(
           throw error;
         if (!(await list(api, summaryPath)).some((c) => marker(c, pr)?.key === summaryKey && c.body === body))
           throw new ReviewError('PUBLICATION_UNCERTAIN');
+      }
+      // The result as a check on the head commit, so it shows in the PR's checks list. Tied to the
+      // summary write: a new head always rewrites the summary, a converged re-run writes neither.
+      // Never `failure`: a false positive must not block a merge. Needs `checks: write`; without it
+      // (or on any other refusal) the check is skipped and the publication stands.
+      // ponytail: a same-head re-run whose summary changed adds a second check run; PATCH it by id if that gets noisy.
+      const open = ids.length + fallback.length;
+      try {
+        await write('POST', '/check-runs', {
+          name: 'Coredoc review',
+          head_sha: request.headSha,
+          status: 'completed',
+          conclusion: result.status === 'completed' && !open ? 'success' : 'neutral',
+          output: {
+            title: `${result.status === 'completed' ? '' : 'Incomplete review: '}${open ? `${open} finding(s)` : 'no verified findings'}`,
+            summary: `Experimental review of ${request.headSha}; completion is not an approval. Details are in the review summary comment on the pull request.`,
+          },
+        });
+      } catch (error) {
+        if (
+          error instanceof ReviewError &&
+          ['PUBLICATION_DISABLED', 'PUBLICATION_SUPERSEDED', 'PUBLICATION_CANCELLED'].includes(error.code)
+        )
+          throw error;
+        console.log(`Check run skipped: ${error instanceof ReviewError ? error.code : 'PUBLISH_CHECK_FAILED'}`);
       }
     }
     await check();

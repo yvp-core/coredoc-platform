@@ -344,6 +344,18 @@ evidence validation — and writes the recheck verdicts it did reach, but leaves
 it could not reverify exactly as they are and reports its status in the summary; a cancelled run publishes nothing at all. Findings without an
 inline anchor use source permalinks in the summary.
 
+Set `"walkthrough": true` in the settings to add a description of the change to the summary
+comment: an overview, one line per changed file and a flow diagram. It costs one extra tool-less
+model call that runs after the review, so a failure there (`WALKTHROUGH_UNAVAILABLE`) leaves the
+findings and the status as they were. The text is an unverified reading of the diff and carries
+no defects. The diagram is drawn by the host from the edges the model names, so model text never
+reaches the Mermaid fence unfiltered.
+
+When the workflow grants `checks: write`, each summary write also creates a `Coredoc review`
+check run on the head commit: `success` for a completed review with no findings, `neutral`
+otherwise. It is never `failure`, so a false positive cannot block a merge. Without the
+permission the check is skipped and the publication stands.
+
 If the PR head changes during an accepted write, the result is `superseded` and
 further writes stop. Already accepted comments retain their explicit reviewed SHA;
 the next current-head run reconciles them. A failed or cancelled job is visible

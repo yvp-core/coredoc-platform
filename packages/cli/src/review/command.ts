@@ -30,6 +30,7 @@ export const settingsSchema = z
     model: requestSchema.shape.model,
     limits: requestSchema.shape.limits,
     exclude: requestSchema.shape.exclude,
+    walkthrough: requestSchema.shape.walkthrough,
     arm: requestSchema.shape.arm.default('A'),
     graph: requestSchema.shape.graph,
   })

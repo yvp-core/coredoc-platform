@@ -1,7 +1,7 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { ReviewResult } from './contracts.js';
+import type { ReviewResult, Walkthrough } from './contracts.js';
 
 export function safeText(value: string): string {
   return (
@@ -23,7 +23,48 @@ export function safeText(value: string): string {
   );
 }
 
+/**
+ * The change description for the summary comment. The diagram is drawn here from edges: a node or
+ * edge label keeps only letters, digits and a few separators, so model text cannot close the
+ * fence, open a Mermaid directive or produce a diagram GitHub fails to render.
+ */
+export function renderWalkthrough(w: Walkthrough): string {
+  const cell = (value: string) => safeText(value.replace(/\s+/g, ' ').trim());
+  const label = (value: string) =>
+    value
+      .replace(/[^\p{L}\p{N} ._:/-]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const lines = ['### What changed', '', safeText(w.overview)];
+  if (w.files.length)
+    lines.push(
+      '',
+      '| File | Change |',
+      '| --- | --- |',
+      ...w.files.map((f) => `| ${cell(f.path)} | ${cell(f.change)} |`),
+    );
+  const nodes = new Map<string, string>();
+  const node = (name: string) => nodes.get(name) ?? nodes.set(name, `n${nodes.size}`).get(name)!;
+  const edges = w.flow.flatMap((edge) => {
+    const [from, to, text] = [label(edge.from), label(edge.to), label(edge.label)];
+    return from && to ? [`  ${node(from)} -->${text ? `|"${text}"|` : ''} ${node(to)}`] : [];
+  });
+  if (edges.length)
+    lines.push(
+      '',
+      '```mermaid',
+      'flowchart LR',
+      ...[...nodes].map(([name, id]) => `  ${id}["${name}"]`),
+      ...edges,
+      '```',
+    );
+  lines.push('', '_Generated description of the diff; it is not verified and reports no defects._');
+  return lines.join('\n');
+}
+
 const limitationDiagnostics: Record<string, string> = {
+  WALKTHROUGH_UNAVAILABLE:
+    'The change description could not be generated; the findings and the review status are unaffected.',
   MODEL_OUTPUT_LIMIT: 'The provider exhausted the per-call output allowance, which includes reasoning tokens.',
   MODEL_CONTENT_FILTERED: 'The provider stopped the response because of a content filter.',
   MODEL_PROVIDER_ERROR: 'The provider returned an error finish reason.',
@@ -77,6 +118,7 @@ export function renderReview(result: ReviewResult): string {
     '',
     safeText(result.summary),
     '',
+    ...(result.walkthrough ? [renderWalkthrough(result.walkthrough), ''] : []),
     `Findings: ${result.findings.length}. Changed files: ${result.coverage.changed.length}. Read locations: ${result.coverage.read.length}.`,
     `Excluded files: ${result.coverage.excluded.length}.`,
     '',
