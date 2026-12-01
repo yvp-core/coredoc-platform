@@ -124,7 +124,10 @@ Use **one** of these, and never grant `workflow`:
 - **A fine-grained token** (preferred), limited to the agent-run repositories,
   with **Contents: read and write**, **Pull requests: read and write** and
   **Metadata: read**. No Workflows and no Administration. Approve it where your
-  organisation requires approval of fine-grained tokens.
+  organisation requires approval of fine-grained tokens. Add **Checks: read**
+  and **Actions: read** for the agent to see the checks of its pull requests
+  and the end of a failed job's log; without them it sees review comments
+  only.
 - **A classic token with `repo` and `read:packages`**, only when the
   repositories install packages from **GitHub Packages**, whose npm registry
   accepts no fine-grained token. The bot account's repository access then
@@ -289,7 +292,7 @@ manifest declares the workflows itself, and a person starting a run picks one:
 | `repositories` | `write`: the run clones repositories and pushes `coredoc/**` branches. `none`: nothing is cloned and the agent gets no repository tools. |
 | `delivery` | `pull-request`: draft pull requests after the last phase; needs `repositories: write`. `none`: the run ends with its result on the run page and the done comment in Jira. |
 | `plugins`, `tools` | As in §3.1, for this workflow's sessions only. |
-| `mcpServers` | Optional. MCP servers you run yourself, given to this workflow's sessions beside the platform's: up to ten, as `"<name>": { "url": "https://…", "headers": { … } }` over HTTP. This is how a workflow gets tools the platform does not ship, without a platform change: the server holds the credentials of the system behind it and decides what a run may do there. A header value is literal, or `env:<VARIABLE>` for a key of the runner Secret, which is read at start-up and masked in what the runner reports; an unset variable is a start-up problem. The runner adds `X-Coredoc-Run-Id`, `X-Coredoc-Workflow`, `X-Coredoc-Phase` and `X-Coredoc-Issue` to every request, so the server knows which run is calling; a manifest cannot set `X-Coredoc-*` headers itself. A name is lowercase letters, digits, `-` and `_`, cannot contain `coredoc` or be `agent_run`, and can be `jira` or `google` only in a workflow that does not grant that tool family. Add the server's host to the runner's egress (§7). |
+| `mcpServers` | Optional. MCP servers you run yourself, given to this workflow's sessions beside the platform's: up to ten, as `"<name>": { "url": "https://…", "headers": { … } }` over HTTP. This is how a workflow gets tools the platform does not ship, without a platform change: the server holds the credentials of the system behind it and decides what a run may do there. A header value is literal, or `env:<VARIABLE>` for a key of the runner Secret, which is read at start-up and masked in what the runner reports; an unset variable is a start-up problem. The runner adds `X-Coredoc-Run-Id`, `X-Coredoc-Workflow`, `X-Coredoc-Phase` and `X-Coredoc-Issue` to every request, so the server knows which run is calling; a manifest cannot set `X-Coredoc-*` headers itself. A name is lowercase letters, digits, `-` and `_`, cannot contain `coredoc` or be `agent_run`, and can be `jira` or `google` only in a workflow that does not grant that tool family. Add the server's host to the runner's egress (§7). A server can instead be a program in the runner image, which Claude Code starts for each session and speaks to over stdio: `"<name>": { "command": "…", "args": [ … ], "env": { … } }`, with `env:<VARIABLE>` values read and masked like header values. Install it at build time (§3) and name it by absolute path: a launcher such as `npx` is refused, and the program is started from `/`, not from the repository checkout. It gets no `X-Coredoc-*` values, its credentials sit in the runner pod beside the agent, and the hosts it calls belong in the runner's egress. |
 | `phases` | One to eight, run in order, each in its own Claude Code session. Every phase needs an `entrySkill`; `model` and `effort` are optional, as in §3.1. A phase with gate `acceptance` ends with `propose_scope` and waits for a person to accept or send it back (or is accepted automatically under that policy). The last phase has gate `none` and ends with `submit_result`; every earlier phase has gate `acceptance`. Phase ids are at most 16 characters; `delivery` is reserved. |
 
 The server learns a workspace's workflows from what its runner tokens report,
@@ -503,6 +506,30 @@ session from the last state archive.
 - A continued run joins the queue like a new one: it starts in its phase when
   the workspace has a free started-run slot, after the runs queued before it.
 
+**A delivered run can continue by itself.** Off by default; an admin sets it in
+*Settings → Agent runs*. Every five minutes a worker reads the pull requests of
+runs delivered in the last 14 days, with the GitHub connector's token (no
+webhook is needed), and puts a run back in its final phase when:
+
+- **a watched check failed** on the pull request's head commit. *Checks whose
+  failure continues the run* lists name patterns, one per line (`*` matches
+  any text, for example `test*` and `lint`). A check outside the patterns, such as a deployment or
+  an environment sync, is ignored, also while it still runs. The run waits
+  until every watched check of that commit has finished, and continues once per
+  commit;
+- **a review requests changes** (optional): a submitted review with *Request
+  changes*, by a reviewer who has not approved since, ten minutes after the last
+  activity on the pull request. Single comments and *Comment* reviews do not
+  continue a run by themselves; the agent reads them once something else does,
+  or a person continues the run.
+
+The agent's turn starts from the reasons and reads the checks and comments
+with `read_pr_feedback`. Each continuation gets a fresh spend allowance, like
+one a person starts, so *Automatic continuations per run* (default 3) bounds
+the spend nobody approved. A run stops being read once a pull request of it is
+merged or closed. The connector's token needs read access to checks and pull
+requests; without it that trigger stays silent.
+
 Runs queue without a runner and say they are waiting, so a runner restart
 never refuses a start. The runner logs its runner, SDK, Claude Code and plugin
 versions at start-up.
@@ -524,6 +551,11 @@ Delivery analytics already uses both. The server still calls no LLM.
 - the **model API**: `api.anthropic.com`, or your gateway;
 - **GitHub**: `github.com` and `api.github.com`, or the single GitHub
   Enterprise Server host, which serves git and the REST API under `/api/v3`;
+- optionally the host GitHub serves **Actions job logs** from (on github.com,
+  under `*.actions.githubusercontent.com` and `*.blob.core.windows.net`): the
+  runner fetches the end of a failed job's log from it without the bot's
+  token. Where it is not allowed, the agent sees which checks failed, with
+  their links, and no log;
 - the **package registries** your toolchains install from, preferably
   read-only internal mirrors;
 - the **Coredoc API** (in-cluster by default).
@@ -607,6 +639,12 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
   Its migration rewrites run statuses and session columns: rolling the server
   back needs that migration reversed by hand, and runs of any workflow other than
   `default` must be cancelled first, because the older server cannot hold them.
+- **A killed runner loses only what was not saved.** An out-of-memory kill or
+  a lost node gives the turn no time to checkpoint: it runs again from the run
+  branch and the previous state archive. In an implement turn the agent can
+  call `save_progress`, which commits and pushes its changes so far through
+  the same secret scan as the turn's own push, as a `wip(<issue>): turn <n>`
+  commit, so the next attempt finds that work on the branch.
 - **Rollouts checkpoint in-flight turns.** On SIGTERM the runner tells the
   session to stop, pushes the work, archives its state and completes the turn
   as a checkpoint that the next turn continues. If that takes longer than

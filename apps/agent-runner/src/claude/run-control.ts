@@ -26,6 +26,8 @@ export interface RunControlState {
   readRepository?: (key: string, branch?: string) => Promise<string>;
   /** The last phase of a workflow with repositories; throws with the reason the agent should see. */
   readPullFeedback?: () => Promise<string>;
+  /** The last phase of a workflow with repositories: commits and pushes the work so far; throws with the reason the agent should see. */
+  saveProgress?: () => Promise<string>;
   /** The last phase of a workflow with repositories; throws when the repository cannot be used, which fails the turn. */
   cloneRepository?: (repository: AssignedRepository) => Promise<string>;
   /** Further tool calls are refused with the reason; a session that does not end itself within `graceMs` is stopped. */
@@ -164,7 +166,7 @@ export function runControlServer(
   );
   const readPrFeedback = tool(
     'read_pr_feedback',
-    "Read the reviews, review comments and conversation comments on this run's pull requests, oldest first.",
+    "Read the checks (with the end of each failed job's log), reviews, review comments and conversation comments on this run's pull requests, oldest first.",
     {},
     async () => {
       try {
@@ -174,7 +176,20 @@ export function runControlServer(
       }
     },
   );
+  const saveProgress = tool(
+    'save_progress',
+    'Commit and push your changes so far to the run branch, without ending your turn. Call it before a long or memory-heavy command: work that is not pushed is lost when the runner is killed.',
+    {},
+    async () => {
+      try {
+        return { content: [{ type: 'text' as const, text: await state.saveProgress!() }] };
+      } catch (error) {
+        return { isError: true, content: [{ type: 'text' as const, text: (error as Error).message }] };
+      }
+    },
+  );
   const reading = state.readRepository ? [readRepo] : [];
+  const saving = state.saveProgress ? [saveProgress] : [];
   const feedback = state.readPullFeedback ? [readPrFeedback] : [];
   const requesting = state.cloneRepository ? [requestRepo] : [];
   return createSdkMcpServer({
@@ -182,7 +197,9 @@ export function runControlServer(
     version: '1.0.0',
     alwaysLoad: true,
     tools:
-      gate === PhaseGate.None ? [...reading, ...feedback, ...requesting, submitResult] : [...reading, proposeScope],
+      gate === PhaseGate.None
+        ? [...reading, ...feedback, ...saving, ...requesting, submitResult]
+        : [...reading, proposeScope],
   });
 }
 

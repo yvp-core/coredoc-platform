@@ -20,6 +20,7 @@ export interface ClaudeCodeRuntimeOptions {
 }
 
 const SERVER = 'coredoc-review';
+const ANSWER_TOOL = 'StructuredOutput';
 /** Mirrors the engine's COVERAGE_NUDGES. */
 const COVERAGE_NUDGES = 3;
 // Keep byte-identical with the final-step instruction in `phase()`.
@@ -116,7 +117,9 @@ export async function claudeCodePhase<T>(call: PhaseCall<T>, runtime: ClaudeCode
   const reserve = Math.min(reserved, Math.max(0, b.request.limits.maxSteps - b.steps - 1));
   const request = access.mask({ ...task, outputSchema: z.toJSONSchema(schema) });
   b.context(request);
-  const outputFormat = { type: 'json_schema' as const, schema: z.toJSONSchema(schema) as Record<string, unknown> };
+  // Claude Code refuses a schema that names its dialect: it has no meta-schema to resolve `$schema` against.
+  const { $schema: _dialect, ...jsonSchema } = z.toJSONSchema(schema) as Record<string, unknown>;
+  const outputFormat = { type: 'json_schema' as const, schema: jsonSchema };
   /** Paths this phase read or tried itself, so a sibling lens's read never covers its floor. */
   const covered = new Set<string>();
   let spent = 0;
@@ -161,19 +164,22 @@ export async function claudeCodePhase<T>(call: PhaseCall<T>, runtime: ClaudeCode
     return Math.max(1, available - 1);
   };
 
-  const expectedInit = (withTools: boolean) => (withTools ? [...qualified].sort() : []);
+  // With an output format the runtime (Agent SDK 0.3) answers through its own StructuredOutput tool.
+  const expectedInit = (withTools: boolean) => [...(withTools ? qualified : []), ANSWER_TOOL].sort();
   const checkInit = (message: Extract<SDKMessage, { type: 'system'; subtype: 'init' }>, withTools: boolean) => {
     const expected = expectedInit(withTools);
     const servers = withTools && qualified.length ? [SERVER] : [];
     // `agents` is not checked: Claude Code lists its built-in subagent types there even with no
-    // Agent tool, so they are unreachable. The dimension that mismatched is recorded as a gap.
+    // Agent tool, so they are unreachable. `skills` likewise: 0.3 lists its bundled skills whatever
+    // the options say, and the exact tool list below has no Skill tool to run one. The plugins
+    // compiled into the binary cannot be removed either; a plugin from anywhere else is a
+    // mismatch. The dimension that mismatched is recorded as a gap.
     const mismatched = [
       JSON.stringify([...message.tools].sort()) !== JSON.stringify(expected) ? 'INIT_TOOLS_MISMATCH' : null,
       JSON.stringify(message.mcp_servers.map((s) => s.name).sort()) !== JSON.stringify(servers)
         ? 'INIT_SERVERS_MISMATCH'
         : null,
-      (message.plugins?.length ?? 0) > 0 ? 'INIT_PLUGINS_PRESENT' : null,
-      (message.skills?.length ?? 0) > 0 ? 'INIT_SKILLS_PRESENT' : null,
+      (message.plugins ?? []).some((plugin) => plugin.path !== 'builtin') ? 'INIT_PLUGINS_PRESENT' : null,
     ].filter((code): code is string => code !== null);
     if (mismatched.length) {
       access.gaps.push(...mismatched);
@@ -204,6 +210,8 @@ export async function claudeCodePhase<T>(call: PhaseCall<T>, runtime: ClaudeCode
         return { behavior: 'deny', message: 'TOOL_DENIED' };
       },
       settingSources: [],
+      // Enables no skill; the init message still lists the bundled ones (see checkInit).
+      skills: [],
       strictMcpConfig: true,
       outputFormat,
       maxTurns: final ? 1 : turns(),
@@ -306,8 +314,12 @@ export async function claudeCodePhase<T>(call: PhaseCall<T>, runtime: ClaudeCode
       if (error instanceof ReviewError) throw error;
       // A time limit or cancellation outranks whatever the aborted SDK stream threw.
       b.check();
-      const code = (error as { code?: unknown }).code;
-      throw new ReviewError(code === 'ENOENT' ? 'CLAUDE_RUNTIME_UNAVAILABLE' : 'CLAUDE_RUNTIME_FAILED');
+      // Agent SDK 0.3 also throws after yielding an error result (the turn ceiling among them);
+      // the result message already decided the outcome, so that throw carries nothing new.
+      if (!answer) {
+        const code = (error as { code?: unknown }).code;
+        throw new ReviewError(code === 'ENOENT' ? 'CLAUDE_RUNTIME_UNAVAILABLE' : 'CLAUDE_RUNTIME_FAILED');
+      }
     }
     if (fatal) throw fatal;
     if (!answer) throw new ReviewError('CLAUDE_RUNTIME_FAILED');

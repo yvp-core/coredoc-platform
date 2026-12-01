@@ -265,7 +265,9 @@ runner never pushes, and the token is never given to the model. Same-repo contri
 for workflow and runner administration. The model only receives fixed read tools;
 this is not isolation against a malicious workflow author.
 
-Forks, Dependabot, draft/closed PRs and non-default target branches are skipped.
+Forks, Dependabot, draft/closed PRs and non-default target branches are skipped. To review PRs
+into other branches, name them in the settings (`"baseBranches": ["development"]`); the default
+branch is then reviewed only if it is listed. The workflow's own `if:` must admit the same branches.
 Automatic `pull_request` events do not run for conflicted PRs; manual dispatch is
 available. The exact PR head is used, not `GITHUB_SHA`'s synthetic merge commit.
 
@@ -343,6 +345,18 @@ An incomplete run still publishes its verified findings — each one passed the 
 evidence validation — and writes the recheck verdicts it did reach, but leaves earlier comments
 it could not reverify exactly as they are and reports its status in the summary; a cancelled run publishes nothing at all. Findings without an
 inline anchor use source permalinks in the summary.
+
+Set `"walkthrough": true` in the settings to add a description of the change to the summary
+comment: an overview, one line per changed file and a flow diagram. It costs one extra tool-less
+model call that runs after the review, so a failure there (`WALKTHROUGH_UNAVAILABLE`) leaves the
+findings and the status as they were. The text is an unverified reading of the diff and carries
+no defects. The diagram is drawn by the host from the edges the model names, so model text never
+reaches the Mermaid fence unfiltered.
+
+When the workflow grants `checks: write`, each summary write also creates a `Coredoc review`
+check run on the head commit: `success` for a completed review with no findings, `neutral`
+otherwise. It is never `failure`, so a false positive cannot block a merge. Without the
+permission the check is skipped and the publication stands.
 
 If the PR head changes during an accepted write, the result is `superseded` and
 further writes stop. Already accepted comments retain their explicit reviewed SHA;

@@ -366,6 +366,10 @@ export interface AgentRunSettings {
   waitingLimitSeconds: number;
   maxStartedRuns: number;
   maxRepositories: number;
+  /** Name patterns (`*` matches any text); empty turns the trigger off. */
+  autoContinueChecks: string[];
+  autoContinueOnReview: boolean;
+  maxAutoContinuations: number;
   model: string | null;
   google: { configured: boolean; sharedDriveId: string | null };
   /** A workflow left out is open to every member. */
@@ -395,6 +399,9 @@ export type AgentRunSettingsUpdate = Partial<
     | 'waitingLimitSeconds'
     | 'maxStartedRuns'
     | 'maxRepositories'
+    | 'autoContinueChecks'
+    | 'autoContinueOnReview'
+    | 'maxAutoContinuations'
     | 'model'
     | 'workflowAccess'
   >

@@ -30,8 +30,11 @@ export const settingsSchema = z
     model: requestSchema.shape.model,
     limits: requestSchema.shape.limits,
     exclude: requestSchema.shape.exclude,
+    walkthrough: requestSchema.shape.walkthrough,
     arm: requestSchema.shape.arm.default('A'),
     graph: requestSchema.shape.graph,
+    // Target branches whose PRs are reviewed. Omitted: only the repository's default branch.
+    baseBranches: z.array(z.string().min(1).max(250)).min(1).max(20).optional(),
   })
   .strict();
 export type ReviewSettings = z.infer<typeof settingsSchema>;
@@ -94,6 +97,11 @@ export async function capturePull(client: GithubReadClient, number: number, sett
     repository.full_name.toLowerCase() !== client.repository.toLowerCase()
   )
     throw new ReviewError('PR_REPOSITORY_MISMATCH');
+  // A capture-time setting only: the request the engine runs on is already bound to one PR.
+  const { baseBranches, ...reviewSettings } = settings;
+  const baseSkip = baseBranches
+    ? !baseBranches.includes(pull.base.ref) && 'PR_BASE_NOT_SELECTED'
+    : pull.base.ref !== repository.default_branch && 'PR_NON_DEFAULT_BASE';
   const skipReason =
     pull.state !== 'open'
       ? 'PR_NOT_OPEN'
@@ -101,8 +109,8 @@ export async function capturePull(client: GithubReadClient, number: number, sett
         ? 'PR_DRAFT'
         : pull.head.repo?.id !== pull.base.repo.id
           ? 'PR_FORK'
-          : pull.base.ref !== repository.default_branch
-            ? 'PR_NON_DEFAULT_BASE'
+          : baseSkip
+            ? baseSkip
             : pull.user.login.toLowerCase() === 'dependabot[bot]'
               ? 'PR_DEPENDABOT'
               : undefined;
@@ -112,7 +120,7 @@ export async function capturePull(client: GithubReadClient, number: number, sett
     .parse(await client.compare(pull.base.sha, pull.head.sha));
   return {
     request: requestSchema.parse({
-      ...settings,
+      ...reviewSettings,
       schemaVersion: 1,
       repository: client.repository,
       pullNumber: number,

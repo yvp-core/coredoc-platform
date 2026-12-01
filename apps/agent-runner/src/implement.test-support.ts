@@ -138,6 +138,8 @@ export interface FakePull {
   draft: boolean;
   state: 'open' | 'closed';
   merged: boolean;
+  /** The head commit; its checks are in `FakeGithub.checks`. */
+  sha?: string;
 }
 
 /** What the next create answers instead of 201; `afterStoring` means GitHub kept the pull request anyway. */
@@ -153,6 +155,10 @@ export class FakeGithub {
   readonly pulls: FakePull[] = [];
   /** Review feedback by `owner/name#number`, in GitHub's wire shape. */
   readonly feedback = new Map<string, { reviews: unknown[]; comments: unknown[]; conversation: unknown[] }>();
+  /** Check runs by `owner/name@sha`, in GitHub's wire shape. */
+  readonly checks = new Map<string, unknown[]>();
+  /** Actions job logs by job id, served from a second path as GitHub serves them from another host. */
+  readonly jobLogs = new Map<number, string>();
   createAnswers: CreateAnswer[] = [];
   /** Runs before each create is answered; tests use it to stop the turn mid-delivery. */
   beforeCreate: (() => Promise<void>) | null = null;
@@ -216,7 +222,7 @@ export class FakeGithub {
       state: pull.state,
       draft: pull.draft,
       merged_at: pull.merged ? '2026-10-10T10:00:00Z' : null,
-      head: { ref: pull.head.split(':')[1], label: pull.head },
+      head: { ref: pull.head.split(':')[1], label: pull.head, sha: pull.sha },
       base: { ref: pull.base },
     };
   }
@@ -256,8 +262,23 @@ export class FakeGithub {
         res.writeHead(status, { 'content-type': 'application/json', ...headers });
         res.end(JSON.stringify(body));
       };
+      // The log's storage host: it takes no bot token.
+      const stored = /^\/log-storage\/(\d+)$/.exec(url.pathname);
+      if (stored) {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        return void res.end(this.jobLogs.get(Number(stored[1])) ?? '');
+      }
       if (req.headers.authorization !== `Bearer ${BOT_TOKEN}`) return reply(401, { message: 'Bad credentials' });
       if (url.pathname === '/user') return reply(200, { login: 'coredoc-bot' });
+      const checked = /^\/repos\/([^/]+\/[^/]+)\/commits\/([^/]+)\/check-runs$/.exec(url.pathname);
+      if (method === 'GET' && checked) {
+        return reply(200, { check_runs: this.checks.get(`${checked[1]}@${checked[2]}`) ?? [] });
+      }
+      const logged = /^\/repos\/[^/]+\/[^/]+\/actions\/jobs\/(\d+)\/logs$/.exec(url.pathname);
+      if (method === 'GET' && logged) {
+        if (!this.jobLogs.has(Number(logged[1]))) return reply(404, { message: 'Not Found' });
+        return reply(302, {}, { location: `${this.baseUrl}/log-storage/${logged[1]}` });
+      }
       const listed = /^\/repos\/([^/]+\/[^/]+)\/(pulls|issues)\/(\d+)\/(reviews|comments)$/.exec(url.pathname);
       if (method === 'GET' && listed) {
         const feedback = this.feedback.get(`${listed[1]}#${listed[3]}`);
@@ -345,6 +366,8 @@ export interface SessionStep {
   reads?: ReadRepoRequest[];
   /** Calls `read_pr_feedback` before `act`; its result lands in `toolResults`. */
   readFeedback?: boolean;
+  /** Calls `save_progress` after `calls` and before `act`; its result lands in `toolResults`. */
+  save?: boolean;
   /** Edits the agent makes; `cwd` is the work directory holding the clones. */
   act?: (cwd: string) => Promise<void>;
   submit?: SubmitResultRequest;
@@ -442,6 +465,10 @@ export function fakeImplementQuery(steps: SessionStep[], seen: SeenSession[]): Q
       }
       if (step.readFeedback) {
         const answer = await callTool('read_pr_feedback', {});
+        record.toolResults.push(JSON.stringify({ isError: answer.isError ?? false, content: answer.content }));
+      }
+      if (step.save) {
+        const answer = await callTool('save_progress', {});
         record.toolResults.push(JSON.stringify({ isError: answer.isError ?? false, content: answer.content }));
       }
       await step.act?.(options.cwd!);

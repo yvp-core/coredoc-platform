@@ -39,6 +39,7 @@ import {
 import { type ActivityDrawer, RunActivityDrawer } from '@/features/agent-runs/RunActivityDrawers';
 import { RunConsultants } from '@/features/agent-runs/RunConsultants';
 import { RunConversation } from '@/features/agent-runs/RunConversation';
+import { askForRunNotifications } from '@/features/agent-runs/RunNotifications';
 import { ArtifactCards, StageRail } from '@/features/agent-runs/RunRail';
 import type { AgentRun, AgentRunDetail } from '@/features/agent-runs/types';
 import { hasAdminAccess } from '@/lib/roles';
@@ -73,7 +74,10 @@ function RerunAction({ wsId, slug, run }: { wsId: string; slug: string; run: Age
         size="sm"
         variant="outline"
         disabled={mutation.isPending}
-        onClick={() => mutation.mutate({ wsId, runId: run.id })}
+        onClick={() => {
+          askForRunNotifications();
+          mutation.mutate({ wsId, runId: run.id });
+        }}
       >
         {mutation.isPending ? 'Starting…' : 'Re-run'}
       </Button>

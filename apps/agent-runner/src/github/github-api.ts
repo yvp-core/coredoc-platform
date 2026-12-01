@@ -15,6 +15,17 @@ export interface ExistingPull {
   number: number;
   open: boolean;
   url: string;
+  /** The commit its checks ran on. */
+  head: string | null;
+}
+
+export interface CheckRun {
+  id: number;
+  name: string;
+  /** `completed`, or still queued or running. */
+  status: string;
+  conclusion: string | null;
+  html_url: string | null;
 }
 
 interface GithubUser {
@@ -134,16 +145,67 @@ export class GithubApi {
       failure,
     );
     const pulls = (
-      (await response.json().catch(() => [])) as Array<{ number?: unknown; state?: unknown; html_url?: unknown }>
-    ).filter((pull): pull is { number: number; state: string; html_url?: unknown } => typeof pull.number === 'number');
+      (await response.json().catch(() => [])) as Array<{
+        number?: unknown;
+        state?: unknown;
+        html_url?: unknown;
+        head?: { sha?: unknown };
+      }>
+    ).filter(
+      (pull): pull is { number: number; state: string; html_url?: unknown; head?: { sha?: unknown } } =>
+        typeof pull.number === 'number',
+    );
     const pull = pulls.find((candidate) => candidate.state === 'open') ?? pulls[0];
     return pull
       ? {
           number: pull.number,
           open: pull.state === 'open',
           url: typeof pull.html_url === 'string' ? pull.html_url : '',
+          head: typeof pull.head?.sha === 'string' ? pull.head.sha : null,
         }
       : null;
+  }
+
+  /** The latest run of each check on a commit; the first 100. */
+  async listCheckRuns(repository: AssignedRepository, sha: string): Promise<CheckRun[]> {
+    const response = await this.ok(
+      await this.get(
+        `${this.repoPath(repository)}/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`,
+        repository,
+      ),
+      repository,
+      RunFailureCode.GithubError,
+    );
+    const body = (await response.json().catch(() => ({}))) as { check_runs?: CheckRun[] };
+    return Array.isArray(body.check_runs) ? body.check_runs : [];
+  }
+
+  /**
+   * The end of an Actions job's log, or null when it cannot be read: not an Actions job, no permission,
+   * or its storage host is not reachable from here. GitHub answers with a redirect to that host, which is
+   * asked without the bot's token.
+   */
+  async jobLogTail(repository: AssignedRepository, jobId: number, maxBytes: number): Promise<string | null> {
+    try {
+      const redirect = await this.get(`${this.repoPath(repository)}/actions/jobs/${jobId}/logs`, repository);
+      await redirect.body?.cancel().catch(() => undefined);
+      const location = redirect.headers.get('location');
+      if (redirect.status !== 302 || !location) return null;
+      const log = await this.fetchImpl(location, {
+        headers: { range: `bytes=-${maxBytes}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!log.ok || !log.body) return null;
+      // A host that ignores the range sends the whole log: only its end is ever held.
+      let tail = Buffer.alloc(0);
+      for await (const chunk of log.body as unknown as AsyncIterable<Uint8Array>) {
+        tail = Buffer.concat([tail, chunk]).subarray(-maxBytes);
+      }
+      return tail.toString('utf8');
+    } catch {
+      return null;
+    }
   }
 
   async botLogin(repository: AssignedRepository): Promise<string> {

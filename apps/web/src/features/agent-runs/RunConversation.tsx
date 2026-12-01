@@ -343,8 +343,8 @@ function Item({
       );
     case 'continued':
       return (
-        <Message id={item.id} tone="you" avatar="YOU">
-          <Who label="Continued" at={item.at} />
+        <Message id={item.id} tone="you" avatar={item.automatic ? 'CI' : 'YOU'}>
+          <Who label={item.automatic ? 'Continued automatically' : 'Continued'} at={item.at} />
           {item.text ? (
             <IntentMarkdown noRemote text={item.text} />
           ) : (

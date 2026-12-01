@@ -23,6 +23,8 @@ export interface Clone {
   baseBranch: string;
   /** The run branch's head on the remote at turn start; this run's own (reserved) branch. */
   remoteRunHead: string | null;
+  /** A commit of this turn is not on the remote yet: the next publish pushes it even with a clean work tree. */
+  unpushed?: boolean;
   /** The clone's git config as the runner wrote it, restored before any git after the session. */
   configTemplate: string;
 }
@@ -89,6 +91,8 @@ export function cloneDirName(key: string): string {
 
 export class TurnGit {
   private readonly retryDelay: RetryDelay;
+  /** What earlier publishes of this turn (a mid-turn save) pushed, so the turn's last report still names it. */
+  private readonly pushedBinaryPaths = new Map<string, string[]>();
 
   constructor(private readonly options: TurnGitOptions) {
     this.retryDelay = options.retryDelay ?? defaultRetryDelay;
@@ -183,15 +187,18 @@ export class TurnGit {
       };
       const entry = { clone, report, before, committed: false };
       entries.push(entry);
-      if (!stage.staged) continue;
-
-      const staged = await scanner.commit(dir, message, env);
-      report.binaryPaths.push(...staged.binaryPaths);
-      if (blocksPush(staged)) {
-        findings.push(...describeBlock(repository.key, staged));
-        continue;
+      if (stage.staged) {
+        const staged = await scanner.commit(dir, message, env);
+        report.binaryPaths.push(...staged.binaryPaths);
+        if (blocksPush(staged)) {
+          findings.push(...describeBlock(repository.key, staged));
+          continue;
+        }
+        await git.run(['commit', '--quiet', '--no-verify', '--file', message], { cwd: dir });
+        clone.unpushed = true;
       }
-      await git.run(['commit', '--quiet', '--no-verify', '--file', message], { cwd: dir });
+      // Also a commit that an earlier publish of this turn made and could not push.
+      if (!clone.unpushed) continue;
       entry.committed = true;
       const outbound = await scanner.push(
         dir,
@@ -226,7 +233,15 @@ export class TurnGit {
         if (error instanceof TurnFailure) return { kind: 'failed', failure: error, reports };
         throw error;
       }
+      clone.unpushed = false;
       entry.report.pushedHead = await git.output(['rev-parse', 'HEAD'], clone.dir);
+      // A later publish of this turn that finds nothing new still reports this head.
+      clone.remoteRunHead = entry.report.pushedHead;
+    }
+    for (const report of reports) {
+      const earlier = this.pushedBinaryPaths.get(report.key) ?? [];
+      report.binaryPaths = [...new Set([...earlier, ...report.binaryPaths])].sort();
+      this.pushedBinaryPaths.set(report.key, report.binaryPaths);
     }
     return { kind: 'published', reports };
   }
@@ -237,7 +252,7 @@ export class TurnGit {
       pushedHead: clone.remoteRunHead,
       withheldPaths: [],
       workflowDiff: null,
-      binaryPaths: [],
+      binaryPaths: this.pushedBinaryPaths.get(clone.repository.key) ?? [],
     }));
   }
 

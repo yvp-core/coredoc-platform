@@ -242,6 +242,11 @@ export class FakeGithubPulls {
   readonly staleHeads = new Set<string>();
   /** Every compare's base, as `owner/name:base`. */
   readonly compared: string[] = [];
+  /** Reviews by `owner/name#number` and check runs by `owner/name` (of the head commit), in GitHub's wire shape. */
+  readonly reviews = new Map<string, unknown[]>();
+  readonly checks = new Map<string, unknown[]>();
+  /** `updated_at` of every pull request. */
+  updatedAt = '2020-01-01T00:00:00Z';
   /** The next N reads answer 502. */
   transientFailures = 0;
   reads = 0;
@@ -296,8 +301,12 @@ export class FakeGithubPulls {
           base: { ref: pull.baseRef ?? 'main', repo: { full_name: fullName, default_branch: 'main' } },
           merge_commit_sha: null,
           merged_at: null,
+          updated_at: this.updatedAt,
         };
       },
+      listReviews: async (owner: string, name: string, number: number) =>
+        this.reviews.get(`${owner}/${name}#${number}`) ?? [],
+      listCheckRuns: async (owner: string, name: string) => this.checks.get(`${owner}/${name}`) ?? [],
     };
     return fake as unknown as GithubClient;
   }

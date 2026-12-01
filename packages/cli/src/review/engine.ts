@@ -23,6 +23,7 @@ import {
   verdictsSchema,
   requestSchema,
   rechecksSchema,
+  walkthroughSchema,
   ReviewError,
   runtimeFor,
   ReviewProvider,
@@ -1324,6 +1325,28 @@ export async function runReview(input: ReviewRequest, options: EngineOptions): P
     )
       ? 'incomplete'
       : 'completed';
+    // Last and cosmetic: the findings and the status above are final, so nothing this call does or
+    // fails at (output, step budget, cost, cancellation) can change or discard them.
+    if (request.walkthrough && changes.length > 0)
+      try {
+        const paths = new Set(changes.map((c) => c.path));
+        const described = await phase({
+          schema: walkthroughSchema,
+          prefix,
+          task: {
+            task: 'Describe this change for a human reviewer; do not review it in this step. overview: two to four plain sentences on what the change does. files: one short line per changed file saying what changed in it; paths must come from changedFiles. flow: at most 12 edges showing how control or data moves between the components this change touches, where from and to are short component or function names and label is the action; return an empty flow when there is no interaction worth drawing. Describe only what the diff shows: no defects, risks, praise or advice.',
+          },
+          model,
+          access,
+          diagnostics: diagnostics('walkthrough'),
+          // Two steps: the answer and, if it is malformed, its one-shot repair.
+          allowance: 2,
+          tools: false,
+        });
+        result.walkthrough = { ...described, files: described.files.filter((f) => paths.has(f.path)) };
+      } catch {
+        gaps.push('WALKTHROUGH_UNAVAILABLE');
+      }
   } catch (error) {
     // A signal this run aborted itself to stop sibling lenses is not a cancellation.
     const code =

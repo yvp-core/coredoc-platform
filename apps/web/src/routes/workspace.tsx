@@ -27,6 +27,7 @@ function readRailCollapsed(): boolean {
     return false;
   }
 }
+import { RunNotifications } from '@/features/agent-runs/RunNotifications';
 import { request } from '../api/client.js';
 import { meQueryOptions } from '../api/queries/me.js';
 import { reposQueryOptions } from '../api/queries/repos.js';
@@ -217,6 +218,9 @@ export function WorkspaceShell() {
 
         <div className="flex-1" />
 
+        {workspace?.agentRunsEnabled ? (
+          <RunNotifications key={workspace.id} wsId={workspace.id} slug={slug} userId={me.user.id} />
+        ) : null}
         <span
           title={me.user.email}
           aria-hidden="true"

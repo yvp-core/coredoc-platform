@@ -37,13 +37,17 @@ runs:
         corepack enable
         corepack pnpm install --frozen-lockfile --ignore-scripts
         corepack pnpm exec esbuild "$runner_root/packages/cli/src/review/entry.ts" --bundle --platform=node --format=esm --target=node22 --external:@anthropic-ai/claude-agent-sdk --outfile="$runner_root/packages/cli/.coredoc-review-runner.mjs" --banner:js='import { createRequire } from "node:module"; const require = createRequire(import.meta.url);'
-        # The SDK stays external so Node resolves it, and its cli.js, from the installed tree.
+        # The SDK stays external so Node resolves it from the installed tree. Since 0.3 it ships the
+        # Claude Code runtime as a native binary in a per-platform optional package beside it.
         (cd "$runner_root/packages/cli" && node --input-type=module -e "
-          const m = await import('@anthropic-ai/claude-agent-sdk');
+          await import('@anthropic-ai/claude-agent-sdk');
           const { createRequire } = await import('node:module');
           const { existsSync } = await import('node:fs');
-          const cli = createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk/cli.js');
-          if (!existsSync(cli)) { console.error('Claude Code CLI not found at ' + cli); process.exit(1); }
+          const { dirname, join } = await import('node:path');
+          const sdk = createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk');
+          const platform = '@anthropic-ai/claude-agent-sdk-' + process.platform + '-' + process.arch;
+          const cli = join(dirname(createRequire(sdk).resolve(platform + '/package.json')), 'claude');
+          if (!existsSync(cli)) { console.error('Claude Code runtime not found at ' + cli); process.exit(1); }
           console.log('Claude Code runtime resolved: ' + cli);
         ")
         umask 077

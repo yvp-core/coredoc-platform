@@ -1,0 +1,86 @@
+name: Coredoc PR review
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number in this repository
+        required: true
+        type: string
+
+permissions:
+  # write: resolveReviewThread (GraphQL) refuses the job token without it; the runner never pushes.
+  contents: write
+  pull-requests: write
+  actions: read
+  # The review result as a check run on the head commit; without it the check is skipped.
+  checks: write
+
+concurrency:
+  group: coredoc-review-${{ github.repository }}-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.draft == false &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.base.ref == github.event.repository.default_branch &&
+       github.event.pull_request.user.login != 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: production
+      deployment: false
+    env:
+      # Automatic provenance, not a repository variable or a manually maintained pin.
+      COREDOC_REVIEW_RUNNER_SHA: ${{ github.workflow_sha }}
+    steps:
+      - name: Fetch this workflow's runner revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .coredoc-review-runner
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+      - name: Review and publish findings
+        uses: ./.coredoc-review-runner/actions/review
+        with:
+          # To switch back to the API-key runtime for a test run, replace the "model" block below with
+          # the OpenRouter one and swap the credential input (exactly one of the two must be set):
+          #   "model": {
+          #     "provider": "openrouter",
+          #     "id": "openai/gpt-6-luna",
+          #     "inputUsdPerMillion": 0.1,
+          #     "outputUsdPerMillion": 0.5,
+          #     "maxUsd": 2
+          #   }
+          #   model-api-key: ${{ secrets.COREDOC_REVIEW_LLM_API_KEY }}
+          # The graph is optional: it is used only when the COREDOC_WORKSPACE_ID secret exists (with
+          # COREDOC_TOKEN and the COREDOC_SERVER_URL variable). Without it the review reads source alone.
+          settings: |
+            {
+              "arm": "${{ secrets.COREDOC_WORKSPACE_ID != '' && 'B' || 'A' }}",
+              ${{ secrets.COREDOC_WORKSPACE_ID != '' && format('"graph": {{ "url": "{0}/api/v1/workspaces/{1}/mcp", "scope": "coredoc-platform", "repoName": "coredoc-platform" }},', vars.COREDOC_SERVER_URL, secrets.COREDOC_WORKSPACE_ID) || '' }}
+              "walkthrough": true,
+              "policy": {
+                "version": "pilot-v2",
+                "text": "Report actionable defects with a reachable trigger and concrete impact. A trigger that needs a large or unusual input still counts when the code accepts that input. For every limit, cap, size bound or schema this change adds or touches, read the code that produces its input and the code that consumes its output, and report a mismatch: a cap smaller than an input the producer accepts, an unbounded value that reaches a size-limited sink, or a failure that can happen after part of the work was already written. Repository rules: read AGENTS.md at the base revision. Changed code that breaks an explicit rule stated there is a P2 defect; quote the rule as evidence. Exclude other style-only advice."
+              },
+              "model": {
+                "provider": "claude-code",
+                "id": "opus"
+              }
+            }
+          github-token: ${{ github.token }}
+          # A maintainer's `claude setup-token` value, stored in the repository's production environment.
+          # For an API-key test run comment this line out and uncomment model-api-key (see the note above).
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # model-api-key: ${{ secrets.COREDOC_REVIEW_LLM_API_KEY }}
+          # Same service token the Coredoc sync workflow pushes the graph with; the MCP only reads it.
+          graph-token: ${{ secrets.COREDOC_TOKEN }}

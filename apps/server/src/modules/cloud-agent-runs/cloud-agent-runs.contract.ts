@@ -86,6 +86,13 @@ export const UpdateSettingsSchema = z
     waitingLimitSeconds: intBetween('waitingLimitSeconds', 3_600, 90 * 86_400).optional(),
     maxStartedRuns: intBetween('maxStartedRuns', 1, 50).optional(),
     maxRepositories: intBetween('maxRepositories', 1, 20).optional(),
+    /** Replaces the whole list; `*` matches any text, and an empty list turns the trigger off. */
+    autoContinueChecks: z
+      .array(z.string().regex(/^[^\r\n]{1,100}$/, { error: 'a check pattern is 1 to 100 characters on one line' }))
+      .max(20, { error: 'autoContinueChecks takes at most 20 patterns' })
+      .optional(),
+    autoContinueOnReview: z.boolean().optional(),
+    maxAutoContinuations: intBetween('maxAutoContinuations', 1, 10).optional(),
     /** Null means Claude Code's default model. */
     model: z
       .string()

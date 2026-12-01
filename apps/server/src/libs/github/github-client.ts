@@ -179,6 +179,15 @@ export class GithubClient {
     return { status: body.status };
   }
 
+  /** The latest run of each check on a commit; the first 100. */
+  async listCheckRuns(owner: string, repo: string, sha: string): Promise<unknown[]> {
+    const body = await this.get(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`,
+    );
+    const runs = body && typeof body === 'object' && 'check_runs' in body ? body.check_runs : null;
+    return Array.isArray(runs) ? runs : [];
+  }
+
   async listReviews(owner: string, repo: string, number: number): Promise<unknown[]> {
     return this.getArray(`/repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`);
   }

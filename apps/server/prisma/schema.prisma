@@ -1784,6 +1784,8 @@ model CloudAgentRun {
   outcomeLessCount       Int       @default(0) @map("outcome_less_count")
   /// How many times a person continued the run after it ended; numbers its Jira comment markers.
   continuations          Int       @default(0)
+  /// Automatic continuations after failed checks or a review: `{ count, heads, reviewedAt }`.
+  autoContinue           Json      @default("{}") @map("auto_continue") @db.JsonB
   /// The implement phase's adopted `submit_result`: summary, per-repository summaries, notes.
   result                 Json?     @db.JsonB
   /// Last timeline sequence number handed out; the run row serialises numbering.
@@ -1963,6 +1965,11 @@ model AgentRunSettings {
   waitingLimitSeconds    Int      @default(604800) @map("waiting_limit_seconds")
   maxStartedRuns         Int      @default(2) @map("max_started_runs")
   maxRepositories        Int      @default(5) @map("max_repositories")
+  /// Name patterns (`*` matches any text) of the checks whose failure continues a delivered run; empty means none.
+  autoContinueChecks     String[] @default([]) @map("auto_continue_checks")
+  /// A submitted review that requests changes continues a delivered run.
+  autoContinueOnReview   Boolean  @default(false) @map("auto_continue_on_review")
+  maxAutoContinuations   Int      @default(3) @map("max_auto_continuations")
   /// Workflow id to who may start it: `{ minRole }` or `{ members }`. An absent id means any member.
   workflowAccess         Json     @default("{}") @map("workflow_access") @db.JsonB
   model                  String?  @db.VarChar(128)
