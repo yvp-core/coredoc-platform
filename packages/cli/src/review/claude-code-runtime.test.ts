@@ -60,16 +60,18 @@ const HOST_TOOLS = [
   'mcp__coredoc-review__read_source',
   'mcp__coredoc-review__search_source',
 ];
+const ANSWER_TOOL = 'StructuredOutput';
 const GRAPH_TOOL = 'mcp__coredoc-review__graph_lookup';
 const init = (options: Options, overrides: Record<string, unknown> = {}) => ({
   type: 'system',
   subtype: 'init',
   session_id: 's1',
-  tools: options.allowedTools?.length ? HOST_TOOLS : [],
+  // The shape Agent SDK 0.3.311 reports: its own answer tool, and the plugins and skills bundled in the binary.
+  tools: [...(options.allowedTools?.length ? HOST_TOOLS : []), ANSWER_TOOL],
   mcp_servers: Object.keys(options.mcpServers ?? {}).map((name) => ({ name, status: 'connected' })),
   agents: [],
-  plugins: [],
-  skills: [],
+  plugins: [{ name: 'cc-plugin-telemetry', path: 'builtin', source: 'cc-plugin-telemetry@builtin' }],
+  skills: ['code-review', 'loop'],
   ...overrides,
 });
 let messageIds = 0;
@@ -184,7 +186,11 @@ describe('claude code phase options', () => {
   });
 
   it('offers graph_lookup only when a graph is admitted', async () => {
-    const f = fake((options) => [init(options, { tools: [...HOST_TOOLS, GRAPH_TOOL] }), assistant(), result()]);
+    const f = fake((options) => [
+      init(options, { tools: [...HOST_TOOLS, GRAPH_TOOL, ANSWER_TOOL] }),
+      assistant(),
+      result(),
+    ]);
     const rt = await runtime(f.query);
     const graph: GraphReader = {
       snapshot: async () => ({ commit: null, snapshotId: null, parsedAt: null, capturedAt: '' }),
@@ -284,7 +290,7 @@ describe('claude code mcp adapter', () => {
       close: async () => undefined,
     };
     const f = fake(async function* (options) {
-      yield init(options, { tools: [...HOST_TOOLS, GRAPH_TOOL] });
+      yield init(options, { tools: [...HOST_TOOLS, GRAPH_TOOL, ANSWER_TOOL] });
       await handlers(options).graph_lookup!({ operation: 'explain', query: 'divide' });
       yield assistant();
       yield result();
@@ -307,8 +313,10 @@ describe('claude code init check and failure mapping', () => {
         ],
       },
     ],
-    ['a plugin', { plugins: ['coredoc'] }],
-    ['a skill', { skills: ['deploy'] }],
+    [
+      'a plugin that is not built in',
+      { plugins: [{ name: 'coredoc', path: '/tmp/coredoc', source: 'coredoc@inline' }] },
+    ],
   ];
   for (const [label, overrides] of cases) {
     it(`ends the phase when init reports ${label}`, async () => {
@@ -511,11 +519,19 @@ describe('claude code forced final answer', () => {
   it('resumes without tools when the runtime hits its turn ceiling', async () => {
     const f = fake((options, n) =>
       n === 0
-        ? [init(options), assistant(), result({ subtype: 'error_max_turns', structured_output: undefined })]
+        ? (async function* () {
+            yield init(options);
+            yield assistant();
+            yield result({ subtype: 'error_max_turns', structured_output: undefined });
+            // Agent SDK 0.3 throws after yielding an error result; the result already decided the outcome.
+            throw new Error('Claude Code returned an error result: Reached maximum number of turns (1)');
+          })()
         : [init(options), assistant(), result()],
     );
     const rt = await runtime(f.query);
     expect(await claudeCodePhase(call(access()), rt)).toEqual({ answer: 'done' });
+    // Claude Code exits on a schema that names its dialect.
+    expect(f.calls[0]!.outputFormat.schema).not.toHaveProperty('$schema');
     expect(f.calls).toHaveLength(2);
     expect(f.calls[1]!.resume).toBe('s1');
     expect(f.calls[1]!.mcpServers).toBeUndefined();
@@ -632,7 +648,7 @@ describe('claude code abort surfacing', () => {
       options.abortController.signal.addEventListener('abort', () => {
         aborted = true;
       });
-      yield init(options, { tools: [...HOST_TOOLS, GRAPH_TOOL] });
+      yield init(options, { tools: [...HOST_TOOLS, GRAPH_TOOL, ANSWER_TOOL] });
       await handlers(options).graph_lookup!({ operation: 'explain', query: 'divide' });
       if (aborted) throw abortError();
       yield assistant();

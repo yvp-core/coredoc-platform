@@ -644,7 +644,7 @@ describe('credential and runtime selection', () => {
           type: 'system',
           subtype: 'init',
           session_id: 's1',
-          tools: options.allowedTools ?? [],
+          tools: [...(options.allowedTools ?? []), 'StructuredOutput'],
           mcp_servers: Object.keys(options.mcpServers ?? {}).map((name) => ({ name, status: 'connected' })),
           agents: [],
           plugins: [],
