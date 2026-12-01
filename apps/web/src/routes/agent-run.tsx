@@ -10,6 +10,7 @@ import {
   agentRunTimelineQueryOptions,
   cancelAgentRun,
   continueAgentRun,
+  renameAgentRun,
   rerunAgentRun,
 } from '@/api/queries/agent-runs';
 import { meQueryOptions } from '@/api/queries/me';
@@ -17,6 +18,7 @@ import { PageHead } from '@/components/page-head';
 import { QueryBoundary } from '@/components/query-boundary';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import {
   conversationItems,
@@ -35,9 +37,11 @@ import {
   waitingForRunnerSince,
 } from '@/features/agent-runs/agent-run-presentation';
 import { type ActivityDrawer, RunActivityDrawer } from '@/features/agent-runs/RunActivityDrawers';
+import { RunConsultants } from '@/features/agent-runs/RunConsultants';
 import { RunConversation } from '@/features/agent-runs/RunConversation';
 import { ArtifactCards, StageRail } from '@/features/agent-runs/RunRail';
 import type { AgentRun, AgentRunDetail } from '@/features/agent-runs/types';
+import { hasAdminAccess } from '@/lib/roles';
 
 import { findWorkspace } from './workspace';
 
@@ -134,6 +138,83 @@ function ContinueForm({ wsId, run }: { wsId: string; run: AgentRun }) {
   );
 }
 
+/** Admins and owners name the run; an empty title clears it and the issue key shows again. */
+function RenameAction({ wsId, run }: { wsId: string; run: AgentRunDetail }) {
+  const queryClient = useQueryClient();
+  const titleId = useId();
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState('');
+  const opener = useRef<HTMLButtonElement>(null);
+  // Focus follows the swap: into the field on open, back to Rename when the form closes.
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    // The shared Input forwards no ref under React 18, so the field is found by its id.
+    if (editing) document.getElementById(titleId)?.focus();
+    else if (wasEditing.current) opener.current?.focus();
+    wasEditing.current = editing;
+  }, [editing, titleId]);
+  const mutation = useMutation({
+    mutationFn: renameAgentRun,
+    onSuccess: (data) => {
+      setEditing(false);
+      queryClient.setQueryData(['ws', wsId, 'agent-runs', run.id], data);
+      void queryClient.invalidateQueries({ queryKey: ['ws', wsId, 'agent-runs', 'list'] });
+      // The consultant page shows the run under this name.
+      void queryClient.invalidateQueries({ queryKey: ['ws', wsId, 'consultant-runs'] });
+    },
+  });
+  if (!editing) {
+    return (
+      <Button
+        ref={opener}
+        size="sm"
+        variant="outline"
+        onClick={() => {
+          setTitle(run.displayTitle ?? '');
+          mutation.reset();
+          setEditing(true);
+        }}
+      >
+        Rename
+      </Button>
+    );
+  }
+  return (
+    <form
+      aria-label="Rename the run"
+      className="flex flex-wrap items-center gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const trimmed = title.trim();
+        mutation.mutate({ wsId, runId: run.id, displayTitle: trimmed || null });
+      }}
+    >
+      <label htmlFor={titleId} className="sr-only">
+        Run title
+      </label>
+      <Input
+        id={titleId}
+        value={title}
+        maxLength={255}
+        placeholder={run.issueKey}
+        className="w-[220px]"
+        onChange={(event) => setTitle(event.target.value)}
+      />
+      <Button type="submit" size="sm" disabled={mutation.isPending}>
+        {mutation.isPending ? 'Saving…' : 'Save title'}
+      </Button>
+      <Button type="button" size="sm" variant="ghost" disabled={mutation.isPending} onClick={() => setEditing(false)}>
+        Cancel
+      </Button>
+      {mutation.error && (
+        <span role="alert" className="text-[13px] text-danger-text">
+          {mutation.error instanceof ApiError ? mutation.error.message : 'Failed to rename'}
+        </span>
+      )}
+    </form>
+  );
+}
+
 /** Any member can cancel; a runner working on the run stops at its next heartbeat. */
 function CancelAction({ wsId, run }: { wsId: string; run: AgentRun }) {
   const queryClient = useQueryClient();
@@ -212,7 +293,17 @@ function RunDetails({ run }: { run: AgentRunDetail }) {
   );
 }
 
-function RunPage({ wsId, slug, run }: { wsId: string; slug: string; run: AgentRunDetail }) {
+function RunPage({
+  wsId,
+  slug,
+  run,
+  canManage,
+}: {
+  wsId: string;
+  slug: string;
+  run: AgentRunDetail;
+  canManage: boolean;
+}) {
   const queryClient = useQueryClient();
   const timeline = useQuery(agentRunTimelineQueryOptions(queryClient, wsId, run.id, run.status));
   const activity = useQuery(agentRunActivityQueryOptions(wsId, run.id, run.status));
@@ -239,9 +330,10 @@ function RunPage({ wsId, slug, run }: { wsId: string; slug: string; run: AgentRu
   return (
     <>
       <PageHead
-        title={run.issueKey}
+        title={run.displayTitle ?? run.issueKey}
         sub={
           <>
+            {run.displayTitle && <span className="font-mono">{run.issueKey}</span>}
             <Badge variant={statusTone(run.status)}>{statusLabel(run.status, run.phase)}</Badge>
             <Badge variant="neutral">{phaseLabel(run.phase)}</Badge>
             <span className="tabular-nums">{spendText(run.spend)}</span>
@@ -261,6 +353,7 @@ function RunPage({ wsId, slug, run }: { wsId: string; slug: string; run: AgentRu
         }
         right={
           <>
+            {canManage && <RenameAction wsId={wsId} run={run} />}
             <CancelAction wsId={wsId} run={run} />
             <RerunAction wsId={wsId} slug={slug} run={run} />
           </>
@@ -275,6 +368,7 @@ function RunPage({ wsId, slug, run }: { wsId: string; slug: string; run: AgentRu
             onJump={jump}
           />
           <ArtifactCards run={run} specs={specs.data ?? []} activity={activity.data} onOpen={setDrawer} />
+          {run.workflow.repositories === 'none' && <RunConsultants wsId={wsId} run={run} canManage={canManage} />}
           <RunDetails run={run} />
         </aside>
         <div className="flex min-w-0 flex-col gap-3">
@@ -304,7 +398,9 @@ export function WorkspaceAgentRun() {
 
   return (
     <div className="flex flex-col gap-4">
-      <QueryBoundary query={run}>{(data) => <RunPage wsId={workspace.id} slug={slug} run={data} />}</QueryBoundary>
+      <QueryBoundary query={run}>
+        {(data) => <RunPage wsId={workspace.id} slug={slug} run={data} canManage={hasAdminAccess(workspace.role)} />}
+      </QueryBoundary>
     </div>
   );
 }

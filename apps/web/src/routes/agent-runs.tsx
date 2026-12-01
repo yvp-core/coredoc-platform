@@ -43,6 +43,7 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
   const [issueKey, setIssueKey] = useState('');
   const [repositories, setRepositories] = useState('');
   const [notes, setNotes] = useState('');
+  const [title, setTitle] = useState('');
   const workflows = useQuery(agentRunWorkflowsQueryOptions(wsId));
   const [chosen, setChosen] = useState('');
   const startable = (workflows.data ?? []).filter((workflow) => workflow.startable);
@@ -70,6 +71,7 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
               .map((value) => value.trim())
               .filter(Boolean);
             const trimmedNotes = notes.trim();
+            const trimmedTitle = title.trim();
             if (key && workflow)
               mutation.mutate({
                 wsId,
@@ -77,6 +79,7 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
                 issueKey: key,
                 ...(usesRepositories && repositoryKeys.length ? { repositoryKeys } : {}),
                 ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+                ...(trimmedTitle ? { displayTitle: trimmedTitle } : {}),
               });
           }}
         >
@@ -104,6 +107,16 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
               value={issueKey}
               placeholder="PROJ-123"
               onChange={(event) => setIssueKey(event.target.value)}
+            />
+          </div>
+          <div className="flex min-w-[240px] flex-col gap-1.5">
+            <Label htmlFor="agent-run-title">Title (optional)</Label>
+            <Input
+              id="agent-run-title"
+              value={title}
+              maxLength={255}
+              placeholder="Shown instead of the issue key"
+              onChange={(event) => setTitle(event.target.value)}
             />
           </div>
           {usesRepositories && (
@@ -252,6 +265,14 @@ export function WorkspaceAgentRuns() {
                               >
                                 {run.issueKey}
                               </Link>
+                              {run.displayTitle && (
+                                <span
+                                  title={run.displayTitle}
+                                  className="ml-2 inline-block max-w-[240px] truncate align-bottom text-[12.5px] text-ink-3"
+                                >
+                                  {run.displayTitle}
+                                </span>
+                              )}
                             </Td>
                             <Td>{run.workflow.title}</Td>
                             <Td>

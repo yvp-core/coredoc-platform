@@ -12,6 +12,7 @@ const REQUIRED_ACTION: Record<string, Action> = {
   admin: 'workspace.manage',
   owner: 'workspace.own',
   consultant: 'consultant-runs.read',
+  'consultant-answer': 'consultant-runs.answer',
 };
 
 @Injectable()

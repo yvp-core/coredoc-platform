@@ -5,10 +5,14 @@ import { createAppRouter } from '../router.js';
 
 const RUN_ID = '0b6a3c3e-6c1f-4a51-9f0c-6a0d1f2e3b4c';
 
+let workspaceRole = 'member';
+
 function me(agentRunsEnabled: boolean) {
   return {
     user: { id: 'u1', email: 'm@x.test' },
-    workspaces: [{ id: 'ws1', name: 'Acme', slug: 'acme', role: 'member', intentEnabled: false, agentRunsEnabled }],
+    workspaces: [
+      { id: 'ws1', name: 'Acme', slug: 'acme', role: workspaceRole, intentEnabled: false, agentRunsEnabled },
+    ],
   };
 }
 
@@ -37,6 +41,8 @@ function run(overrides: Record<string, unknown> = {}) {
   return {
     id: RUN_ID,
     issueKey: 'PROJ-7',
+    displayTitle: null,
+    consultants: [],
     workflow: DEFAULT_WORKFLOW,
     status: 'running',
     phase: 'scope',
@@ -155,6 +161,9 @@ function openQuestion() {
 }
 
 let answerReply: 'ok' | 'already_answered' = 'ok';
+let puts: { path: string; body: unknown }[] = [];
+let requested: string[] = [];
+let putReply: { status: number; code: string; message: string } | null = null;
 
 let specs: ReturnType<typeof spec>[] = [];
 let reviewAnswer: 'ok' | 'stale' = 'ok';
@@ -177,6 +186,13 @@ let listNextOffset: number | null = null;
 const NO_ACTIVITY = { turns: [], skills: [], tools: [] };
 let activity: Record<string, unknown> = NO_ACTIVITY;
 let workflows: ReturnType<typeof listed>[] = [];
+/** The members list; null leaves the read pending, as for every test that does not need it. */
+let members: Array<{ userId: string; email: string; role: string }> | null = null;
+let deletes: string[] = [];
+/** When set, the next consultant assignment is refused with it. */
+let assignRefusal: { status: number; code: string; message: string } | null = null;
+let membersStatus = 200;
+let listedTitle: string | null = null;
 
 beforeEach(() => {
   agentRunsEnabled = true;
@@ -187,15 +203,109 @@ beforeEach(() => {
   reviewAnswer = 'ok';
   continueReply = 'ok';
   answerReply = 'ok';
+  puts = [];
+  requested = [];
+  putReply = null;
   availability = { available: true, reasons: [] };
   runnerTokens = [];
   listNextOffset = null;
   activity = NO_ACTIVITY;
   workflows = [listed()];
+  workspaceRole = 'member';
+  members = null;
+  deletes = [];
+  assignRefusal = null;
+  membersStatus = 200;
+  listedTitle = null;
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
       const { pathname: path } = new URL(url, 'http://local.test');
+      requested.push(path);
+      const consultant = path.match(/\/consultants\/([^/]+)$/);
+      if (consultant && (init?.method === 'PUT' || init?.method === 'DELETE')) {
+        const userId = decodeURIComponent(consultant[1]!);
+        const current = detail.consultants as Array<{ userId: string; email: string }>;
+        if (init.method === 'PUT' && assignRefusal) {
+          const refusal = assignRefusal;
+          assignRefusal = null;
+          return new Response(JSON.stringify({ statusCode: refusal.status, ...refusal }), { status: refusal.status });
+        }
+        if (init.method === 'PUT') {
+          puts.push({ path, body: undefined });
+          const member = members?.find((m) => m.userId === userId);
+          if (member && !current.some((c) => c.userId === userId))
+            detail = { ...detail, consultants: [...current, { userId, email: member.email }] };
+        } else {
+          deletes.push(path);
+          detail = { ...detail, consultants: current.filter((c) => c.userId !== userId) };
+        }
+        return new Response(JSON.stringify({ consultants: detail.consultants }));
+      }
+      if (init?.method === 'PUT' && path.endsWith('/title')) {
+        const body = JSON.parse(String(init.body)) as { displayTitle: string | null };
+        puts.push({ path, body });
+        detail = { ...detail, displayTitle: body.displayTitle };
+        return new Response(JSON.stringify(detail));
+      }
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        puts.push({ path, body });
+        if (putReply)
+          return new Response(JSON.stringify({ statusCode: putReply.status, ...putReply }), {
+            status: putReply.status,
+          });
+        const open = (detail.questions as Array<Record<string, unknown>>)[0]!;
+        const asked = open.questions as Array<Record<string, unknown>>;
+        const audience = path.match(/\/audience\/(\d+)$/);
+        const slot = path.match(/\/answers\/(\d+)$/);
+        let next: Record<string, unknown> = open;
+        if (audience) {
+          const index = Number(audience[1]);
+          next = {
+            ...open,
+            questions: asked.map((q, i) => (i === index ? { ...q, audience: body.audience ?? 'team' } : q)),
+          };
+        } else if (slot) {
+          // Like the server: `final` must match whether this save completes the record.
+          const index = Number(slot[1]);
+          const { final, ...answer } = body;
+          const slots = ((open.slots as unknown[] | null | undefined) ?? asked.map(() => null)).map((s, i) =>
+            i === index
+              ? { ...answer, answeredBy: { userId: 'u1', email: 'm@x.test' }, answeredAt: '2026-10-10T09:04:00.000Z' }
+              : s,
+          );
+          const complete = slots.every((s) => s !== null);
+          if (final !== complete) {
+            return new Response(
+              JSON.stringify({
+                statusCode: 409,
+                code: 'QUESTION_SLOTS_CHANGED',
+                message: 'The saved answers of this group changed. Check them and submit again.',
+              }),
+              { status: 409 },
+            );
+          }
+          next = complete
+            ? {
+                ...open,
+                state: 'answered',
+                slots: null,
+                answers: slots.map((s) => {
+                  const { answeredBy: _by, answeredAt: _at, ...plain } = s as Record<string, unknown>;
+                  return plain;
+                }),
+                answeredAt: '2026-10-10T09:05:00.000Z',
+              }
+            : { ...open, slots };
+        }
+        detail = {
+          ...detail,
+          questions: [next],
+          openQuestion: next.state === 'open' ? next : null,
+        };
+        return new Response(JSON.stringify(detail));
+      }
       if (init?.method === 'POST') {
         posts.push({ path, body: init.body ? JSON.parse(String(init.body)) : undefined });
         if (/\/specs\/\d+\/(accept|request-changes)$/.test(path)) {
@@ -257,8 +367,14 @@ beforeEach(() => {
         return new Response(JSON.stringify(run({ issueKey: 'PROJ-9' })), { status: 201 });
       }
       if (path === '/api/v1/me') return new Response(JSON.stringify(me(agentRunsEnabled)));
+      if (path === '/api/v1/workspaces/ws1/members' && members)
+        return membersStatus === 200
+          ? new Response(JSON.stringify(members))
+          : new Response(JSON.stringify({ statusCode: membersStatus, message: 'Unavailable' }), {
+              status: membersStatus,
+            });
       if (path === '/api/v1/workspaces/ws1/cloud-agent-runs')
-        return new Response(JSON.stringify({ runs: [run()], nextOffset: listNextOffset }));
+        return new Response(JSON.stringify({ runs: [run({ displayTitle: listedTitle })], nextOffset: listNextOffset }));
       if (path === '/api/v1/workspaces/ws1/cloud-agent-runs/workflows')
         return new Response(JSON.stringify({ workflows }));
       if (path === '/api/v1/workspaces/ws1/cloud-agent-runs/settings')
@@ -294,7 +410,9 @@ afterEach(() => {
 });
 
 function mount(path: string) {
-  render(<RouterProvider router={createAppRouter({ history: createMemoryHistory({ initialEntries: [path] }) })} />);
+  const router = createAppRouter({ history: createMemoryHistory({ initialEntries: [path] }) });
+  render(<RouterProvider router={router} />);
+  return router;
 }
 
 describe('agent runs routes', () => {
@@ -597,8 +715,12 @@ describe('agent runs routes', () => {
   });
 
   describe('questions', () => {
+    // A run that works on no repository: only such a run can hand questions to a consultant.
+    const NO_REPOSITORIES = { ...DEFAULT_WORKFLOW, repositories: 'none', delivery: 'none' };
+
     beforeEach(() => {
       detail = run({
+        workflow: NO_REPOSITORIES,
         status: 'awaiting_answer',
         currentTurn: null,
         openQuestion: openQuestion(),
@@ -623,43 +745,129 @@ describe('agent runs routes', () => {
       expect(within(formats).queryByRole('radio')).toBeNull();
     });
 
-    it('answers with the chosen options and free text', async () => {
+    const questionPath = (tail: string) =>
+      `/api/v1/workspaces/ws1/cloud-agent-runs/${RUN_ID}/questions/${REQUEST_ID}/${tail}`;
+    // A saved or handed-over question is a group named by its topic; an open one is its form's fieldset.
+    const section = (card: HTMLElement, name: string) => {
+      const group = within(card).getByRole('group', { name: (n) => n === name || n.startsWith(`${name} `) });
+      return (group.closest('form')?.parentElement ?? group) as HTMLElement;
+    };
+
+    it('saves each question on its own and sends with the last one, after a warning', async () => {
       mount(`/w/acme/agent-runs/${RUN_ID}`);
       const card = await screen.findByRole('region', { name: 'Question from the agent' });
-      const send = within(card).getByRole('button', { name: 'Send answer' });
-      expect(send).toBeDisabled();
+      expect(within(section(card, 'Colour')).getByRole('button', { name: 'Save answer' })).toBeDisabled();
+      expect(card).not.toHaveTextContent('This is the last open question.');
 
-      const colour = within(card).getByRole('group', { name: /Colour/ });
-      fireEvent.click(within(colour).getByRole('radio', { name: /Blue/ }));
-      const formats = within(card).getByRole('group', { name: /Formats/ });
+      fireEvent.click(within(section(card, 'Colour')).getByRole('radio', { name: /Blue/ }));
+      fireEvent.click(within(section(card, 'Colour')).getByRole('button', { name: 'Save answer' }));
+      await waitFor(() =>
+        expect(puts).toEqual([{ path: questionPath('answers/0'), body: { labels: ['Blue'], final: false } }]),
+      );
+      expect(await within(section(card, 'Colour')).findByText(/Saved by m@x\.test/)).toBeInTheDocument();
+      expect(section(card, 'Colour')).toHaveTextContent('Saved answer: Blue');
+
+      const formats = section(card, 'Formats');
+      expect(formats).toHaveTextContent(
+        'This is the last open question. Saving it sends all answers to the agent; they cannot be changed afterwards.',
+      );
       fireEvent.click(within(formats).getByRole('checkbox', { name: /CSV/ }));
       fireEvent.change(within(formats).getByLabelText('Other answer'), { target: { value: 'Parquet' } });
-      fireEvent.click(send);
-
+      fireEvent.click(within(formats).getByRole('button', { name: 'Save and send' }));
       await waitFor(() =>
-        expect(posts).toEqual([
-          {
-            path: `/api/v1/workspaces/ws1/cloud-agent-runs/${RUN_ID}/questions/${REQUEST_ID}/answer`,
-            body: { answers: [{ labels: ['Blue'] }, { labels: ['CSV'], other: 'Parquet' }] },
-          },
-        ]),
+        expect(puts[1]).toEqual({
+          path: questionPath('answers/1'),
+          body: { labels: ['CSV'], other: 'Parquet', final: true },
+        }),
       );
+      // Answered: the record renders as before, with no form.
+      expect(await screen.findByRole('list', { name: 'Options: Colour' })).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: 'Question from the agent' })).toBeNull();
     });
 
     it('a single-choice question can be answered with free text instead of an option', async () => {
       mount(`/w/acme/agent-runs/${RUN_ID}`);
       const card = await screen.findByRole('region', { name: 'Question from the agent' });
-      const colour = within(card).getByRole('group', { name: /Colour/ });
+      const colour = section(card, 'Colour');
       fireEvent.click(within(colour).getByRole('radio', { name: /Red/ }));
       fireEvent.click(within(colour).getByRole('radio', { name: 'Other' }));
       fireEvent.change(within(colour).getByLabelText('Other answer'), { target: { value: 'Brand green' } });
-      const formats = within(card).getByRole('group', { name: /Formats/ });
-      fireEvent.click(within(formats).getByRole('checkbox', { name: /JSON/ }));
-      fireEvent.click(within(card).getByRole('button', { name: 'Send answer' }));
+      fireEvent.click(within(colour).getByRole('button', { name: 'Save answer' }));
+      await waitFor(() => expect(puts[0]?.body).toEqual({ labels: [], other: 'Brand green', final: false }));
+    });
 
+    it('hands a question to the consultant and takes it back', async () => {
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      fireEvent.click(within(section(card, 'Colour')).getByRole('button', { name: /^Hand to consultant:/ }));
       await waitFor(() =>
-        expect(posts[0]?.body).toEqual({ answers: [{ labels: [], other: 'Brand green' }, { labels: ['JSON'] }] }),
+        expect(puts).toEqual([{ path: questionPath('audience/0'), body: { audience: 'consultant' } }]),
       );
+      const colour = await waitFor(() => {
+        const handed = section(card, 'Colour');
+        expect(handed).toHaveTextContent('Handed to the consultant; waiting for their answer.');
+        return handed;
+      });
+      expect(within(colour).queryByRole('radio')).toBeNull();
+      // With the consultant's question open, the team's other question does not send the record.
+      expect(section(card, 'Formats')).not.toHaveTextContent('This is the last open question.');
+      expect(within(section(card, 'Formats')).getByRole('button', { name: 'Save answer' })).toBeInTheDocument();
+
+      fireEvent.click(within(colour).getByRole('button', { name: /^Take back:/ }));
+      await waitFor(() => expect(puts[1]).toEqual({ path: questionPath('audience/0'), body: { audience: null } }));
+      expect(await within(section(card, 'Colour')).findByRole('radio', { name: /Blue/ })).toBeInTheDocument();
+    });
+
+    it('changes a saved answer, and holds the last question until the change is done', async () => {
+      const withSlot = {
+        ...openQuestion(),
+        slots: [
+          {
+            labels: ['Red'],
+            answeredBy: { userId: 'u2', email: 'c@example.test' },
+            answeredAt: '2026-10-10T09:02:00.000Z',
+          },
+          null,
+        ],
+      };
+      detail = run({
+        workflow: NO_REPOSITORIES,
+        status: 'awaiting_answer',
+        currentTurn: null,
+        openQuestion: withSlot,
+        questions: [withSlot],
+      });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      expect(section(card, 'Colour')).toHaveTextContent('Saved answer: Red');
+      expect(section(card, 'Colour')).toHaveTextContent('Saved by c@example.test');
+      expect(within(section(card, 'Formats')).getByRole('button', { name: 'Save and send' })).toBeInTheDocument();
+
+      fireEvent.click(within(section(card, 'Colour')).getByRole('button', { name: /^Change:/ }));
+      expect(within(section(card, 'Colour')).getByRole('radio', { name: /Red/ })).toBeChecked();
+      const formats = section(card, 'Formats');
+      fireEvent.click(within(formats).getByRole('checkbox', { name: /JSON/ }));
+      expect(within(formats).getByRole('button', { name: 'Save answer' })).toBeDisabled();
+      expect(formats).toHaveTextContent('Finish or cancel the change to “Colour” first.');
+
+      fireEvent.click(within(section(card, 'Colour')).getByRole('radio', { name: /Blue/ }));
+      fireEvent.click(within(section(card, 'Colour')).getByRole('button', { name: 'Save answer' }));
+      await waitFor(() =>
+        expect(puts).toEqual([{ path: questionPath('answers/0'), body: { labels: ['Blue'], final: false } }]),
+      );
+      await waitFor(() => expect(section(card, 'Colour')).toHaveTextContent('Saved answer: Blue'));
+      expect(within(section(card, 'Formats')).getByRole('button', { name: 'Save and send' })).toBeEnabled();
+    });
+
+    it('keeps a saved answer when its change is cancelled', async () => {
+      const withSlot = { ...openQuestion(), slots: [{ labels: ['Red'], answeredBy: null, answeredAt: null }, null] };
+      detail = run({ status: 'awaiting_answer', currentTurn: null, openQuestion: withSlot, questions: [withSlot] });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      fireEvent.click(within(section(card, 'Colour')).getByRole('button', { name: /^Change:/ }));
+      fireEvent.click(within(section(card, 'Colour')).getByRole('button', { name: /^Keep saved answer:/ }));
+      expect(section(card, 'Colour')).toHaveTextContent('Saved answer: Red');
+      expect(puts).toEqual([]);
     });
 
     it('a repository request offers only "Add" and "Don\'t add", with no free text', async () => {
@@ -691,17 +899,135 @@ describe('agent runs routes', () => {
       await waitFor(() => expect(posts[0]?.body).toEqual({ answers: [{ labels: ["Don't add"] }] }));
     });
 
-    it('says so when someone else answered first', async () => {
-      answerReply = 'already_answered';
+    it.each([
+      ['QUESTION_ALREADY_ANSWERED', 'This question has already been answered'],
+      ['QUESTION_SLOTS_CHANGED', 'The saved answers of this group changed. Check them and submit again.'],
+      ['RUN_TERMINAL', 'The run has already ended'],
+    ])('says so and reloads the run when a save is refused with %s', async (code, message) => {
+      putReply = { status: 409, code, message };
       mount(`/w/acme/agent-runs/${RUN_ID}`);
       const card = await screen.findByRole('region', { name: 'Question from the agent' });
-      fireEvent.click(within(within(card).getByRole('group', { name: /Colour/ })).getByRole('radio', { name: /Red/ }));
-      fireEvent.click(
-        within(within(card).getByRole('group', { name: /Formats/ })).getByRole('checkbox', { name: /CSV/ }),
-      );
-      fireEvent.click(within(card).getByRole('button', { name: 'Send answer' }));
+      const reads = () => requested.filter((url) => url.endsWith(`/cloud-agent-runs/${RUN_ID}`)).length;
+      const before = reads();
+      fireEvent.click(within(section(card, 'Colour')).getByRole('radio', { name: /Red/ }));
+      fireEvent.click(within(section(card, 'Colour')).getByRole('button', { name: 'Save answer' }));
+      expect(await within(section(card, 'Colour')).findByRole('alert')).toHaveTextContent(`Not saved: ${message}`);
+      await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    });
 
-      expect(await within(card).findByText(/already been answered/)).toBeInTheDocument();
+    it('groups each question without adding landmarks, and names its actions after it', async () => {
+      const withSlot = {
+        ...openQuestion(),
+        slots: [{ labels: ['Red'], answeredBy: null, answeredAt: null }, null],
+      };
+      detail = run({
+        workflow: NO_REPOSITORIES,
+        status: 'awaiting_answer',
+        currentTurn: null,
+        openQuestion: withSlot,
+        questions: [withSlot],
+      });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      expect(within(card).queryAllByRole('region')).toEqual([]);
+      expect(within(card).getByRole('group', { name: 'Colour' })).toHaveTextContent('Saved answer: Red');
+      expect(within(card).getByRole('button', { name: 'Change: Colour' })).toBeInTheDocument();
+      expect(within(card).getByRole('button', { name: 'Hand to consultant: Formats' })).toBeInTheDocument();
+    });
+
+    it('keeps a typed answer visible when someone else saves the same question meanwhile', async () => {
+      const router = mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      fireEvent.click(within(section(card, 'Colour')).getByRole('radio', { name: /Blue/ }));
+      const saved = {
+        ...openQuestion(),
+        slots: [{ labels: ['Red'], answeredBy: { userId: 'u2', email: 'b@example.test' }, answeredAt: null }, null],
+      };
+      detail = { ...detail, openQuestion: saved, questions: [saved] };
+      await router.options.context.queryClient.refetchQueries({ queryKey: ['ws', 'ws1', 'agent-runs', RUN_ID] });
+
+      const colour = await waitFor(() => {
+        const current = section(card, 'Colour');
+        expect(within(current).getByRole('alert')).toHaveTextContent(
+          'An answer to this question was saved meanwhile. Keep the saved answer, or save yours to replace it.',
+        );
+        return current;
+      });
+      expect(within(colour).getByRole('radio', { name: /Blue/ })).toBeChecked();
+      fireEvent.click(within(colour).getByRole('button', { name: 'Save answer' }));
+      await waitFor(() => expect(puts[0]?.body).toEqual({ labels: ['Blue'], final: false }));
+    });
+
+    it('says so when the question being typed in is handed to the consultant meanwhile', async () => {
+      const router = mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      fireEvent.click(within(section(card, 'Colour')).getByRole('radio', { name: /Blue/ }));
+      const handed = {
+        ...openQuestion(),
+        questions: openQuestion().questions.map((q, i) => (i === 0 ? { ...q, audience: 'consultant' } : q)),
+      };
+      detail = { ...detail, openQuestion: handed, questions: [handed] };
+      await router.options.context.queryClient.refetchQueries({ queryKey: ['ws', 'ws1', 'agent-runs', RUN_ID] });
+
+      await waitFor(() =>
+        expect(within(section(card, 'Colour')).getByRole('alert')).toHaveTextContent(
+          'This question was handed to the consultant meanwhile. Your typed answer was not saved.',
+        ),
+      );
+      expect(section(card, 'Colour')).toHaveTextContent('Handed to the consultant; waiting for their answer.');
+    });
+
+    it('shows no notice for this member’s own save or hand-over', async () => {
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      fireEvent.click(within(section(card, 'Colour')).getByRole('radio', { name: /Blue/ }));
+      fireEvent.click(within(section(card, 'Colour')).getByRole('button', { name: 'Save answer' }));
+      await waitFor(() => expect(section(card, 'Colour')).toHaveTextContent('Saved answer: Blue'));
+      fireEvent.click(within(section(card, 'Formats')).getByRole('checkbox', { name: /CSV/ }));
+      fireEvent.click(within(section(card, 'Formats')).getByRole('button', { name: /^Hand to consultant:/ }));
+      await waitFor(() => expect(section(card, 'Formats')).toHaveTextContent('Handed to the consultant'));
+      expect(within(card).queryByRole('alert')).toBeNull();
+    });
+
+    it('offers no hand-over on a run that works on repositories', async () => {
+      detail = run({
+        status: 'awaiting_answer',
+        currentTurn: null,
+        openQuestion: openQuestion(),
+        questions: [openQuestion()],
+      });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      expect(within(section(card, 'Colour')).getByRole('button', { name: 'Save answer' })).toBeInTheDocument();
+      expect(within(card).queryByRole('button', { name: /^Hand to consultant:/ })).toBeNull();
+    });
+
+    it('says so when the server refuses a hand-over because the run works on repositories', async () => {
+      putReply = {
+        status: 409,
+        code: 'RUN_USES_REPOSITORIES',
+        message: 'This run works on repositories; its questions cannot go to a consultant.',
+      };
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      fireEvent.click(within(section(card, 'Colour')).getByRole('button', { name: /^Hand to consultant:/ }));
+      expect(await within(section(card, 'Colour')).findByRole('alert')).toHaveTextContent(
+        'Not changed: This run works on repositories; its questions cannot go to a consultant.',
+      );
+    });
+
+    it('says so when a hand-over is refused because the question was saved meanwhile', async () => {
+      putReply = {
+        status: 409,
+        code: 'QUESTION_SLOT_SAVED',
+        message: 'This question already has a saved answer; its audience cannot change.',
+      };
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      fireEvent.click(within(section(card, 'Colour')).getByRole('button', { name: /^Hand to consultant:/ }));
+      expect(await within(section(card, 'Colour')).findByRole('alert')).toHaveTextContent(
+        'Not changed: This question already has a saved answer; its audience cannot change.',
+      );
     });
 
     it('shows an answered question with the chosen options marked, and no answer form', async () => {
@@ -721,6 +1047,211 @@ describe('agent runs routes', () => {
       const formats = screen.getByRole('list', { name: 'Options: Formats' });
       expect(within(formats).getByText('Parquet').closest('li')).toHaveAttribute('aria-current', 'true');
       expect(screen.queryByRole('region', { name: 'Question from the agent' })).toBeNull();
+    });
+
+    it('marks a typed answer in the closed group, and no answer of options only', async () => {
+      const answered = {
+        ...openQuestion(),
+        state: 'answered',
+        answers: [{ labels: ['Blue'] }, { labels: ['CSV'], other: 'Parquet' }],
+        answeredAt: '2026-10-10T09:05:00.000Z',
+        answeredBy: 'u1',
+      };
+      detail = run({ status: 'running', currentTurn: null, openQuestion: null, questions: [answered] });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+
+      const colour = (await screen.findByRole('list', { name: 'Options: Colour' })).parentElement!;
+      const formats = screen.getByRole('list', { name: 'Options: Formats' }).parentElement!;
+      expect(within(formats).getByText('Typed answer')).toBeInTheDocument();
+      expect(within(colour).queryByText('Typed answer')).toBeNull();
+    });
+
+    it('marks a typed answer in a saved slot of the open group, and no saved answer of options only', async () => {
+      const withSlots = {
+        ...openQuestion(),
+        questions: [...openQuestion().questions, { ...openQuestion().questions[1]!, header: 'Encodings' }],
+        slots: [
+          { labels: [], other: 'Brand green', answeredBy: { userId: 'u2', email: 'c@example.test' }, answeredAt: null },
+          { labels: ['CSV'], answeredBy: { userId: 'u1', email: 'm@x.test' }, answeredAt: null },
+          null,
+        ],
+      };
+      detail = run({
+        workflow: NO_REPOSITORIES,
+        status: 'awaiting_answer',
+        currentTurn: null,
+        openQuestion: withSlots,
+        questions: [withSlots],
+      });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+
+      expect(section(card, 'Colour')).toHaveTextContent('Saved answer: Other: Brand green');
+      expect(within(section(card, 'Colour')).getByText('Typed answer')).toBeInTheDocument();
+      expect(section(card, 'Formats')).toHaveTextContent('Saved answer: CSV');
+      expect(within(section(card, 'Formats')).queryByText('Typed answer')).toBeNull();
+      expect(within(section(card, 'Encodings')).queryByText('Typed answer')).toBeNull();
+    });
+  });
+
+  describe('consultants of a run', () => {
+    const NO_REPOSITORIES = { ...DEFAULT_WORKFLOW, repositories: 'none', delivery: 'none' };
+    const consultantsPath = (userId: string) =>
+      `/api/v1/workspaces/ws1/cloud-agent-runs/${RUN_ID}/consultants/${userId}`;
+
+    beforeEach(() => {
+      detail = run({ workflow: NO_REPOSITORIES, status: 'done', currentTurn: null, consultants: [] });
+      members = [
+        { userId: 'c1', email: 'first@example.test', role: 'consultant' },
+        { userId: 'c2', email: 'second@example.test', role: 'consultant' },
+        { userId: 'm2', email: 'member@example.test', role: 'member' },
+      ];
+    });
+
+    it('an admin assigns a consultant from the workspace’s consultants and removes one', async () => {
+      workspaceRole = 'admin';
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const block = await screen.findByRole('region', { name: 'Consultants' });
+      expect(block).toHaveTextContent('No consultant assigned. Consultants do not see this run.');
+
+      const picker = within(block).getByLabelText('Consultant to assign');
+      await within(picker).findByRole('option', { name: 'first@example.test' });
+      expect(within(picker).queryByRole('option', { name: 'member@example.test' })).toBeNull();
+      fireEvent.change(picker, { target: { value: 'c1' } });
+      fireEvent.click(within(block).getByRole('button', { name: 'Assign' }));
+
+      await waitFor(() => expect(puts).toEqual([{ path: consultantsPath('c1'), body: undefined }]));
+      expect(await within(block).findByText('first@example.test', { selector: 'span' })).toBeInTheDocument();
+      // An assigned consultant is no longer offered.
+      expect(within(picker).queryByRole('option', { name: 'first@example.test' })).toBeNull();
+
+      fireEvent.click(within(block).getByRole('button', { name: 'Remove first@example.test' }));
+      await waitFor(() => expect(deletes).toEqual([consultantsPath('c1')]));
+      expect(
+        await within(block).findByText('No consultant assigned. Consultants do not see this run.'),
+      ).toBeInTheDocument();
+    });
+
+    it('clears a refused assignment’s error once a later change works', async () => {
+      workspaceRole = 'admin';
+      detail = { ...detail, consultants: [{ userId: 'c2', email: 'second@example.test' }] };
+      assignRefusal = {
+        status: 400,
+        code: 'NOT_A_CONSULTANT',
+        message: 'Only a member whose role is consultant can be assigned to a run.',
+      };
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const block = await screen.findByRole('region', { name: 'Consultants' });
+      const picker = within(block).getByLabelText('Consultant to assign');
+      await within(picker).findByRole('option', { name: 'first@example.test' });
+      fireEvent.change(picker, { target: { value: 'c1' } });
+      fireEvent.click(within(block).getByRole('button', { name: 'Assign' }));
+      expect(await within(block).findByRole('alert')).toHaveTextContent(
+        'Only a member whose role is consultant can be assigned to a run.',
+      );
+
+      fireEvent.click(within(block).getByRole('button', { name: 'Remove second@example.test' }));
+      await waitFor(() => expect(deletes).toEqual([consultantsPath('c2')]));
+      await waitFor(() => expect(within(block).queryByRole('alert')).toBeNull());
+    });
+
+    it('says so when the workspace’s consultants cannot be loaded, instead of saying there are none', async () => {
+      workspaceRole = 'admin';
+      membersStatus = 500;
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const block = await screen.findByRole('region', { name: 'Consultants' });
+
+      expect(await within(block).findByRole('alert')).toHaveTextContent(
+        "The workspace's consultants could not be loaded.",
+      );
+      expect(block).not.toHaveTextContent('No other consultant in this workspace');
+      expect(within(block).queryByLabelText('Consultant to assign')).toBeNull();
+      membersStatus = 200;
+      fireEvent.click(within(block).getByRole('button', { name: 'Retry' }));
+      expect(await within(block).findByLabelText('Consultant to assign')).toBeInTheDocument();
+    });
+
+    it('a member sees the assigned consultants without the controls', async () => {
+      detail = { ...detail, consultants: [{ userId: 'c1', email: 'first@example.test' }] };
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const block = await screen.findByRole('region', { name: 'Consultants' });
+
+      expect(block).toHaveTextContent('first@example.test');
+      expect(within(block).queryByRole('button')).toBeNull();
+      expect(within(block).queryByLabelText('Consultant to assign')).toBeNull();
+      expect(requested).not.toContain('/api/v1/workspaces/ws1/members');
+    });
+
+    it('shows no consultants block on a run that works on repositories', async () => {
+      workspaceRole = 'admin';
+      detail = run({ status: 'done', currentTurn: null });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      await screen.findByRole('heading', { name: 'PROJ-7' });
+      expect(screen.queryByRole('region', { name: 'Consultants' })).toBeNull();
+    });
+  });
+
+  describe('the title of a run', () => {
+    it('lists a long title cut to the cell, with the whole title on hover', async () => {
+      listedTitle = `Report layout ${'and more '.repeat(25)}`.trim();
+      mount('/w/acme/agent-runs');
+      const cell = (await screen.findByRole('link', { name: 'PROJ-7' })).closest('td')!;
+      const title = within(cell).getByText(listedTitle);
+      expect(title).toHaveAttribute('title', listedTitle);
+      expect(title).toHaveClass('truncate');
+    });
+
+    it('starts a run with a title', async () => {
+      mount('/w/acme/agent-runs');
+      fireEvent.change(await screen.findByLabelText('Jira issue key'), { target: { value: 'PROJ-9' } });
+      fireEvent.change(screen.getByLabelText('Title (optional)'), { target: { value: '  Report layout  ' } });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Start run' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+
+      await waitFor(() =>
+        expect(posts).toEqual([
+          {
+            path: '/api/v1/workspaces/ws1/cloud-agent-runs',
+            body: { workflow: 'default', issueKey: 'PROJ-9', displayTitle: 'Report layout' },
+          },
+        ]),
+      );
+    });
+
+    it('heads the run page with its title and the issue key; a member cannot rename it', async () => {
+      detail = run({ displayTitle: 'Report layout' });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+
+      expect(await screen.findByRole('heading', { name: 'Report layout' })).toBeInTheDocument();
+      expect(screen.getByText('PROJ-7', { selector: 'span' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull();
+    });
+
+    it('an admin renames the run and clears its title', async () => {
+      workspaceRole = 'admin';
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      fireEvent.click(await screen.findByRole('button', { name: 'Rename' }));
+      await waitFor(() => expect(screen.getByLabelText('Run title')).toHaveFocus());
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Rename' })).toHaveFocus());
+      fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+      fireEvent.change(screen.getByLabelText('Run title'), { target: { value: ' Report layout ' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save title' }));
+
+      await waitFor(() =>
+        expect(puts).toEqual([
+          { path: `/api/v1/workspaces/ws1/cloud-agent-runs/${RUN_ID}/title`, body: { displayTitle: 'Report layout' } },
+        ]),
+      );
+      expect(await screen.findByRole('heading', { name: 'Report layout' })).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Rename' })).toHaveFocus());
+
+      fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+      expect(screen.getByLabelText('Run title')).toHaveValue('Report layout');
+      fireEvent.change(screen.getByLabelText('Run title'), { target: { value: '' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save title' }));
+      await waitFor(() => expect(puts[1]?.body).toEqual({ displayTitle: null }));
+      expect(await screen.findByRole('heading', { name: 'PROJ-7' })).toBeInTheDocument();
     });
   });
 

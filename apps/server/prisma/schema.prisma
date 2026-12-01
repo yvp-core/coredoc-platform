@@ -257,7 +257,8 @@ model AccessBinding {
   userId       String?  @map("user_id")
   groupId      String?  @map("group_id") @db.Uuid
   role         String   @db.VarChar(64)
-  // 'workspace' (resourceId = workspace id), 'repo' (repo key) or 'intent_domain' (domain id).
+  // 'workspace' (resourceId = workspace id), 'repo' (repo key), 'intent_domain' (domain id) or
+  // 'agent_run' (cloud agent run id; role 'consultant' only, no foreign key: runs are never deleted).
   resourceType String   @map("resource_type") @db.VarChar(32)
   resourceId   String   @map("resource_id")
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
@@ -1733,6 +1734,8 @@ model CloudAgentRun {
   issueKey               String    @map("issue_key") @db.VarChar(64)
   /// The issue's summary when the run was created, cut to the column; null on runs created before it was kept.
   issueTitle             String?   @map("issue_title") @db.VarChar(255)
+  /// The name a person gave the run, shown before the issue title; a rerun copies it, the Jira trigger leaves it null.
+  displayTitle           String?   @map("display_title") @db.VarChar(255)
   /// Plain column: connectors can be deleted, runs are never-deleted human records.
   jiraConnectorId        String?   @map("jira_connector_id") @db.Uuid
   /// `jira_label`, `manual` or `rerun`.

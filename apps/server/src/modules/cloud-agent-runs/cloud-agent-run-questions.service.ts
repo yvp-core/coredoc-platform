@@ -7,13 +7,14 @@ import {
   repositoryAnswerProblem,
   repositoryDecisionText,
 } from './cloud-agent-run-repository-requests.service.js';
-import type { QuestionAnswer } from './cloud-agent-runs.contract.js';
+import type { AnswerSlot, QuestionAnswer } from './cloud-agent-runs.contract.js';
 import {
   activeStatusOf,
   cloudAgentRunError,
   CloudAgentRunErrorCode,
   fromColumn,
   isTerminalRunStatus,
+  QuestionAudience,
   QuestionKind,
   QuestionsPolicy,
   QuestionState,
@@ -22,13 +23,78 @@ import {
 } from './run-states.js';
 import { appendRunEvents, CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock, type Tx } from './run-store.js';
 import { lockRun, queueTurn, setRunStatus } from './run-transitions.js';
-import { isFinalPhase } from './run-workflow.js';
+import { isFinalPhase, usesRepositories } from './run-workflow.js';
 
 export const ASSUME_ANSWER =
   'No one is available to answer. Choose the option you judge best, continue, and list this decision in the assumptions of your next propose_scope or submit_result call.';
 
-const asQuestions = (row: CloudAgentRunQuestion) => row.questions as unknown as AskedQuestion[];
-const asAnswers = (row: CloudAgentRunQuestion) => (row.answers ?? null) as unknown as QuestionAnswer[] | null;
+/** A stored question: as the agent asked it, plus `audience` when it is the consultant's. */
+type StoredQuestion = AskedQuestion & { audience?: QuestionAudience.Consultant };
+
+const asQuestions = (row: CloudAgentRunQuestion) => row.questions as unknown as StoredQuestion[];
+
+/** The agent marks a question for the consultant by ending its text with this tag. */
+const CONSULTANT_TAG = /\s*\[consultant\]\s*$/i;
+
+/** The stored text keeps the tag: the answers go back to the agent keyed by the text it asked. */
+export function withAudience(question: AskedQuestion): StoredQuestion {
+  return CONSULTANT_TAG.test(question.question) ? { ...question, audience: QuestionAudience.Consultant } : question;
+}
+
+export function isConsultantQuestion(question: StoredQuestion): boolean {
+  return question.audience === QuestionAudience.Consultant;
+}
+
+/** A question as every API shows it: without the tag, with its audience. */
+export function projectAsked({ audience, ...question }: StoredQuestion) {
+  return {
+    ...question,
+    question: question.question.replace(CONSULTANT_TAG, ''),
+    audience: audience ?? QuestionAudience.Team,
+  };
+}
+
+/** Indexes of the consultant's questions in a record. */
+export function consultantIndexes(row: CloudAgentRunQuestion): number[] {
+  return asQuestions(row).flatMap((question, index) => (isConsultantQuestion(question) ? [index] : []));
+}
+
+/** How many questions of an open record nobody has answered yet, among those not in `indexes`. */
+export function openSlotsOutside(row: CloudAgentRunQuestion, indexes: number[]): number {
+  if (row.state !== QuestionState.Open) return 0;
+  const slots = asSlots(row);
+  return asQuestions(row).filter((_, index) => !indexes.includes(index) && !slots[index]).length;
+}
+const asSlots = (row: CloudAgentRunQuestion) => (row.answers ?? []) as unknown as (AnswerSlot | null)[];
+
+/** The choice alone, without a slot's stamps: the shape answers had before they were saved one by one. */
+export function plainAnswer({ labels, other }: { labels: string[]; other?: string }): QuestionAnswer {
+  return { labels, other };
+}
+
+/** A decided question's answers; null while it is open or once it was closed without an answer. */
+export function decidedAnswers(row: CloudAgentRunQuestion): QuestionAnswer[] | null {
+  if (row.state !== QuestionState.Answered && row.state !== QuestionState.AutoAnswered) return null;
+  return asSlots(row).map((slot) => plainAnswer(slot ?? { labels: [] }));
+}
+
+/**
+ * What a question has saved: its answers once decided, else one entry per question, null where
+ * nothing was saved (before an open question is answered, or before a cancelled one closed).
+ */
+export function savedAnswers(row: CloudAgentRunQuestion): (QuestionAnswer | null)[] | null {
+  if (row.state !== QuestionState.Open && row.state !== QuestionState.Cancelled) return decidedAnswers(row);
+  if (row.answers === null) return null;
+  const slots = asSlots(row);
+  return asQuestions(row).map((_, index) => {
+    const slot = slots[index];
+    return slot ? plainAnswer(slot) : null;
+  });
+}
+
+function stamped(answer: QuestionAnswer, actorId: string, at: Date): AnswerSlot {
+  return { ...plainAnswer(answer), answeredBy: actorId, answeredAt: at.toISOString() };
+}
 
 /** One answer as AskUserQuestion takes it: the chosen labels and any free text, comma-separated. */
 function answerText(answer: QuestionAnswer): string {
@@ -37,8 +103,10 @@ function answerText(answer: QuestionAnswer): string {
 
 /** The answers keyed by question text, the shape the resumed AskUserQuestion call receives. */
 export function sdkAnswers(row: CloudAgentRunQuestion): Record<string, string> {
-  const answers = asAnswers(row) ?? [];
-  return Object.fromEntries(asQuestions(row).map((q, index) => [q.question, answerText(answers[index]!)]));
+  const answers = decidedAnswers(row) ?? [];
+  return Object.fromEntries(
+    asQuestions(row).map((q, index) => [q.question, answerText(answers[index] ?? { labels: [] })]),
+  );
 }
 
 /** Repeats the answers in case the deferred call is not re-run. */
@@ -88,7 +156,7 @@ export async function recordQuestion(
     kind: QuestionKind.Clarification,
     phase: run.phase,
     toolUseId: report.toolUseId,
-    questions: report.questions as unknown as Prisma.InputJsonArray,
+    questions: report.questions.map(withAudience) as unknown as Prisma.InputJsonArray,
     askedInTurnId: turnId,
     askedAt: at,
   };
@@ -146,14 +214,33 @@ export async function answerForTurn(tx: Tx, workspaceId: string, turnId: string)
   return row ? { requestId: row.requestId, toolUseId: row.toolUseId ?? '', answers: sdkAnswers(row) } : null;
 }
 
-export function projectQuestion(row: CloudAgentRunQuestion) {
+/**
+ * The team's view of a question. `slots` are its stored answers one per question, null where none
+ * is saved, each with who saved it and when (absent on answers stored before slots were stamped).
+ */
+export function projectQuestion(row: CloudAgentRunQuestion, emails: Map<string, string> = new Map()) {
+  const slots = asSlots(row);
   return {
     requestId: row.requestId,
     kind: row.kind,
     phase: row.phase,
     state: row.state,
-    questions: asQuestions(row),
-    answers: asAnswers(row),
+    questions: asQuestions(row).map(projectAsked),
+    answers: decidedAnswers(row),
+    slots:
+      row.answers === null
+        ? null
+        : asQuestions(row).map((_, index) => {
+            const slot = slots[index];
+            if (!slot) return null;
+            return {
+              ...plainAnswer(slot),
+              answeredBy: slot.answeredBy
+                ? { userId: slot.answeredBy, email: emails.get(slot.answeredBy) ?? null }
+                : null,
+              answeredAt: slot.answeredAt ?? null,
+            };
+          }),
     askedAt: row.askedAt.toISOString(),
     answeredAt: row.answeredAt?.toISOString() ?? null,
     answeredBy: row.answeredBy,
@@ -186,48 +273,137 @@ export class CloudAgentRunQuestionService {
     @Optional() @Inject(CLOUD_AGENT_RUNS_CLOCK) private readonly now: Clock = systemClock,
   ) {}
 
+  /**
+   * Answers every question of an open record at once. A clarification with a saved answer or a
+   * question for the consultant is refused: saving it whole would overwrite someone's answer.
+   */
   async answer(workspaceId: string, runId: string, requestId: string, actorId: string, answers: QuestionAnswer[]) {
     await this.prisma.$transaction(async (tx) => {
-      const run = await lockRun(tx, workspaceId, runId);
-      if (!run) {
-        throw cloudAgentRunError(CloudAgentRunErrorCode.RunNotFound, 'Agent run not found', HttpStatus.NOT_FOUND);
+      const { run, row } = await openQuestion(tx, workspaceId, runId, requestId);
+      if (
+        row.kind === QuestionKind.Clarification &&
+        (asSlots(row).some((slot) => slot !== null) || asQuestions(row).some(isConsultantQuestion))
+      ) {
+        throw cloudAgentRunError(
+          CloudAgentRunErrorCode.QuestionAnswerBySlot,
+          'Part of this question is answered or is for a consultant; answer it question by question.',
+        );
       }
-      const row = await tx.cloudAgentRunQuestion.findFirst({ where: { workspaceId, runId, requestId } });
-      if (!row) {
-        throw cloudAgentRunError(CloudAgentRunErrorCode.QuestionNotFound, 'Question not found', HttpStatus.NOT_FOUND);
-      }
-      if (isTerminalRunStatus(run.status)) {
-        throw cloudAgentRunError(CloudAgentRunErrorCode.RunTerminal, 'The run has already ended');
-      }
-      if (row.state !== QuestionState.Open) throw alreadyAnswered();
       const problem =
         row.kind === QuestionKind.RepositoryRequest
           ? repositoryAnswerProblem(answers)
           : answerProblem(asQuestions(row), answers);
       if (problem) throw new BadRequestException(problem);
+      const at = this.now();
+      await completeAnswer(
+        tx,
+        run,
+        row,
+        answers.map((answer) => stamped(answer, actorId, at)),
+        actorId,
+        at,
+      );
+    });
+  }
+
+  /**
+   * Saves the answer to the question at `index`. The question stays open, and the run waits, until
+   * every slot is saved; the save that fills the last one answers the question as `answer` does.
+   * `final` is the caller's belief that this save is that one; when it is wrong, because another
+   * save came first, nothing is saved.
+   */
+  async saveAnswer(
+    workspaceId: string,
+    runId: string,
+    requestId: string,
+    index: number,
+    actorId: string,
+    answer: QuestionAnswer,
+    final: boolean,
+    scope: {
+      kind?: QuestionKind;
+      audience?: QuestionAudience.Consultant;
+      /** Whether the caller may still reach the run; checked right after the run lock, false is a missing run. */
+      reachable?: (tx: Tx) => Promise<boolean>;
+    } = {},
+  ) {
+    await this.prisma.$transaction(async (tx) => {
+      const { run, row } = await openQuestion(tx, workspaceId, runId, requestId, scope.kind, scope.reachable);
+      const questions = asQuestions(row);
+      const question = questions[index];
+      // Checked under the run lock, so a question taken back meanwhile is never saved through this scope.
+      // Within an audience, an index past the record is not found either: the record's size stays private.
+      if (scope.audience && question?.audience !== scope.audience) throw questionNotFound();
+      if (!question) {
+        throw new BadRequestException(`index must be between 0 and ${questions.length - 1}`);
+      }
+      const problem =
+        row.kind === QuestionKind.RepositoryRequest
+          ? repositoryAnswerProblem([answer])
+          : answerProblem([question], [answer]);
+      if (problem) throw new BadRequestException(problem);
+
+      const saved = asSlots(row);
+      const slots = questions.map((_, position) => saved[position] ?? null);
+      // The save that fills the last slot answers the question, so an open one always has an empty slot.
+      if (slots.every((slot) => slot !== null)) throw new Error(`Open question ${row.id} has every slot saved`);
+      const completes = slots.every((slot, position) => position === index || slot !== null);
+      if (completes !== final) {
+        throw cloudAgentRunError(
+          CloudAgentRunErrorCode.QuestionSlotsChanged,
+          'The saved answers of this group changed. Check them and submit again.',
+        );
+      }
 
       const at = this.now();
-      const claimed = await tx.cloudAgentRunQuestion.updateMany({
-        where: { id: row.id, state: QuestionState.Open },
-        data: {
-          state: QuestionState.Answered,
-          answers: answers as unknown as Prisma.InputJsonArray,
-          answeredAt: at,
-          answeredBy: actorId,
-        },
+      slots[index] = stamped(answer, actorId, at);
+      if (completes) {
+        await completeAnswer(tx, run, row, slots as AnswerSlot[], actorId, at);
+        return;
+      }
+      await tx.cloudAgentRunQuestion.update({
+        where: { id: row.id },
+        data: { answers: slots as unknown as Prisma.InputJsonArray },
       });
-      if (claimed.count !== 1) throw alreadyAnswered();
-      const answered = await tx.cloudAgentRunQuestion.findUniqueOrThrow({ where: { id: row.id } });
+    });
+  }
 
-      const resumed = await setRunStatus(tx, run, activeStatusOf(row.phase), at, {}, [
-        {
-          type: ServerEventType.QuestionResolved,
-          payload: { requestId, state: QuestionState.Answered, answeredBy: actorId },
-        },
-      ]);
-      if (row.kind === QuestionKind.RepositoryRequest) await applyRepositoryDecision(tx, resumed, answered, at);
-      // While the asking turn is still completing, its completion queues the resume turn instead.
-      await queueResumeTurn(tx, resumed, answered, at);
+  /**
+   * Hands an unsaved question of an open clarification to the consultant, or takes it back
+   * (`audience` null). A question with a saved answer keeps its audience.
+   */
+  async setAudience(
+    workspaceId: string,
+    runId: string,
+    requestId: string,
+    index: number,
+    audience: QuestionAudience.Consultant | null,
+  ) {
+    await this.prisma.$transaction(async (tx) => {
+      const { run, row } = await openQuestion(tx, workspaceId, runId, requestId, QuestionKind.Clarification);
+      if (usesRepositories(run)) {
+        throw cloudAgentRunError(
+          CloudAgentRunErrorCode.RunUsesRepositories,
+          'Only questions of a run that works on no repository can go to a consultant.',
+        );
+      }
+      const questions = asQuestions(row);
+      const question = questions[index];
+      if (!question) {
+        throw new BadRequestException(`index must be between 0 and ${questions.length - 1}`);
+      }
+      if (asSlots(row)[index]) {
+        throw cloudAgentRunError(
+          CloudAgentRunErrorCode.QuestionSlotSaved,
+          'This question already has a saved answer; its audience cannot change.',
+        );
+      }
+      const { audience: _previous, ...asked } = question;
+      questions[index] = audience ? { ...asked, audience } : asked;
+      await tx.cloudAgentRunQuestion.update({
+        where: { id: row.id },
+        data: { questions: questions as unknown as Prisma.InputJsonArray },
+      });
     });
   }
 
@@ -236,8 +412,78 @@ export class CloudAgentRunQuestionService {
       where: { workspaceId, runId },
       orderBy: [{ askedAt: 'asc' }, { id: 'asc' }],
     });
-    return rows.map(projectQuestion);
+    const savers = [
+      ...new Set(rows.flatMap((row) => asSlots(row).flatMap((slot) => (slot?.answeredBy ? [slot.answeredBy] : [])))),
+    ];
+    const members = savers.length
+      ? await this.prisma.workspaceMember.findMany({
+          where: { workspaceId, userId: { in: savers } },
+          select: { userId: true, email: true },
+        })
+      : [];
+    const emails = new Map(members.map((member) => [member.userId, member.email]));
+    return rows.map((row) => projectQuestion(row, emails));
   }
+}
+
+/** Locks the run, then reads the question: every write to an open question holds that lock. */
+async function openQuestion(
+  tx: Tx,
+  workspaceId: string,
+  runId: string,
+  requestId: string,
+  kind?: QuestionKind,
+  reachable?: (tx: Tx) => Promise<boolean>,
+): Promise<{ run: CloudAgentRun; row: CloudAgentRunQuestion }> {
+  const run = await lockRun(tx, workspaceId, runId);
+  if (!run || (reachable && !(await reachable(tx)))) {
+    throw cloudAgentRunError(CloudAgentRunErrorCode.RunNotFound, 'Agent run not found', HttpStatus.NOT_FOUND);
+  }
+  const row = await tx.cloudAgentRunQuestion.findFirst({
+    where: { workspaceId, runId, requestId, ...(kind ? { kind } : {}) },
+  });
+  if (!row) throw questionNotFound();
+  if (isTerminalRunStatus(run.status)) {
+    throw cloudAgentRunError(CloudAgentRunErrorCode.RunTerminal, 'The run has already ended');
+  }
+  if (row.state !== QuestionState.Open) throw alreadyAnswered();
+  return { run, row };
+}
+
+/** Answers an open question with every slot filled and resumes the run. */
+async function completeAnswer(
+  tx: Tx,
+  run: CloudAgentRun,
+  row: CloudAgentRunQuestion,
+  slots: AnswerSlot[],
+  actorId: string,
+  at: Date,
+): Promise<void> {
+  const claimed = await tx.cloudAgentRunQuestion.updateMany({
+    where: { id: row.id, state: QuestionState.Open },
+    data: {
+      state: QuestionState.Answered,
+      answers: slots as unknown as Prisma.InputJsonArray,
+      answeredAt: at,
+      answeredBy: actorId,
+    },
+  });
+  if (claimed.count !== 1) throw alreadyAnswered();
+  const answered = await tx.cloudAgentRunQuestion.findUniqueOrThrow({ where: { id: row.id } });
+
+  const resumed = await setRunStatus(tx, run, activeStatusOf(row.phase), at, {}, [
+    {
+      type: ServerEventType.QuestionResolved,
+      payload: { requestId: row.requestId, state: QuestionState.Answered, answeredBy: actorId },
+    },
+  ]);
+  if (row.kind === QuestionKind.RepositoryRequest) await applyRepositoryDecision(tx, resumed, answered, at);
+  // While the asking turn is still completing, its completion queues the resume turn instead.
+  await queueResumeTurn(tx, resumed, answered, at);
+}
+
+function questionNotFound() {
+  return cloudAgentRunError(CloudAgentRunErrorCode.QuestionNotFound, 'Question not found', HttpStatus.NOT_FOUND);
 }
 
 function alreadyAnswered() {

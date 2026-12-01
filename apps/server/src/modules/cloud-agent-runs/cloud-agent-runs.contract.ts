@@ -6,9 +6,18 @@ import {
 } from '@coredoc/core/agent-runner';
 import { z } from 'zod';
 import { WorkflowAccessSchema } from './cloud-agent-run-workflows.service.js';
+import { QuestionAudience } from './run-states.js';
 
 /** Upper-cased before matching. */
 export const ISSUE_KEY_RE = /^[A-Z][A-Z0-9_]{0,63}-[1-9][0-9]{0,17}$/;
+
+/** The name a run is shown under instead of its issue's title; empty clears it. */
+const DisplayTitleSchema = z
+  .string({ error: 'displayTitle must be a string' })
+  .trim()
+  .max(255, { error: 'displayTitle must be at most 255 characters' })
+  .regex(/^\P{Cc}*$/u, { error: 'displayTitle must not contain control characters' })
+  .transform((value) => value || null);
 
 export const StartRunSchema = z.object({
   /** One of the workflows the workspace's runners advertise. */
@@ -33,6 +42,7 @@ export const StartRunSchema = z.object({
     .max(4_000, { error: 'notes must be at most 4000 characters' })
     .optional()
     .transform((value) => value || undefined),
+  displayTitle: DisplayTitleSchema.optional(),
 });
 export type StartRunInput = z.infer<typeof StartRunSchema>;
 
@@ -107,6 +117,9 @@ export const ConsultantRunsQuerySchema = z.object({
 });
 export type ConsultantRunsQuery = z.infer<typeof ConsultantRunsQuerySchema>;
 
+export const RenameRunSchema = z.object({ displayTitle: DisplayTitleSchema.nullable() }).strict();
+export type RenameRunInput = z.output<typeof RenameRunSchema>;
+
 export const RequestScopeChangesSchema = z.object({
   text: z
     .string({ error: 'text must be a string' })
@@ -125,26 +138,43 @@ export const ContinueRunSchema = z.object({
 });
 export type ContinueRunInput = z.infer<typeof ContinueRunSchema>;
 
+/** The answer to one question: the chosen option labels and any free text. */
+export const AnswerSchema = z.object({
+  labels: z.array(z.string().max(200), { error: 'labels must be an array of option labels' }).max(4).default([]),
+  other: z
+    .string({ error: 'other must be a string' })
+    .trim()
+    .max(4_000, { error: 'other must be at most 4000 characters' })
+    .optional()
+    .transform((value) => value || undefined),
+});
+export type QuestionAnswer = z.output<typeof AnswerSchema>;
+
+/** One question's answer, saved alone; `final` says the caller expects it to fill the last empty slot. */
+export const SaveAnswerSchema = AnswerSchema.extend({
+  final: z.boolean({ error: 'final must be true or false' }),
+});
+export type SaveAnswerInput = z.output<typeof SaveAnswerSchema>;
+
+/** Hands a question to the consultant, or takes it back with null. */
+export const SetAudienceSchema = z
+  .object({
+    audience: z.enum([QuestionAudience.Consultant], { error: "audience must be 'consultant' or null" }).nullable(),
+  })
+  .strict();
+export type SetAudienceInput = z.output<typeof SetAudienceSchema>;
+
 /** One answer per question, in question order. */
 export const AnswerQuestionSchema = z.object({
-  answers: z
-    .array(
-      z.object({
-        labels: z.array(z.string().max(200), { error: 'labels must be an array of option labels' }).max(4).default([]),
-        other: z
-          .string({ error: 'other must be a string' })
-          .trim()
-          .max(4_000, { error: 'other must be at most 4000 characters' })
-          .optional()
-          .transform((value) => value || undefined),
-      }),
-      { error: 'answers must be an array with one answer per question' },
-    )
-    .min(1)
-    .max(4),
+  answers: z.array(AnswerSchema, { error: 'answers must be an array with one answer per question' }).min(1).max(4),
 });
 export type AnswerQuestionInput = z.output<typeof AnswerQuestionSchema>;
-export type QuestionAnswer = AnswerQuestionInput['answers'][number];
+
+/**
+ * A question's stored `answers` hold one slot per question, by position: null until saved. A slot
+ * carries who saved it and when; rows answered before slots existed have neither stamp.
+ */
+export type AnswerSlot = QuestionAnswer & { answeredBy?: string; answeredAt?: string };
 
 export const TranscriptQuerySchema = z.object({
   /** Defaults to the run's latest agent phase. */

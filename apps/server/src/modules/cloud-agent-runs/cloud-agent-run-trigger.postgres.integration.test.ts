@@ -268,6 +268,7 @@ describe.skipIf(!TEST_DATABASE_URL)('starting cloud agent runs: Jira trigger and
     const started = created.find((run) => run.issueKey === 'ORD-1')!;
     expect(started).toMatchObject({
       notes: null,
+      displayTitle: null,
       trigger: 'jira_label',
       status: 'running',
       runOwner: { userId: OWNER.id },

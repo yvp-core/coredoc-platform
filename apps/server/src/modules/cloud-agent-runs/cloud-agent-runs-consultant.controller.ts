@@ -1,14 +1,24 @@
-import { Controller, Get, Param, ParseUUIDPipe, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseIntPipe, ParseUUIDPipe, Put, Query, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '../../auth/auth.guard.js';
+import { type AuthUser, CurrentUser } from '../../auth/decorators/current-user.decorator.js';
 import { WorkspaceRole } from '../../auth/decorators/workspace-role.decorator.js';
+import { WorkspaceRoleValue } from '../../auth/decorators/workspace-role-value.decorator.js';
 import { PermissionsGuard } from '../../auth/permissions.guard.js';
 import { UserSessionGuard } from '../../auth/user-session.guard.js';
 import { WorkspaceRoleGuard } from '../../auth/workspace-role.guard.js';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 import { CloudAgentRunConsultantService } from './cloud-agent-run-consultant.service.js';
-import { type ConsultantRunsQuery, ConsultantRunsQuerySchema } from './cloud-agent-runs.contract.js';
+import {
+  type ConsultantRunsQuery,
+  ConsultantRunsQuerySchema,
+  type SaveAnswerInput,
+  SaveAnswerSchema,
+} from './cloud-agent-runs.contract.js';
 
-/** The consultant's view: runs on no repository and the questions asked in them. Owners and admins preview it. */
+/**
+ * The consultant's view: runs on no repository and the questions asked in them. A consultant sees
+ * only the runs it is assigned to; owners and admins preview every run.
+ */
 @Controller('workspaces/:workspaceId/consultant-runs')
 @UseGuards(AuthGuard, WorkspaceRoleGuard, PermissionsGuard, UserSessionGuard)
 export class CloudAgentRunsConsultantController {
@@ -19,13 +29,34 @@ export class CloudAgentRunsConsultantController {
   list(
     @Param('workspaceId') workspaceId: string,
     @Query(new ZodValidationPipe(ConsultantRunsQuerySchema)) query: ConsultantRunsQuery,
+    @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
   ) {
-    return this.consultant.list(workspaceId, query.limit, query.offset);
+    return this.consultant.list(workspaceId, { id: user.id, role }, query.limit, query.offset);
   }
 
   @Get(':runId/questions')
   @WorkspaceRole('consultant')
-  questions(@Param('workspaceId') workspaceId: string, @Param('runId', ParseUUIDPipe) runId: string) {
-    return this.consultant.questions(workspaceId, runId);
+  questions(
+    @Param('workspaceId') workspaceId: string,
+    @Param('runId', ParseUUIDPipe) runId: string,
+    @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
+  ) {
+    return this.consultant.questions(workspaceId, { id: user.id, role }, runId);
+  }
+
+  @Put(':runId/questions/:requestId/answers/:index')
+  @WorkspaceRole('consultant-answer')
+  saveAnswer(
+    @Param('workspaceId') workspaceId: string,
+    @Param('runId', ParseUUIDPipe) runId: string,
+    @Param('requestId', ParseUUIDPipe) requestId: string,
+    @Param('index', ParseIntPipe) index: number,
+    @Body(new ZodValidationPipe(SaveAnswerSchema)) body: SaveAnswerInput,
+    @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
+  ) {
+    return this.consultant.saveAnswer(workspaceId, runId, requestId, index, { id: user.id, role }, body);
   }
 }

@@ -13,6 +13,7 @@ function run(overrides: Partial<AgentRunDetail> = {}): AgentRunDetail {
   return {
     id: 'r1',
     issueKey: 'PROJ-7',
+    displayTitle: null,
     workflow: {
       id: 'default',
       title: 'Jira issue to pull requests',
@@ -46,6 +47,7 @@ function run(overrides: Partial<AgentRunDetail> = {}): AgentRunDetail {
     finishedAt: at(15, 23),
     issueUrl: null,
     latestSpec: null,
+    consultants: [],
     repositories: [],
     droppedSeeds: [],
     assumptions: [],

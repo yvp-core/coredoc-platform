@@ -23,6 +23,8 @@ export interface NewRun {
   jiraIssueId: string;
   issueKey: string;
   issueTitle: string | null;
+  /** Set by the person who starts the run; a rerun copies it, the Jira trigger leaves it out. */
+  displayTitle?: string | null;
   jiraConnectorId: string | null;
   trigger: RunTrigger;
   startedBy: string | null;
@@ -60,6 +62,7 @@ export async function createRun(
       jiraIssueId: input.jiraIssueId,
       issueKey: input.issueKey,
       issueTitle: input.issueTitle ? [...input.issueTitle].slice(0, ISSUE_TITLE_MAX_CHARS).join('') : null,
+      displayTitle: input.displayTitle ?? null,
       jiraConnectorId: input.jiraConnectorId,
       trigger: input.trigger,
       startedBy: input.startedBy,

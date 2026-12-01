@@ -13,6 +13,7 @@ import type {
   AgentRunWorkflow,
   JiraStatusChoices,
   QuestionAnswer,
+  RunConsultant,
 } from '../../features/agent-runs/types.js';
 import { request } from '../client.js';
 
@@ -88,6 +89,7 @@ export function startAgentRun(params: {
   issueKey: string;
   repositoryKeys?: string[];
   notes?: string;
+  displayTitle?: string;
 }): Promise<AgentRun> {
   const { wsId, ...body } = params;
   return request<AgentRun>(base(wsId), {
@@ -135,6 +137,83 @@ export function answerAgentRunQuestion(params: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ answers: params.answers }),
   });
+}
+
+/** Saves one question's answer of a clarification; `final` says this save is expected to complete it. */
+export function saveAgentRunAnswer(params: {
+  wsId: string;
+  runId: string;
+  requestId: string;
+  index: number;
+  answer: QuestionAnswer;
+  final: boolean;
+}): Promise<AgentRunDetail> {
+  return request<AgentRunDetail>(
+    `${base(params.wsId)}/${params.runId}/questions/${params.requestId}/answers/${params.index}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...params.answer, final: params.final }),
+    },
+  );
+}
+
+/** Hands an unsaved question to the consultant, or takes it back with null. */
+export function setAgentRunQuestionAudience(params: {
+  wsId: string;
+  runId: string;
+  requestId: string;
+  index: number;
+  audience: 'consultant' | null;
+}): Promise<AgentRunDetail> {
+  return request<AgentRunDetail>(
+    `${base(params.wsId)}/${params.runId}/questions/${params.requestId}/audience/${params.index}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audience: params.audience }),
+    },
+  );
+}
+
+/** Sets the name the run is shown under, or clears it with null. Admins and owners only. */
+export function renameAgentRun(params: {
+  wsId: string;
+  runId: string;
+  displayTitle: string | null;
+}): Promise<AgentRunDetail> {
+  return request<AgentRunDetail>(`${base(params.wsId)}/${params.runId}/title`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ displayTitle: params.displayTitle }),
+  });
+}
+
+/** Assigns a consultant to a run that works on no repository; assigning twice changes nothing. Admins and owners only. */
+export function assignRunConsultant(params: {
+  wsId: string;
+  runId: string;
+  userId: string;
+}): Promise<{ consultants: RunConsultant[] }> {
+  return request<{ consultants: RunConsultant[] }>(
+    `${base(params.wsId)}/${params.runId}/consultants/${encodeURIComponent(params.userId)}`,
+    {
+      method: 'PUT',
+    },
+  );
+}
+
+export function unassignRunConsultant(params: {
+  wsId: string;
+  runId: string;
+  userId: string;
+}): Promise<{ consultants: RunConsultant[] }> {
+  return request<{ consultants: RunConsultant[] }>(
+    `${base(params.wsId)}/${params.runId}/consultants/${encodeURIComponent(params.userId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
 }
 
 export function cancelAgentRun(params: { wsId: string; runId: string }): Promise<AgentRunDetail> {

@@ -32,8 +32,9 @@ describe('can', () => {
     expect(can([onWorkspace('support'), onRepo('member', 'api')], 'graph.read', open)).toBe(true);
   });
 
-  it('lets a consultant read consultant runs and nothing else', () => {
+  it('lets a consultant read and answer consultant runs and nothing else', () => {
     expect(roleAllows('consultant', 'consultant-runs.read')).toBe(true);
+    expect(roleAllows('consultant', 'consultant-runs.answer')).toBe(true);
     for (const action of [
       'workspace.read',
       'workspace.manage',
@@ -46,11 +47,14 @@ describe('can', () => {
     expect(can([onWorkspace('consultant')], 'graph.read', open)).toBe(false);
   });
 
-  it('gives the consultant runs action to owner and admin only among the other roles', () => {
-    expect(roleAllows('owner', 'consultant-runs.read')).toBe(true);
-    expect(roleAllows('admin', 'consultant-runs.read')).toBe(true);
+  it.each([
+    'consultant-runs.read',
+    'consultant-runs.answer',
+  ] as const)('gives %s to owner and admin only among the other roles', (action) => {
+    expect(roleAllows('owner', action)).toBe(true);
+    expect(roleAllows('admin', action)).toBe(true);
     for (const role of ['member', 'product', 'support']) {
-      expect(roleAllows(role, 'consultant-runs.read')).toBe(false);
+      expect(roleAllows(role, action)).toBe(false);
     }
   });
 
