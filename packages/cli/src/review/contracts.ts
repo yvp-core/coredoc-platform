@@ -319,9 +319,10 @@ export const rechecksSchema = z
 export const walkthroughSchema = z
   .object({
     overview: z.string().min(1).max(1500),
+    // One line per changed file, so the cap is the largest maxFiles a request may carry.
     files: z
       .array(z.object({ path: z.string().min(1).max(1000), change: z.string().min(1).max(300) }).strict())
-      .max(50),
+      .max(200),
     // Edges, not Mermaid source: the host draws the diagram, so model text never reaches the fence raw.
     flow: z
       .array(

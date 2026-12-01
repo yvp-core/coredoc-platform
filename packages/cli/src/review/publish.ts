@@ -5,6 +5,7 @@ import { findingSchema, ReviewError, type Finding, type ReviewRequest, type Revi
 import { renderWalkthrough, safeText } from './report.js';
 import { GithubReadClient, GithubSourceReader } from './source.js';
 
+const CHECK_NAME = 'Coredoc review';
 export type Publication = NonNullable<ReviewResult['publication']>;
 export interface PublishApi extends Pick<GithubReadClient, 'compare' | 'distance'> {
   repository: string;
@@ -405,10 +406,21 @@ export async function publishReview(
     const candidateLine = c.length
       ? `\n${c.length} candidate(s): ${count('published')} published, ${count('rejected')} rejected, ${count('unresolved')} unresolved, ${count('dropped')} dropped.`
       : '';
-    const body = tagged(
-      summaryMeta,
-      `## Coredoc review — ${safeText(result.status)}\n\nReviewed \`${request.headSha}\`.\n\n${safeText(result.summary)}\n\n${result.walkthrough ? `${renderWalkthrough(result.walkthrough)}\n\n` : ''}${ids.length} inline findings.${candidateLine}\n${ids.map((id) => `- [Finding](https://github.com/${request.repository}/pull/${pr}#discussion_r${id})`).join('\n')}\n\n${result.coverage.gaps.map(safeText).join(', ')}${fallback.length ? `\n\n### Findings without an inline anchor\n\n${fallback.join('\n\n')}` : ''}${runLink}\n\nExperimental review; completion is not an approval.`,
-    );
+    const summary = (description: string) =>
+      tagged(
+        summaryMeta,
+        `## Coredoc review — ${safeText(result.status)}\n\nReviewed \`${request.headSha}\`.\n\n${safeText(result.summary)}\n\n${description}${ids.length} inline findings.${candidateLine}\n${ids.map((id) => `- [Finding](https://github.com/${request.repository}/pull/${pr}#discussion_r${id})`).join('\n')}\n\n${result.coverage.gaps.map(safeText).join(', ')}${fallback.length ? `\n\n### Findings without an inline anchor\n\n${fallback.join('\n\n')}` : ''}${runLink}\n\nExperimental review; completion is not an approval.`,
+      );
+    // The description is the only unbounded part of the summary: when it does not fit in one comment
+    // it is left out, so it can never keep the findings summary and the check run from being written.
+    let body: string;
+    try {
+      body = summary(result.walkthrough ? `${renderWalkthrough(result.walkthrough)}\n\n` : '');
+    } catch (error) {
+      if (!result.walkthrough || !(error instanceof ReviewError) || error.code !== 'PUBLICATION_BODY_LIMIT')
+        throw error;
+      body = summary('_The change description is too large for this comment and was left out._\n\n');
+    }
     const summaries = await list(api, summaryPath);
     const current = summaries.find((c) => marker(c, pr)?.key === summaryKey);
     // The run link differs on every Actions run; it must not force a PATCH of an otherwise identical summary.
@@ -425,31 +437,42 @@ export async function publishReview(
         if (!(await list(api, summaryPath)).some((c) => marker(c, pr)?.key === summaryKey && c.body === body))
           throw new ReviewError('PUBLICATION_UNCERTAIN');
       }
-      // The result as a check on the head commit, so it shows in the PR's checks list. Tied to the
-      // summary write: a new head always rewrites the summary, a converged re-run writes neither.
-      // Never `failure`: a false positive must not block a merge. Needs `checks: write`; without it
-      // (or on any other refusal) the check is skipped and the publication stands.
-      // ponytail: a same-head re-run whose summary changed adds a second check run; PATCH it by id if that gets noisy.
-      const open = ids.length + fallback.length;
-      try {
+    }
+    // The result as a check on the head commit, so it shows in the PR's checks list. Posted unless
+    // this head already carries the same check, read back from GitHub: a converged re-run adds
+    // nothing, and a run whose earlier check write was lost or cancelled posts it again.
+    // Never `failure`: a false positive must not block a merge. Needs `checks: write`; without it
+    // (or on any other refusal) the check is skipped and the publication stands.
+    const open = ids.length + fallback.length;
+    const conclusion = result.status === 'completed' && !open ? 'success' : 'neutral';
+    const title = `${result.status === 'completed' ? '' : 'Incomplete review: '}${open ? `${open} finding(s)` : 'no verified findings'}`;
+    try {
+      await check();
+      const posted = z
+        .object({
+          check_runs: z.array(
+            z.object({ conclusion: z.string().nullable(), output: z.object({ title: z.string().nullable() }) }),
+          ),
+        })
+        .parse(await api.get(`/commits/${request.headSha}/check-runs?check_name=${encodeURIComponent(CHECK_NAME)}`));
+      if (!posted.check_runs.some((run) => run.conclusion === conclusion && run.output.title === title))
         await write('POST', '/check-runs', {
-          name: 'Coredoc review',
+          name: CHECK_NAME,
           head_sha: request.headSha,
           status: 'completed',
-          conclusion: result.status === 'completed' && !open ? 'success' : 'neutral',
+          conclusion,
           output: {
-            title: `${result.status === 'completed' ? '' : 'Incomplete review: '}${open ? `${open} finding(s)` : 'no verified findings'}`,
+            title,
             summary: `Experimental review of ${request.headSha}; completion is not an approval. Details are in the review summary comment on the pull request.`,
           },
         });
-      } catch (error) {
-        if (
-          error instanceof ReviewError &&
-          ['PUBLICATION_DISABLED', 'PUBLICATION_SUPERSEDED', 'PUBLICATION_CANCELLED'].includes(error.code)
-        )
-          throw error;
-        console.log(`Check run skipped: ${error instanceof ReviewError ? error.code : 'PUBLISH_CHECK_FAILED'}`);
-      }
+    } catch (error) {
+      if (
+        error instanceof ReviewError &&
+        ['PUBLICATION_DISABLED', 'PUBLICATION_SUPERSEDED', 'PUBLICATION_CANCELLED'].includes(error.code)
+      )
+        throw error;
+      console.log(`Check run skipped: ${error instanceof ReviewError ? error.code : 'PUBLISH_CHECK_FAILED'}`);
     }
     await check();
     return { status: 'published', commentIds: ids };

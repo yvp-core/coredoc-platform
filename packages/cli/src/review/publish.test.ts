@@ -110,6 +110,7 @@ class Github implements PublishApi {
         head: { sha: this.head, repo: { full_name: this.repository } },
         base: { sha: this.base, repo: { full_name: this.repository } },
       };
+    if (path.startsWith('/commits/')) return { check_runs: structuredClone(this.checks) };
     const all = path.startsWith('/pulls/1/comments?') ? this.comments : this.summaries;
     const page = Number(new URL(`https://example.test${path}`).searchParams.get('page'));
     return structuredClone(all.slice((page - 1) * 100, page * 100));
@@ -124,8 +125,8 @@ class Github implements PublishApi {
   }
   async write(method: 'POST' | 'PATCH', path: string, body: { body: string; comments: Array<{ body: string }> }) {
     if (path === '/check-runs') {
-      this.checks.push(body as unknown as { conclusion: string; output: { title: string } });
       if (this.rejectChecks) throw new Error('Resource not accessible by integration');
+      this.checks.push(body as unknown as { conclusion: string; output: { title: string } });
       return {};
     }
     this.calls.push({ method, path, body });
@@ -483,6 +484,17 @@ describe('check run and change description', () => {
     api.rejectChecks = true;
     expect(await publishReview(request, result(), api, enabled)).toMatchObject({ status: 'published' });
   });
+  it('posts the check on a re-run of the same head when the first attempt lost it', async () => {
+    const api = new Github();
+    api.rejectChecks = true;
+    await publishReview(request, result(), api, enabled);
+    const writes = api.calls.length;
+    api.rejectChecks = false;
+    await publishReview(request, result(), api, enabled);
+    // The summary had converged, so the re-run writes no comment; only the missing check.
+    expect(api.calls).toHaveLength(writes);
+    expect(api.checks).toMatchObject([{ conclusion: 'neutral', output: { title: '1 finding(s)' } }]);
+  });
   it('puts the change description into the summary comment', async () => {
     const api = new Github();
     const described = {
@@ -495,5 +507,23 @@ describe('check run and change description', () => {
     };
     await publishReview(request, described, api, enabled);
     expect(api.summaries[0]!.body).toContain('### What changed\n\nChanges the divisor.');
+  });
+  it('leaves out a description too large for one comment instead of losing the summary and the check', async () => {
+    const api = new Github();
+    const described = {
+      ...result(),
+      walkthrough: {
+        overview: 'Touches every file.',
+        files: Array.from({ length: 200 }, (_, i) => ({
+          path: `src/${'d'.repeat(200)}/${i}.ts`,
+          change: 'x'.repeat(300),
+        })),
+        flow: [],
+      },
+    };
+    expect(await publishReview(request, described, api, enabled)).toMatchObject({ status: 'published' });
+    expect(api.summaries[0]!.body).toContain('too large for this comment');
+    expect(api.summaries[0]!.body).toContain('1 inline findings.');
+    expect(api.checks).toHaveLength(1);
   });
 });
