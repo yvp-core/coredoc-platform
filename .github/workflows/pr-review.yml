@@ -69,12 +69,12 @@ jobs:
               ${{ secrets.COREDOC_WORKSPACE_ID != '' && format('"graph": {{ "url": "{0}/api/v1/workspaces/{1}/mcp", "scope": "coredoc-platform", "repoName": "coredoc-platform" }},', vars.COREDOC_SERVER_URL, secrets.COREDOC_WORKSPACE_ID) || '' }}
               "walkthrough": true,
               "policy": {
-                "version": "pilot-v1",
-                "text": "Report actionable defects with a reachable trigger and concrete impact. Exclude style-only advice."
+                "version": "pilot-v2",
+                "text": "Report actionable defects with a reachable trigger and concrete impact. A trigger that needs a large or unusual input still counts when the code accepts that input. For every limit, cap, size bound or schema this change adds or touches, read the code that produces its input and the code that consumes its output, and report a mismatch: a cap smaller than an input the producer accepts, an unbounded value that reaches a size-limited sink, or a failure that can happen after part of the work was already written. Repository rules: read AGENTS.md at the base revision. Changed code that breaks an explicit rule stated there is a P2 defect; quote the rule as evidence. Exclude other style-only advice."
               },
               "model": {
                 "provider": "claude-code",
-                "id": "sonnet"
+                "id": "opus"
               }
             }
           github-token: ${{ github.token }}
