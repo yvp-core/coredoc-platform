@@ -265,7 +265,9 @@ runner never pushes, and the token is never given to the model. Same-repo contri
 for workflow and runner administration. The model only receives fixed read tools;
 this is not isolation against a malicious workflow author.
 
-Forks, Dependabot, draft/closed PRs and non-default target branches are skipped.
+Forks, Dependabot, draft/closed PRs and non-default target branches are skipped. To review PRs
+into other branches, name them in the settings (`"baseBranches": ["development"]`); the default
+branch is then reviewed only if it is listed. The workflow's own `if:` must admit the same branches.
 Automatic `pull_request` events do not run for conflicted PRs; manual dispatch is
 available. The exact PR head is used, not `GITHUB_SHA`'s synthetic merge commit.
 

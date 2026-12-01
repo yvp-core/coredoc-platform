@@ -92,6 +92,13 @@ describe('live PR capture', () => {
     expect(await capturePull(g.client, 7, settings)).toEqual({ skipReason: reason });
     expect(g.paths.some((p) => p.includes('compare'))).toBe(false);
   });
+  it('reviews the configured target branches instead of the default one', async () => {
+    const selected = { ...settings, baseBranches: ['release'] };
+    const release = github({ base: { sha: base, ref: 'release', repo: { id: 1, full_name: 'owner/repo' } } });
+    expect((await capturePull(release.client, 7, selected)).request).toMatchObject({ headSha: head });
+    // The default branch is no longer implied once branches are named.
+    expect(await capturePull(github().client, 7, selected)).toEqual({ skipReason: 'PR_BASE_NOT_SELECTED' });
+  });
   it('refuses malformed metadata instead of accepting an empty object', async () => {
     const g = new GithubReadClient('owner/repo', '', undefined, (async () => new Response('{}')) as typeof fetch);
     await expect(capturePull(g, 7, settings)).rejects.toThrow();
