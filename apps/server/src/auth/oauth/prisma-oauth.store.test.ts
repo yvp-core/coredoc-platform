@@ -59,8 +59,9 @@ describe.skipIf(!TEST_DATABASE_URL)('PrismaOAuthStore (integration)', () => {
   });
 
   it('generateClientId is deterministic and array-order independent', () => {
-    const a = { ...baseClient() };
-    const b = { ...baseClient(), redirect_uris: [...baseClient().redirect_uris].reverse() };
+    // One client for both: the id hashes its timestamps, and two `baseClient()` calls can straddle a millisecond.
+    const a = baseClient();
+    const b = { ...a, redirect_uris: [...a.redirect_uris].reverse() };
     expect(store.generateClientId(a)).toBe(store.generateClientId(a));
     expect(store.generateClientId(a)).toBe(store.generateClientId(b));
     expect(store.generateClientId(a)).toMatch(/^[a-z0-9]+_[0-9a-f]{16}$/);
