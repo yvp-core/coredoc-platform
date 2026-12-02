@@ -586,6 +586,7 @@ describe('Claude executor in the runner loop', () => {
               repositories: 'write',
               delivery: 'pull-request',
               plugins: [{ path: PLUGIN }, { path: ACME_PLUGIN }],
+              allowTools: ['WebFetch'],
               mcpServers: {
                 slack: { url: 'https://tools.acme.example/mcp', headers: { Authorization: 'Bearer tools' } },
               },
@@ -617,6 +618,9 @@ describe('Claude executor in the runner loop', () => {
         },
         timeout: 120_000,
       });
+      // The workflow allows WebFetch: only that one leaves the refused tools.
+      expect(seen[0]!.options.disallowedTools).not.toContain('WebFetch');
+      expect(seen[0]!.options.disallowedTools).toEqual(expect.arrayContaining(['WebSearch', 'RemoteTrigger']));
     });
 
     it('a resumed session is not asked for the entry skill again', async () => {

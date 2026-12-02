@@ -292,6 +292,7 @@ manifest declares the workflows itself, and a person starting a run picks one:
 | `repositories` | `write`: the run clones repositories and pushes `coredoc/**` branches. `none`: nothing is cloned and the agent gets no repository tools. |
 | `delivery` | `pull-request`: draft pull requests after the last phase; needs `repositories: write`. `none`: the run ends with its result on the run page and the done comment in Jira. |
 | `plugins`, `tools` | As in §3.1, for this workflow's sessions only. |
+| `allowTools` | Optional, version 2 only. Claude Code's web tools are refused in every session unless the workflow names them here: `"allowTools": ["WebFetch"]`, `["WebSearch"]` or both. `WebFetch` reads a page from the runner pod, so the hosts it may reach are the runner's egress (§7); `WebSearch` runs at the model provider. No other tool can be named, and a workflow without the key keeps both refused. A page is text nobody in your deployment wrote: allow these only in a workflow whose skills treat it as data, and weigh it against what the same workflow may write (§11). |
 | `mcpServers` | Optional. MCP servers you run yourself, given to this workflow's sessions beside the platform's: up to ten, as `"<name>": { "url": "https://…", "headers": { … } }` over HTTP. This is how a workflow gets tools the platform does not ship, without a platform change: the server holds the credentials of the system behind it and decides what a run may do there. A header value is literal, or `env:<VARIABLE>` for a key of the runner Secret, which is read at start-up and masked in what the runner reports; an unset variable is a start-up problem. The runner adds `X-Coredoc-Run-Id`, `X-Coredoc-Workflow`, `X-Coredoc-Phase` and `X-Coredoc-Issue` to every request, so the server knows which run is calling; a manifest cannot set `X-Coredoc-*` headers itself. A name is lowercase letters, digits, `-` and `_`, cannot contain `coredoc` or be `agent_run`, and can be `jira` or `google` only in a workflow that does not grant that tool family. Add the server's host to the runner's egress (§7). A server can instead be a program in the runner image, which Claude Code starts for each session and speaks to over stdio: `"<name>": { "command": "…", "args": [ … ], "env": { … } }`, with `env:<VARIABLE>` values read and masked like header values. Install it at build time (§3) and name it by absolute path: a launcher such as `npx` is refused, and the program is started from `/`, not from the repository checkout. It gets no `X-Coredoc-*` values, its credentials sit in the runner pod beside the agent, and the hosts it calls belong in the runner's egress. |
 | `phases` | One to eight, run in order, each in its own Claude Code session. Every phase needs an `entrySkill`; `model` and `effort` are optional, as in §3.1. A phase with gate `acceptance` ends with `propose_scope` and waits for a person to accept or send it back (or is accepted automatically under that policy). The last phase has gate `none` and ends with `submit_result`; every earlier phase has gate `acceptance`. Phase ids are at most 16 characters; `delivery` is reserved. |
 
@@ -749,6 +750,12 @@ spec:
   network policy. Prefer read-only internal mirrors, and turn off server-side
   tools for the key's organisation where the provider allows it, or route
   through your gateway.
+- **Web pages in the session.** A workflow with `allowTools` (§3.2) puts the
+  text of pages the agent opens into its context. A page can carry
+  instructions aimed at the agent, which then acts with that workflow's
+  repository, Jira and document tools. Allow the web tools only where the
+  workflow needs them, keep its write grants narrow, and leave them refused in
+  a workflow that pushes code.
 - **CI on agent branches.** CI runs agent-written code with the secrets the
   repositories' workflows receive, unless you follow §2.8.
 - **Archives are unredacted.** State archives hold full transcripts, meaning

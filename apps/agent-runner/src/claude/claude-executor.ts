@@ -50,7 +50,7 @@ import {
   type SubscriptionKeys,
   usageLimitReached,
 } from './subscription-keys.js';
-import { DENIED_TOOLS, evaluateToolUse } from './tool-policy.js';
+import { deniedTools, evaluateToolUse } from './tool-policy.js';
 import { createTurnDirectories, sessionExists, type TurnPaths, turnPaths, wipeScratch } from './turn-paths.js';
 
 /** The session's input stays open until `open` settles; until then the session can reach the runner. */
@@ -695,6 +695,7 @@ export class ClaudeExecutor implements TurnExecutor {
   ): Options {
     const { workflow, phase } = this.phase(turn);
     const model = phase.model ?? turn.run.model;
+    const denied = deniedTools(workflow.allowTools);
     // The run state records the entry skill once invoked; a resumed session that did is not asked again.
     const invokedMarker = join(paths.state, 'entry-skill-invoked');
     const entrySkill = resume && readMarker(invokedMarker) === phase.entrySkill ? undefined : phase.entrySkill;
@@ -724,7 +725,7 @@ export class ClaudeExecutor implements TurnExecutor {
       const bridged = await questions.preToolUse(input);
       if (bridged) return bridged;
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
-      const verdict = evaluateToolUse(input.tool_name, toolInput);
+      const verdict = evaluateToolUse(input.tool_name, toolInput, denied);
       if (verdict.decision === 'allow') {
         const skill = typeof toolInput.skill === 'string' ? toolInput.skill.replace(/^\//, '') : null;
         if (input.tool_name === 'Skill' && entrySkill && skill === entrySkill) {
@@ -815,7 +816,7 @@ export class ClaudeExecutor implements TurnExecutor {
       // AskUserQuestion is offered only when a permission callback is set; the policy lives in the hook.
       canUseTool: questions.canUseTool,
       hooks: { PreToolUse: [{ hooks: [preToolUse] }] },
-      disallowedTools: [...DENIED_TOOLS],
+      disallowedTools: [...denied],
       maxTurns: SDK_MAX_TURNS,
       // Positive and finite: checked before the session starts (missingLimit).
       maxBudgetUsd: budgetUsd,
