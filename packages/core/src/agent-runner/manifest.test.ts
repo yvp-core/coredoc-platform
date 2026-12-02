@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveManifest } from './manifest.js';
+import { resolveManifest, workflowShape } from './manifest.js';
 
 const DEFAULT_PLUGIN = '/opt/coredoc-workflows';
 
@@ -99,6 +99,20 @@ describe('resolveManifest', () => {
     });
   });
 
+  it('keeps a workflow’s labels trimmed, drops empty ones, and puts them in the advertised shape', () => {
+    const labels = { proposal: '  Review  ', candidates: '' };
+    const [workflow] = resolveManifest(v2({ x: { ...review, labels } }), DEFAULT_PLUGIN).workflows;
+    expect(workflow?.labels).toEqual({ proposal: 'Review' });
+    expect(workflowShape(workflow!).labels).toEqual({ proposal: 'Review' });
+  });
+
+  it('advertises a workflow whose labels are all empty with the same shape as one without labels', () => {
+    const plain = resolveManifest(v2({ x: review }), DEFAULT_PLUGIN).workflows[0]!;
+    const empty = resolveManifest(v2({ x: { ...review, labels: { proposal: ' ' } } }), DEFAULT_PLUGIN).workflows[0]!;
+    expect(JSON.stringify(workflowShape(empty))).toBe(JSON.stringify(workflowShape(plain)));
+    expect(workflowShape(plain)).not.toHaveProperty('labels');
+  });
+
   it.each([
     ['not JSON', '{version: 1'],
     ['an unknown key', '{"version":1,"phase":{}}'],
@@ -144,6 +158,11 @@ describe('resolveManifest', () => {
       v2({ x: { ...review, phases: [{ ...review.phases[0], mcpTools: { slack: ['read'] } }, review.phases[1]] } }),
     ],
     ['an unknown effort', v2({ x: { ...review, phases: [{ ...review.phases[1], effort: 'extreme' }] } })],
+    ['an unknown label', v2({ x: { ...review, labels: { phase: 'Step' } } })],
+    ['a proposal label over 40 characters', v2({ x: { ...review, labels: { proposal: 'x'.repeat(41) } } })],
+    ['a candidates label over 80 characters', v2({ x: { ...review, labels: { candidates: 'x'.repeat(81) } } })],
+    ['a label on two lines', v2({ x: { ...review, labels: { proposal: 'Review\nrecord' } } })],
+    ['a label that is not text', v2({ x: { ...review, labels: { proposal: 1 } } })],
   ])('rejects %s', (_case, text) => {
     expect(() => resolveManifest(text, DEFAULT_PLUGIN)).toThrow(/manifest/i);
   });

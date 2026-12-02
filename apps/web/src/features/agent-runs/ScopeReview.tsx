@@ -8,7 +8,8 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { IntentMarkdown } from '@/features/intent/intent-markdown';
 
-import type { AgentRunSpec } from './types';
+import { workflowLabels } from './agent-run-presentation';
+import type { AgentRunSpec, RunWorkflow } from './types';
 
 export const SPEC_STATUS_LABELS: Record<AgentRunSpec['status'], string> = {
   proposed: 'Proposed',
@@ -38,10 +39,11 @@ function errorText(error: unknown, fallback: string): string {
 }
 
 /** Agent-written text is rendered with remote content disabled. */
-export function SpecDocument({ spec }: { spec: AgentRunSpec }) {
+export function SpecDocument({ spec, workflow }: { spec: AgentRunSpec; workflow: RunWorkflow }) {
   const ordered = [...spec.repositories].sort((a, b) => a.mergeOrder - b.mergeOrder);
+  const labels = workflowLabels(workflow);
   return (
-    <article aria-label={`Spec v${spec.version}`} className="flex flex-col gap-4">
+    <article aria-label={`${labels.proposal ?? 'Spec'} v${spec.version}`} className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-3">
         <Badge variant={SPEC_STATUS_TONES[spec.status]}>{SPEC_STATUS_LABELS[spec.status]}</Badge>
         {spec.autoAccepted && <span>accepted automatically</span>}
@@ -114,7 +116,7 @@ export function SpecDocument({ spec }: { spec: AgentRunSpec }) {
       )}
 
       {spec.candidates.length > 0 && (
-        <Section title="Candidates for the PRD (open product questions)">
+        <Section title={labels.candidates ?? 'Candidates for the PRD (open product questions)'}>
           <ul className="list-disc pl-5 text-[13.5px] text-ink-2">
             {spec.candidates.map((candidate) => (
               <li key={candidate.question}>
@@ -151,7 +153,7 @@ export function SpecDocument({ spec }: { spec: AgentRunSpec }) {
         </Section>
       )}
 
-      <Section title="Specification">
+      <Section title={labels.proposal ?? 'Specification'}>
         <IntentMarkdown
           noRemote
           text={spec.markdown}
@@ -162,8 +164,21 @@ export function SpecDocument({ spec }: { spec: AgentRunSpec }) {
   );
 }
 
-/** The server refuses anything but the latest proposed version, so a stale review is told so. */
-export function ScopeReviewActions({ wsId, runId, version }: { wsId: string; runId: string; version: number }) {
+/**
+ * The server refuses anything but the latest proposed version, so a stale review is told so.
+ * `proposal` is the workflow's own noun for what is reviewed; null keeps the scope wording.
+ */
+export function ScopeReviewActions({
+  wsId,
+  runId,
+  version,
+  proposal,
+}: {
+  wsId: string;
+  runId: string;
+  version: number;
+  proposal: string | null;
+}) {
   const queryClient = useQueryClient();
   const feedbackId = useId();
   const [feedback, setFeedback] = useState('');
@@ -182,10 +197,13 @@ export function ScopeReviewActions({ wsId, runId, version }: { wsId: string; run
   const busy = accept.isPending || requestChanges.isPending;
 
   return (
-    <section aria-label="Scope review" className="flex flex-col gap-3 border-t border-border-soft pt-3">
+    <section
+      aria-label={proposal ? `${proposal} v${version}: accept or request changes` : 'Scope review'}
+      className="flex flex-col gap-3 border-t border-border-soft pt-3"
+    >
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" disabled={busy} onClick={() => accept.mutate({ wsId, runId, version })}>
-          {accept.isPending ? 'Accepting…' : 'Accept scope'}
+          {accept.isPending ? 'Accepting…' : proposal ? `Accept ${proposal}` : 'Accept scope'}
         </Button>
         {accept.error && (
           <span className="text-[13px] text-danger-text">{errorText(accept.error, 'Failed to accept')}</span>
@@ -205,7 +223,11 @@ export function ScopeReviewActions({ wsId, runId, version }: { wsId: string; run
           id={feedbackId}
           value={feedback}
           onChange={(event) => setFeedback(event.target.value)}
-          placeholder="What should the agent change in the scope or the specification?"
+          placeholder={
+            proposal
+              ? 'What should the agent change?'
+              : 'What should the agent change in the scope or the specification?'
+          }
         />
         <div className="flex flex-wrap items-center gap-2">
           <Button type="submit" size="sm" variant="outline" disabled={!feedback.trim() || busy}>

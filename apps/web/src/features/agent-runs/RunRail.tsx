@@ -13,6 +13,7 @@ import { plural } from '@coredoc/core/browser/format';
 import { cn } from '@/lib/utils';
 
 import { durationText, jiraOutcomeLines, type RunStage } from './agent-run-page';
+import { workflowLabels } from './agent-run-presentation';
 import { clockTime } from './agent-run-trace';
 import type { ActivityDrawer } from './RunActivityDrawers';
 import { SPEC_STATUS_LABELS } from './ScopeReview';
@@ -156,7 +157,7 @@ export function ArtifactCards({
       key: 'spec',
       icon: FileTextIcon,
       tone: 'spec' as const,
-      label: 'Spec',
+      label: workflowLabels(run.workflow).proposal ?? 'Spec',
       name: `v${run.latestSpec.version} · ${SPEC_STATUS_LABELS[run.latestSpec.status]}`,
       sub: specSub(run.latestSpec, specs),
       drawer: { kind: 'spec' } as const,

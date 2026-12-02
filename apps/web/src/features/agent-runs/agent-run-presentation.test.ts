@@ -4,10 +4,12 @@ import {
   pollInterval,
   runnerVersionsText,
   spendText,
+  statusLabel,
   subscriptionKeyText,
   waitingForRunnerSince,
+  workflowLabels,
 } from './agent-run-presentation.js';
-import type { AgentRun, AgentRunEvent } from './types.js';
+import type { AgentRun, AgentRunEvent, RunWorkflow } from './types.js';
 
 function event(seq: number, type: string, payload: Record<string, unknown> = {}): AgentRunEvent {
   return { seq, type, payload, truncated: false, createdAt: '2026-10-10T09:00:00.000Z' };
@@ -147,5 +149,41 @@ describe('subscriptionKeyText', () => {
         now,
       ),
     ).toBe('bob · at its limit, back in 3 hours · 5 h 100% (resets in 3 hours) · week — · not read yet');
+  });
+});
+
+describe('workflow labels', () => {
+  const workflow = (labels?: RunWorkflow['labels']): RunWorkflow => ({
+    id: 'doc-review',
+    title: 'Document review',
+    repositories: 'none',
+    delivery: 'none',
+    phases: [
+      { id: 'review', gate: 'acceptance' },
+      { id: 'record', gate: 'none' },
+    ],
+    ...(labels ? { labels } : {}),
+  });
+
+  it('are null for a workflow, or a run from before labels, that chose none', () => {
+    expect(workflowLabels(workflow())).toEqual({ proposal: null, candidates: null });
+    expect(workflowLabels(workflow({ proposal: '' }))).toEqual({ proposal: null, candidates: null });
+    expect(workflowLabels(undefined)).toEqual({ proposal: null, candidates: null });
+  });
+
+  it('are the workflow’s words as written', () => {
+    expect(workflowLabels(workflow({ proposal: 'PR plan', candidates: 'Open items' }))).toEqual({
+      proposal: 'PR plan',
+      candidates: 'Open items',
+    });
+  });
+
+  it('word the wait for acceptance without the scope once the workflow names its proposal', () => {
+    expect(statusLabel('awaiting_scope_acceptance')).toBe('Awaiting scope acceptance');
+    expect(statusLabel('awaiting_scope_acceptance', 'review', workflow())).toBe('Awaiting scope acceptance');
+    expect(statusLabel('awaiting_scope_acceptance', 'review', workflow({ proposal: 'Review' }))).toBe(
+      'Awaiting acceptance',
+    );
+    expect(statusLabel('running', 'review', workflow({ proposal: 'Review' }))).toBe('Running review');
   });
 });

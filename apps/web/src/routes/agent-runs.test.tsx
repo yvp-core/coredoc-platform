@@ -1355,6 +1355,67 @@ describe('agent runs routes', () => {
       expect(within(document).getByText('Cover billing too.')).toBeInTheDocument();
       expect(within(drawer).queryByRole('button', { name: 'Accept scope' })).toBeNull();
     });
+
+    it('words the default workflow’s proposal, open items, status and acceptance as before', async () => {
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const conversation = await screen.findByRole('region', { name: 'Conversation' });
+      expect(await within(conversation).findAllByText(/1 candidate for the PRD/)).toHaveLength(2);
+      expect(screen.getByText('Awaiting scope acceptance')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Open spec v2' }));
+      const drawer = await screen.findByRole('dialog', { name: 'Spec' });
+      expect(
+        within(drawer).getByRole('heading', { name: 'Candidates for the PRD (open product questions)' }),
+      ).toBeInTheDocument();
+      expect(within(drawer).getByRole('heading', { name: 'Specification' })).toBeInTheDocument();
+      expect(
+        screen.getByPlaceholderText('What should the agent change in the scope or the specification?'),
+      ).toBeVisible();
+
+      cleanup();
+      specs = [spec(1, 'accepted')];
+      detail = run({ status: 'running', phase: 'implement', latestSpec: specs[0] });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      expect(await screen.findByText('Spec v1 accepted')).toBeInTheDocument();
+    });
+
+    it('uses the words the run’s workflow chose for its proposal and its open items', async () => {
+      const workflow = {
+        id: 'doc-review',
+        title: 'Document review',
+        repositories: 'none',
+        delivery: 'none',
+        phases: [
+          { id: 'review', gate: 'acceptance' },
+          { id: 'record', gate: 'none' },
+        ],
+        labels: { proposal: 'Review', candidates: 'Before the next phase' },
+      };
+      detail = { ...detail, workflow, phase: 'review' };
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const conversation = await screen.findByRole('region', { name: 'Conversation' });
+
+      expect(await within(conversation).findByText('Review v1')).toBeInTheDocument();
+      expect(within(conversation).getByText('Review v2')).toBeInTheDocument();
+      expect(within(conversation).getAllByText(/Before the next phase: 1/)).toHaveLength(2);
+      expect(within(conversation).getByRole('region', { name: 'Review v2: accept or request changes' })).toBeVisible();
+      expect(within(conversation).getByRole('button', { name: 'Accept Review' })).toBeEnabled();
+      expect(within(conversation).getByPlaceholderText('What should the agent change?')).toBeVisible();
+      expect(screen.getByText('Awaiting acceptance')).toBeInTheDocument();
+      expect(screen.queryByText(/candidate|PRD|Scope v|scope acceptance/)).toBeNull();
+      expect(screen.getByRole('button', { name: 'Review: v2 · Proposed' })).toBeInTheDocument();
+
+      fireEvent.click(within(conversation).getByRole('button', { name: 'Open Review v2' }));
+      const drawer = await screen.findByRole('dialog', { name: 'Review' });
+      const document = within(drawer).getByRole('article', { name: 'Review v2' });
+      expect(within(document).getByRole('heading', { name: 'Before the next phase' })).toBeInTheDocument();
+      expect(within(document).getByRole('heading', { name: 'Review' })).toBeInTheDocument();
+
+      cleanup();
+      specs = [spec(1, 'accepted')];
+      detail = run({ workflow, status: 'running', phase: 'record', latestSpec: specs[0] });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      expect(await screen.findByText('Review v1 accepted')).toBeInTheDocument();
+    });
   });
 
   describe('implementation', () => {

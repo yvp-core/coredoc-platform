@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Segmented } from '@/components/ui/segmented';
 
 import { specVersions } from './agent-run-page';
+import { workflowLabels } from './agent-run-presentation';
 import { RunDrawer } from './RunDrawer';
 import { SpecDocument } from './ScopeReview';
 import type { AgentRunDetail, AgentRunIntentRef } from './types';
@@ -31,7 +32,7 @@ export function SpecDrawer({
 
   return (
     <RunDrawer
-      title="Spec"
+      title={workflowLabels(run.workflow).proposal ?? 'Spec'}
       wide
       actions={
         all.length > 1 && shown ? (
@@ -44,7 +45,15 @@ export function SpecDrawer({
       }
       onClose={onClose}
     >
-      {shown ? <SpecDocument spec={shown} /> : <EmptyNote>The agent has not proposed a scope yet.</EmptyNote>}
+      {shown ? (
+        <SpecDocument spec={shown} workflow={run.workflow} />
+      ) : (
+        <EmptyNote>
+          {workflowLabels(run.workflow).proposal
+            ? 'The agent has not proposed anything yet.'
+            : 'The agent has not proposed a scope yet.'}
+        </EmptyNote>
+      )}
     </RunDrawer>
   );
 }

@@ -13,7 +13,10 @@ import {
   RepositoryMode,
   TurnKind,
   WORKFLOW_ID_PATTERN,
+  WORKFLOW_LABEL_FIELDS,
+  type WorkflowLabels,
   type WorkflowShape,
+  withoutEmptyLabels,
 } from './protocol.js';
 
 /** The plugin the default phase prompts run; a manifest may leave it out only when every phase names an entry skill. */
@@ -136,6 +139,7 @@ const WorkflowSchema = z.strictObject({
     )
     .min(1)
     .max(8),
+  labels: z.strictObject(WORKFLOW_LABEL_FIELDS).transform(withoutEmptyLabels).optional(),
 });
 
 const ManifestV2Schema = z.strictObject({
@@ -166,6 +170,7 @@ export interface ResolvedWorkflow {
   allowTools: OptInTool[];
   mcpServers: WorkflowMcpServers;
   phases: WorkflowPhase[];
+  labels?: WorkflowLabels;
 }
 
 export interface ResolvedManifest {
@@ -277,5 +282,6 @@ export function workflowShape(workflow: ResolvedWorkflow): WorkflowShape {
       ...(phaseModel ? { model: phaseModel } : {}),
       ...(phaseEffort ? { effort: phaseEffort } : {}),
     })),
+    ...(workflow.labels ? { labels: workflow.labels } : {}),
   };
 }

@@ -56,10 +56,13 @@ export function RunNotifications({ wsId, slug, userId }: { wsId: string; slug: s
     for (const run of fresh) {
       if (document.visibilityState === 'visible' && location.pathname.includes(run.id)) continue;
       // The tag collapses the same notification raised by several open tabs.
-      const notification = new Notification(`${run.issueKey}: ${statusLabel(run.status).toLowerCase()}`, {
-        body: 'An agent run is waiting for you.',
-        tag: `${run.id}:${run.status}`,
-      });
+      const notification = new Notification(
+        `${run.issueKey}: ${statusLabel(run.status, undefined, run.workflow).toLowerCase()}`,
+        {
+          body: 'An agent run is waiting for you.',
+          tag: `${run.id}:${run.status}`,
+        },
+      );
       notification.onclick = () => {
         window.focus();
         void navigate({ to: '/w/$slug/agent-runs/$runId', params: { slug, runId: run.id } });
