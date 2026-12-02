@@ -206,7 +206,7 @@ function workflowProblems(id: string, workflow: z.infer<typeof WorkflowSchema>):
   workflow.phases.forEach((phase, index) => {
     const last = index === workflow.phases.length - 1;
     for (const server of Object.keys(phase.mcpTools ?? {})) {
-      if (!(server in workflow.mcpServers)) {
+      if (!Object.hasOwn(workflow.mcpServers, server)) {
         problems.push(`${id}: phase ${phase.id} limits the tools of "${server}", which is not in mcpServers`);
       }
     }
