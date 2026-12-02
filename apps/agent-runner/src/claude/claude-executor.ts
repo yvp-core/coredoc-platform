@@ -725,7 +725,7 @@ export class ClaudeExecutor implements TurnExecutor {
       const bridged = await questions.preToolUse(input);
       if (bridged) return bridged;
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
-      const verdict = evaluateToolUse(input.tool_name, toolInput, denied);
+      const verdict = evaluateToolUse(input.tool_name, toolInput, denied, phase.mcpTools);
       if (verdict.decision === 'allow') {
         const skill = typeof toolInput.skill === 'string' ? toolInput.skill.replace(/^\//, '') : null;
         if (input.tool_name === 'Skill' && entrySkill && skill === entrySkill) {
