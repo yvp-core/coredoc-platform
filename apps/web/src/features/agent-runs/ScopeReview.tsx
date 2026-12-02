@@ -143,26 +143,56 @@ export function SpecDocument({ spec }: { spec: AgentRunSpec }) {
               : 'Product rule decisions you make by accepting this'
           }
         >
-          <ul aria-label="Product rule decisions" className="flex flex-col gap-1 text-[13.5px] text-ink-2">
+          <p className="text-[12.5px] text-ink-4">
+            Each rule is shown as it is recorded, not as the run describes it. Recorded as authorized by{' '}
+            <span className="break-all font-mono text-[12px]">
+              {[
+                spec.intentReview.authorizingSource.kind,
+                spec.intentReview.authorizingSource.ref,
+                spec.intentReview.authorizingSource.localId,
+                spec.intentReview.authorizingSource.revision,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+            .
+          </p>
+          <ul aria-label="Product rule decisions" className="flex flex-col gap-2 text-[13.5px] text-ink-2">
             {spec.intentReview.decisions.map((decision, index) => {
               const result = spec.intentReviewResult?.decisions.find((made) => made.decisionIndex === index);
+              const subject = (id: string | undefined) => spec.intentReview?.subjects.find((rule) => rule.id === id);
               return (
-                <li key={decision.itemId}>
-                  <span className="font-medium">{INTENT_ACTION_LABELS[decision.action] ?? decision.action}</span>{' '}
-                  <span className="break-all font-mono text-[12.5px]">{decision.itemId}</span>
-                  {decision.replacementItemId && (
-                    <>
-                      {' with '}
-                      <span className="break-all font-mono text-[12.5px]">{decision.replacementItemId}</span>
-                    </>
-                  )}
-                  <span className="text-ink-4"> — </span>
-                  <IntentMarkdown inline noRemote text={decision.reason} />
-                  {result && (
-                    <span className={result.outcome === 'refused' ? 'text-danger-text' : 'text-ink-4'}>
-                      {' '}
-                      ({result.outcome === 'refused' ? `not made: ${result.error?.message ?? 'refused'}` : 'made'})
-                    </span>
+                <li key={decision.itemId} className="flex flex-col gap-1">
+                  <div>
+                    <span className="font-medium">{INTENT_ACTION_LABELS[decision.action] ?? decision.action}</span>{' '}
+                    <span className="break-all font-mono text-[12.5px]">{decision.itemId}</span>
+                    {decision.replacementItemId && (
+                      <>
+                        {' with '}
+                        <span className="break-all font-mono text-[12.5px]">{decision.replacementItemId}</span>
+                      </>
+                    )}
+                    <span className="text-ink-4"> — the run’s reason: </span>
+                    <IntentMarkdown inline noRemote text={decision.reason} />
+                    {result && (
+                      <span className={result.outcome === 'refused' ? 'text-danger-text' : 'text-ink-4'}>
+                        {' '}
+                        ({result.outcome === 'refused' ? `not made: ${result.error?.message ?? 'refused'}` : 'made'})
+                      </span>
+                    )}
+                  </div>
+                  {[subject(decision.itemId), subject(decision.replacementItemId)].map(
+                    (rule) =>
+                      rule && (
+                        <blockquote
+                          key={rule.id}
+                          aria-label={`Rule ${rule.id} as recorded`}
+                          className="rounded-lg bg-surface-2 px-3 py-2 text-[13px]"
+                        >
+                          <div className="font-medium text-ink-1">{rule.title}</div>
+                          <div className="whitespace-pre-wrap">{rule.statement}</div>
+                        </blockquote>
+                      ),
                   )}
                 </li>
               );

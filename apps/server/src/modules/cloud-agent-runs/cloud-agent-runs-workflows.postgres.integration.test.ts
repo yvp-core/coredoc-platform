@@ -774,13 +774,14 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       const rules = await advertise([DEFAULT_WORKFLOW, X, THREE, RULES]);
       const intentReview = { authorizingSource: source, decisions: [decision('br-x', 'accept')] };
 
-      await start({ workflow: 'x' }).expect(201);
+      const { body: ungranted } = await start({ workflow: 'x' }).expect(201);
       const plain = await claimTurn(rules);
       const refused = await turnCall(plain, 'propose-scope', { ...proposal, repositories: [], intentReview }).expect(
         200,
       );
       expect(refused.body).toMatchObject({ accepted: false, errors: [expect.stringContaining('intent write')] });
-      await complete(plain).expect(200);
+      // Ended here, so the next claim is the next run's turn and not this one's again.
+      await act(ungranted.id, 'cancel').expect(200);
 
       await start({ workflow: 'rules' }).expect(201);
       const turn = await claimTurn(rules);
@@ -791,6 +792,22 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       }).expect(200);
       expect(malformed.body.accepted).toBe(false);
       expect(malformed.body.errors.join(' ')).toContain('intentReview.decisions.0');
+
+      // A decision is held to the rule as the server has it: an unknown rule and another version are refused.
+      const known = await candidate(`br-known-${RUN}`);
+      const unread = await turnCall(turn, 'propose-scope', {
+        ...proposal,
+        repositories: [],
+        intentReview: {
+          authorizingSource: source,
+          decisions: [decision(`br-none-${RUN}`, 'accept'), decision(known, 'accept', 4)],
+        },
+      }).expect(200);
+      expect(unread.body.accepted).toBe(false);
+      expect(unread.body.errors).toEqual([
+        expect.stringContaining(`no intent item "br-none-${RUN}"`),
+        expect.stringContaining(`"${known}" is at version 1, not 4`),
+      ]);
     });
 
     it('the person who accepts it makes the decisions, in their own name; no token of the run can, and nothing accepts it automatically', async () => {
@@ -804,14 +821,26 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       await turnCall(turn, 'propose-scope', {
         ...proposal,
         repositories: [],
-        // The second decision was formed against a version the rule does not have: only it is refused.
         intentReview: {
           authorizingSource: source,
-          decisions: [decision(fresh, 'accept'), decision(stale, 'reject', 7)],
+          decisions: [decision(fresh, 'accept'), decision(stale, 'accept')],
         },
       }).expect(200);
       await complete(turn).expect(200);
-      expect(await detail(run.id)).toMatchObject({ status: 'awaiting_scope_acceptance', phase: 'decide' });
+      const waiting = await detail(run.id);
+      expect(waiting).toMatchObject({ status: 'awaiting_scope_acceptance', phase: 'decide' });
+      // The page shows each rule's wording as the server read it, not as the agent described it.
+      expect(waiting.latestSpec.intentReview.subjects).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: fresh, version: 1, statement: `The rule ${fresh} states something bounded.` }),
+        ]),
+      );
+      // The rule changes after the proposal showed it (the run's own token can re-propose a candidate):
+      // the person never saw this wording, so their acceptance does not reach it.
+      await prisma.intentItem.update({
+        where: { workspaceId_id: { workspaceId, id: stale } },
+        data: { statement: 'Something nobody was shown.', version: 2 },
+      });
 
       // Intent is off for the workspace: the acceptance is refused whole and the proposal still waits.
       await act(run.id, 'specs/1/accept', MEMBER).expect(403);

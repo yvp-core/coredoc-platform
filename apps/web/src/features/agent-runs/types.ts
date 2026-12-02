@@ -130,7 +130,10 @@ export interface AgentRunSpec {
   candidates: Array<{ question: string; blocks: string }>;
   /** Review decisions on product intent that accepting this version makes, as the person who accepts it. */
   intentReview?: {
+    authorizingSource: { kind: string; ref: string; localId: string; revision?: string };
     decisions: Array<{ itemId: string; action: string; replacementItemId?: string; reason: string }>;
+    /** The rules the decisions name, as the server read them when the proposal was made. */
+    subjects: Array<{ id: string; version: number; title: string; statement: string }>;
   } | null;
   /** What the acceptance did to each decision. */
   intentReviewResult?: {

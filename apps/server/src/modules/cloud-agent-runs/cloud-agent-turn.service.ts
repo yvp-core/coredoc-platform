@@ -475,7 +475,9 @@ export class CloudAgentTurnService {
           ...baseErrors,
         ];
         if (errors.length) return { accepted: false, errors, stop: false };
-        const version = await this.scope.saveDraft(tx, run, turn.id, proposal, this.now());
+        const intent = await this.scope.intentReviewSubjects(tx, run.workspaceId, proposal);
+        if (intent.errors.length) return { accepted: false, errors: intent.errors, stop: false };
+        const version = await this.scope.saveDraft(tx, run, turn.id, proposal, this.now(), intent.subjects);
         return { accepted: true, version, stop: false };
       },
     );

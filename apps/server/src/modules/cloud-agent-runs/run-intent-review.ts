@@ -8,6 +8,16 @@ import type { IntentReviewDecisionResult } from '../intent/intent-review.service
 
 export type ProposedIntentReview = Pick<ReviewIntentItemsInput, 'authorizingSource' | 'decisions'>;
 
+/** A rule a decision names, as the server read it when the proposal was made: what the proposal page shows. */
+export interface IntentReviewSubject {
+  id: string;
+  version: number;
+  kind: string;
+  title: string;
+  statement: string;
+  authority: string;
+}
+
 /** What accepting the proposal did to each decision, kept on the accepted version. */
 export interface AppliedIntentReview {
   appliedBy: string;

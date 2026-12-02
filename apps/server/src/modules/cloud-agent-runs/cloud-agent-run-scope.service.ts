@@ -9,6 +9,7 @@ import { IntentReviewOutcome } from '../intent/intent-review.plan.js';
 import { IntentReviewService } from '../intent/intent-review.service.js';
 import {
   type AppliedIntentReview,
+  type IntentReviewSubject,
   intentReviewInput,
   parseProposedIntentReview,
   type ProposedIntentReview,
@@ -56,7 +57,7 @@ export interface SpecContent {
   droppedSeeds: Array<{ key: string; reason: string }>;
   candidates: Array<{ question: string; blocks: string }>;
   /** Review decisions on product intent that accepting this version makes, as the person who accepts it. */
-  intentReview?: ProposedIntentReview;
+  intentReview?: ProposedIntentReview & { subjects: IntentReviewSubject[] };
   /** Set once, by the acceptance that made them. */
   intentReviewResult?: AppliedIntentReview;
 }
@@ -210,7 +211,49 @@ export class CloudAgentRunScopeService {
   }
 
   /** Replaces an earlier draft of the same turn. */
-  async saveDraft(tx: Tx, run: CloudAgentRun, turnId: string, proposal: ProposeScope, at: Date): Promise<number> {
+  /**
+   * The rules a proposal's review decisions name, as the server has them now. A person approves
+   * what the proposal page shows, and the agent wrote everything else on it: so the wording shown
+   * for a decision is read here, never taken from the agent, and each decision is held to the
+   * version read here. A rule the agent changes afterwards has moved, and its decision is refused.
+   */
+  async intentReviewSubjects(
+    tx: Tx,
+    workspaceId: string,
+    proposal: ProposeScope,
+  ): Promise<{ subjects: IntentReviewSubject[]; errors: string[] }> {
+    const parsed = proposal.intentReview ? parseProposedIntentReview(proposal.intentReview) : null;
+    if (!parsed || 'errors' in parsed) return { subjects: [], errors: [] };
+    const named = parsed.review.decisions.flatMap((decision) => [
+      { id: decision.itemId, version: decision.expectedVersion },
+      ...(decision.replacementItemId
+        ? [{ id: decision.replacementItemId, version: decision.replacementExpectedVersion }]
+        : []),
+    ]);
+    const rows = await tx.intentItem.findMany({
+      where: { workspaceId, id: { in: named.map(({ id }) => id) } },
+      select: { id: true, version: true, kind: true, title: true, statement: true, authority: true },
+    });
+    const errors = named.flatMap(({ id, version }) => {
+      const row = rows.find((candidate) => candidate.id === id);
+      if (!row) return [`intentReview: there is no intent item "${id}".`];
+      return row.version === version
+        ? []
+        : [
+            `intentReview: "${id}" is at version ${row.version}, not ${version}; read it again and decide on what it says now.`,
+          ];
+    });
+    return { subjects: errors.length ? [] : rows, errors };
+  }
+
+  async saveDraft(
+    tx: Tx,
+    run: CloudAgentRun,
+    turnId: string,
+    proposal: ProposeScope,
+    at: Date,
+    intentSubjects: IntentReviewSubject[] = [],
+  ): Promise<number> {
     const order = proposal.mergeOrder.length ? proposal.mergeOrder : proposal.repositories.map((r) => r.key);
     const content: SpecContent = {
       repositories: proposal.repositories.map((repository) => ({
@@ -227,7 +270,7 @@ export class CloudAgentRunScopeService {
     };
     // `validate` passed, so the decisions parse.
     const proposed = proposal.intentReview ? parseProposedIntentReview(proposal.intentReview) : null;
-    if (proposed && 'review' in proposed) content.intentReview = proposed.review;
+    if (proposed && 'review' in proposed) content.intentReview = { ...proposed.review, subjects: intentSubjects };
     content.repositories.sort((a, b) => a.mergeOrder - b.mergeOrder);
     const data = {
       title: proposal.title,
