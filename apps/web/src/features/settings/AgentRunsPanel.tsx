@@ -535,7 +535,13 @@ function WorkflowTriggersField({
         Checked every minute, once per issue. Such a run always waits for a person to accept its proposal, and the
         statuses above never move its issue.
       </p>
-      {(workflows.data ?? []).map((workflow) => {
+      {[
+        ...(workflows.data ?? []).map(({ id, title }) => ({ id, title })),
+        // A saved trigger of a workflow no runner advertises now is still searched: it stays listed so it can be turned off.
+        ...Object.keys(value)
+          .filter((id) => workflows.isSuccess && !workflows.data.some((workflow) => workflow.id === id))
+          .map((id) => ({ id, title: `${id} (no runner advertises it)` })),
+      ].map((workflow) => {
         const draft = value[workflow.id];
         const options = draft && !known.includes(draft.status) ? [draft.status, ...known] : known;
         return (
