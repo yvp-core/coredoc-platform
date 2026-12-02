@@ -6,7 +6,7 @@ import { formatRelativeTime } from '@/lib/time';
 import { cn } from '@/lib/utils';
 
 import { type ConversationItem, durationText } from './agent-run-page';
-import { type AgentTask, isGatedPhase, TASK_STATUS_LABELS } from './agent-run-presentation';
+import { type AgentTask, isGatedPhase, TASK_STATUS_LABELS, workflowLabels } from './agent-run-presentation';
 import { clockTime } from './agent-run-trace';
 import { AnsweredQuestion, QuestionCard } from './QuestionCard';
 import type { ActivityDrawer } from './RunActivityDrawers';
@@ -185,9 +185,10 @@ function Item({
     }
     case 'proposal': {
       const { spec } = item;
+      const labels = workflowLabels(run.workflow);
       return (
         <Message id={item.id} tone="agent" avatar="AI">
-          <Who label={`Scope v${spec.version}`} at={item.at} />
+          <Who label={`${labels.proposal ?? 'Scope'} v${spec.version}`} at={item.at} />
           <div className="font-semibold text-ink-1">{spec.title}</div>
           <IntentMarkdown noRemote text={spec.summary} className="mt-1" />
           {(spec.repositories.length > 0 || spec.candidates.length > 0) && (
@@ -201,7 +202,10 @@ function Item({
                 </>
               )}
               {spec.repositories.length > 0 && spec.candidates.length > 0 && ' · '}
-              {spec.candidates.length > 0 && `${plural(spec.candidates.length, 'candidate', 'candidates')} for the PRD`}
+              {spec.candidates.length > 0 &&
+                (labels.candidates
+                  ? `${labels.candidates}: ${spec.candidates.length}`
+                  : `${plural(spec.candidates.length, 'candidate', 'candidates')} for the PRD`)}
             </p>
           )}
           <button
@@ -209,9 +213,11 @@ function Item({
             onClick={() => onOpen({ kind: 'spec', version: spec.version })}
             className="mt-1.5 text-[13px] text-blue hover:underline"
           >
-            Open spec v{spec.version}
+            Open {labels.proposal ?? 'spec'} v{spec.version}
           </button>
-          {item.reviewable && <ScopeReviewActions wsId={wsId} runId={run.id} version={spec.version} />}
+          {item.reviewable && (
+            <ScopeReviewActions wsId={wsId} runId={run.id} version={spec.version} proposal={labels.proposal} />
+          )}
         </Message>
       );
     }
@@ -228,7 +234,8 @@ function Item({
     case 'accepted':
       return (
         <Event id={item.id} at={item.at} tone="ok">
-          Spec v{item.spec.version} {item.spec.autoAccepted ? 'accepted automatically' : 'accepted'}
+          {workflowLabels(run.workflow).proposal ?? 'Spec'} v{item.spec.version}{' '}
+          {item.spec.autoAccepted ? 'accepted automatically' : 'accepted'}
           {item.spec.reviewedByEmail ? ` by ${item.spec.reviewedByEmail}` : ''}
         </Event>
       );

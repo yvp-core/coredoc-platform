@@ -44,10 +44,25 @@ const STATUS_LABELS: Record<RunStatus, string> = {
 
 const RUNNING_LABELS: Record<string, string> = { scope: 'Scoping', implement: 'Implementing' };
 
-/** A running run reads by its phase: the default workflow's own words, any other phase by its id. */
-export function statusLabel(status: string, phase?: string): string {
+/**
+ * A running run reads by its phase: the default workflow's own words, any other phase by its id. A
+ * workflow that names its proposal is not waiting on a scope.
+ */
+export function statusLabel(status: string, phase?: string, workflow?: RunWorkflow): string {
   if (status === 'running' && phase) return RUNNING_LABELS[phase] ?? `Running ${phase}`;
+  if (status === 'awaiting_scope_acceptance' && workflow?.labels?.proposal) return 'Awaiting acceptance';
   return STATUS_LABELS[status as RunStatus] ?? status;
+}
+
+/**
+ * The words a workflow chose for its gated phase's proposal and open items, as written, or null where
+ * it chose none. Callers keep the default wording for null, and never re-case or pluralise a label.
+ */
+export function workflowLabels(workflow: RunWorkflow | undefined): {
+  proposal: string | null;
+  candidates: string | null;
+} {
+  return { proposal: workflow?.labels?.proposal || null, candidates: workflow?.labels?.candidates || null };
 }
 
 /** True for a phase that ends with a proposal a person accepts or sends back. */

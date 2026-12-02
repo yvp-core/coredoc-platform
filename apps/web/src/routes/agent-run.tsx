@@ -343,7 +343,7 @@ function RunPage({
         sub={
           <>
             {run.displayTitle && <span className="font-mono">{run.issueKey}</span>}
-            <Badge variant={statusTone(run.status)}>{statusLabel(run.status, run.phase)}</Badge>
+            <Badge variant={statusTone(run.status)}>{statusLabel(run.status, run.phase, run.workflow)}</Badge>
             <Badge variant="neutral">{phaseLabel(run.phase)}</Badge>
             <span className="tabular-nums">{spendText(run.spend)}</span>
             {run.previousRunId && (

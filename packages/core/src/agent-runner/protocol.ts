@@ -80,6 +80,38 @@ export type PhaseEffort = (typeof PHASE_EFFORTS)[number];
 export const PHASE_ID_PATTERN = /^[a-z][a-z0-9-]{0,15}$/;
 export const WORKFLOW_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 
+const workflowLabel = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .regex(/^\P{Cc}*$/u, { error: 'a label is plain text on one line' })
+    .optional();
+
+/** Words the run page uses for a workflow's gated phase; an absent or empty one keeps the default wording. */
+export const WORKFLOW_LABEL_FIELDS = {
+  /** The noun for what the gated phase proposes, as in "Spec v1". */
+  proposal: workflowLabel(40),
+  /** The heading of the proposal's open items. */
+  candidates: workflowLabel(80),
+};
+
+/**
+ * Drops empty labels, and the object once none is left, so a workflow without labels has the same
+ * shape (and JSON) as one advertised by a runner that predates them.
+ */
+export function withoutEmptyLabels(labels: {
+  proposal?: string | undefined;
+  candidates?: string | undefined;
+}): { proposal?: string; candidates?: string } | undefined {
+  const kept = Object.fromEntries(Object.entries(labels).filter(([, value]) => value));
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+/** Not strict: a label a newer runner adds is dropped instead of failing the whole shape. */
+const WorkflowLabelsSchema = z.object(WORKFLOW_LABEL_FIELDS).transform(withoutEmptyLabels);
+export type WorkflowLabels = NonNullable<z.infer<typeof WorkflowLabelsSchema>>;
+
 /**
  * What the server needs to know of a workflow: a runner advertises it with every claim, and a run
  * keeps the one it started with. Plugins, tools and entry skills stay in the runner's manifest.
@@ -102,6 +134,8 @@ export const WorkflowShapeSchema = z.object({
     )
     .min(1)
     .max(8),
+  /** Absent from runners before labels and from workflows that keep the default wording. */
+  labels: WorkflowLabelsSchema.optional(),
 });
 export type WorkflowShape = z.infer<typeof WorkflowShapeSchema>;
 

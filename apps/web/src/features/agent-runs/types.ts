@@ -30,6 +30,8 @@ export interface RunWorkflow {
   repositories: 'write' | 'none';
   delivery: 'pull-request' | 'none';
   phases: WorkflowPhase[];
+  /** The workflow's own words for its gated phase; absent ones keep the default wording. */
+  labels?: { proposal?: string; candidates?: string };
 }
 
 export type WorkflowAccess = { minRole: 'member' | 'admin' } | { members: string[] } | { roles: ['product'] };
