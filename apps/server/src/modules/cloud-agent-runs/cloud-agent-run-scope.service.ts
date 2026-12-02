@@ -439,7 +439,7 @@ export class CloudAgentRunScopeService {
       { id: actor.id, role },
       intentReviewInput(run, version, proposed),
     );
-    return { appliedBy: actor.id, appliedAt: this.now().toISOString(), decisions };
+    return { decisions };
   }
 
   async requestChanges(workspaceId: string, runId: string, version: number, actorId: string, text: string) {

@@ -18,10 +18,12 @@ export interface IntentReviewSubject {
   authority: string;
 }
 
-/** What accepting the proposal did to each decision, kept on the accepted version. */
+/**
+ * What accepting the proposal did to each decision, kept on the accepted version. Who made a
+ * decision, and when, is in the rule's own history and nowhere here: an acceptance that replays a
+ * review another member's lost acceptance already committed would otherwise name the wrong person.
+ */
 export interface AppliedIntentReview {
-  appliedBy: string;
-  appliedAt: string;
   decisions: IntentReviewDecisionResult[];
 }
 

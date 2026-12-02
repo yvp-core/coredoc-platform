@@ -134,7 +134,6 @@ export interface AgentRunSpec {
   } | null;
   /** What the acceptance did to each decision. */
   intentReviewResult?: {
-    appliedBy: string;
     decisions: Array<{ decisionIndex: number; itemId: string; outcome: string; error?: { message: string } }>;
   } | null;
   proposedAt: string;

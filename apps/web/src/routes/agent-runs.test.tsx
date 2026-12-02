@@ -1352,7 +1352,6 @@ describe('agent runs routes', () => {
           subjects: [{ id: 'br-a', version: 1 }],
         },
         intentReviewResult: {
-          appliedBy: 'u1',
           decisions: [
             { decisionIndex: 0, itemId: 'br-a', outcome: 'accepted' },
             { decisionIndex: 1, itemId: 'br-b', outcome: 'refused', error: { message: 'the rule changed' } },

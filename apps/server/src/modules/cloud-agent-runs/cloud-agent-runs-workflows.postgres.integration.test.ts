@@ -30,7 +30,9 @@ import { graphRepoHashOf } from '../repos/repo-intent-identity.js';
 import { TokensController } from '../tokens/tokens.controller.js';
 import { TokensService } from '../tokens/tokens.service.js';
 import { CLOUD_AGENT_RUN_ARCHIVE_STORE } from './cloud-agent-run-archive.store.js';
+import { IntentReviewService } from '../intent/intent-review.service.js';
 import { CloudAgentRunSweep } from './cloud-agent-run-sweep.service.js';
+import { intentReviewInput } from './run-intent-review.js';
 import { CloudAgentRunWorkflows } from './cloud-agent-run-workflows.service.js';
 import { CloudAgentRunnerController } from './cloud-agent-runner.controller.js';
 import { CloudAgentRunsController } from './cloud-agent-runs.controller.js';
@@ -873,11 +875,41 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       const { latestSpec, status, phase } = await detail(run.id);
       expect({ status, phase }).toEqual({ status: 'running', phase: 'record' });
       expect(latestSpec.intentReviewResult).toMatchObject({
-        appliedBy: MEMBER.id,
         decisions: [
           { itemId: fresh, outcome: 'accepted' },
           { itemId: stale, outcome: 'refused' },
         ],
+      });
+    });
+
+    it('an acceptance lost after its review was made is finished by the next one: nothing is decided twice, and the rule keeps who decided it', async () => {
+      const rules = await advertise([DEFAULT_WORKFLOW, X, THREE, RULES]);
+      await prisma.cloudAgentRun.updateMany({
+        where: { workspaceId, status: { notIn: ['done', 'failed', 'cancelled'] } },
+        data: { status: 'cancelled' },
+      });
+      const rule = await candidate(`br-replayed-${RUN}`);
+      const intentReview = { authorizingSource: source, decisions: [decision(rule, 'accept')] };
+      const { body: run } = await start({ workflow: 'rules' }).expect(201);
+      const turn = await claimTurn(rules);
+      await turnCall(turn, 'propose-scope', { ...proposal, repositories: [], intentReview }).expect(200);
+      await complete(turn).expect(200);
+
+      // A member's acceptance made the review and was lost before the run moved on.
+      const waiting = await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: run.id } });
+      await app
+        .get(IntentReviewService)
+        .review(workspaceId, { id: MEMBER.id, role: 'member' }, intentReviewInput(waiting, 1, intentReview as never));
+      expect(await authorityOf(rule)).toBe('accepted');
+
+      await act(run.id, 'specs/1/accept', ADMIN).expect(200);
+
+      const made = await prisma.intentAuthorityTransition.findMany({ where: { workspaceId, itemId: rule } });
+      expect(made.map((transition) => transition.actorId)).toEqual([MEMBER.id]);
+      const { latestSpec, status } = await detail(run.id);
+      expect(status).toBe('running');
+      expect(latestSpec.intentReviewResult).toEqual({
+        decisions: [expect.objectContaining({ itemId: rule, outcome: 'accepted' })],
       });
     });
 
