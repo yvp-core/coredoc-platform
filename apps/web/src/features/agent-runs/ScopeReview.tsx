@@ -6,6 +6,7 @@ import { acceptAgentRunScope, requestAgentRunScopeChanges } from '@/api/queries/
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import { IntentDetails } from '@/features/intent/intent-details';
 import { IntentMarkdown } from '@/features/intent/intent-markdown';
 
 import type { AgentRunSpec } from './types';
@@ -198,6 +199,12 @@ export function SpecDocument({ spec }: { spec: AgentRunSpec }) {
                         >
                           <div className="font-medium text-ink-1">{rule.title}</div>
                           <div className="whitespace-pre-wrap">{rule.statement}</div>
+                          {/* The decision is on the whole rule, so the rest of it is shown too. */}
+                          {rule.body?.length ? <IntentMarkdown noRemote text={rule.body.join('\n')} /> : null}
+                          {rule.rationale && <p className="text-ink-3">{rule.rationale}</p>}
+                          {(rule.payload != null || rule.appliesWhen?.length) && (
+                            <IntentDetails payload={rule.payload} appliesWhen={rule.appliesWhen ?? undefined} />
+                          )}
                         </blockquote>
                       )),
                   )}

@@ -16,6 +16,11 @@ export interface IntentReviewSubject {
   title: string;
   statement: string;
   authority: string;
+  // The rest of what an acceptance approves: a decision is on the whole rule, not on its first line.
+  body: unknown;
+  rationale: string | null;
+  payload: unknown;
+  appliesWhen: unknown;
 }
 
 /**

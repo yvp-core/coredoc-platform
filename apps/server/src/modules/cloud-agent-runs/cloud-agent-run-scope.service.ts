@@ -235,7 +235,18 @@ export class CloudAgentRunScopeService {
     ]);
     const rows = await tx.intentItem.findMany({
       where: { workspaceId, id: { in: named.map(({ id }) => id) } },
-      select: { id: true, version: true, kind: true, title: true, statement: true, authority: true },
+      select: {
+        id: true,
+        version: true,
+        kind: true,
+        title: true,
+        statement: true,
+        authority: true,
+        body: true,
+        rationale: true,
+        payload: true,
+        appliesWhen: true,
+      },
     });
     const errors = named.flatMap(({ id, version }) => {
       const row = rows.find((candidate) => candidate.id === id);

@@ -760,6 +760,8 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
           kind: 'business_rule',
           title: `Rule ${id}`,
           statement: `The rule ${id} states something bounded.`,
+          body: ['- Except on weekends.'],
+          appliesWhen: [{ text: 'Only for trial accounts' }],
           createdBy: OWNER.id,
           updatedBy: OWNER.id,
         },
@@ -862,7 +864,14 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       // made, not as the agent described it.
       expect((await detail(run.id)).latestSpec.intentReview.subjects).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ id: fresh, version: 1, statement: `The rule ${fresh} states something bounded.` }),
+          // The whole rule, not its first line: an acceptance approves its exceptions and conditions too.
+          expect.objectContaining({
+            id: fresh,
+            version: 1,
+            statement: `The rule ${fresh} states something bounded.`,
+            body: ['- Except on weekends.'],
+            appliesWhen: [{ text: 'Only for trial accounts' }],
+          }),
           expect.objectContaining({ id: stale, version: 1, statement: `The rule ${stale} states something bounded.` }),
         ]),
       );

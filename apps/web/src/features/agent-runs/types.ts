@@ -1,5 +1,7 @@
 /** Restated from apps/server cloud-agent-runs: server modules are not importable from the browser bundle. */
 
+import type { ContextCondition } from '@/features/intent/types';
+
 export type RunStatus =
   | 'queued'
   | 'running'
@@ -130,7 +132,16 @@ export interface AgentRunSpec {
     authorizingSource: { kind: string; ref: string; localId: string; revision?: string };
     decisions: Array<{ itemId: string; action: string; replacementItemId?: string; reason: string }>;
     /** The rules the decisions name, as the server read them when the proposal was made; without their wording for a reader intent is not on for. */
-    subjects: Array<{ id: string; version: number; title?: string; statement?: string }>;
+    subjects: Array<{
+      id: string;
+      version: number;
+      title?: string;
+      statement?: string;
+      body?: string[] | null;
+      rationale?: string | null;
+      payload?: unknown;
+      appliesWhen?: ContextCondition[] | null;
+    }>;
   } | null;
   /** What the acceptance did to each decision. */
   intentReviewResult?: {

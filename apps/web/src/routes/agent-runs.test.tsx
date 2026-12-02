@@ -1312,7 +1312,13 @@ describe('agent runs routes', () => {
         subjects: [
           rule('br-refund-window', 'A refund is allowed for 30 days.'),
           rule('br-old-limit', 'The limit is 5.'),
-          rule('br-new-limit', 'The limit is 10.'),
+          {
+            ...rule('br-new-limit', 'The limit is 10.'),
+            body: ['- Except on weekends.'],
+            rationale: 'Asked for by support.',
+            payload: { outcome: 'The eleventh is refused.' },
+            appliesWhen: [{ text: 'Only for trial accounts' }],
+          },
         ],
       };
       specs[1] = spec(2, 'proposed', { intentReview });
@@ -1335,9 +1341,17 @@ describe('agent runs routes', () => {
       expect(within(drawer).getByRole('blockquote', { name: 'Rule br-old-limit as recorded' })).toHaveTextContent(
         'The limit is 5.',
       );
-      expect(within(drawer).getByRole('blockquote', { name: 'Rule br-new-limit as recorded' })).toHaveTextContent(
+      // Accepting approves the whole rule, so its exceptions, conditions and outcome are on the page too.
+      const replacement = within(drawer).getByRole('blockquote', { name: 'Rule br-new-limit as recorded' });
+      for (const part of [
         'The limit is 10.',
-      );
+        'Except on weekends.',
+        'Asked for by support.',
+        'The eleventh is refused.',
+        'Only for trial accounts',
+      ]) {
+        expect(replacement).toHaveTextContent(part);
+      }
     });
 
     it('shows which product rule decisions an acceptance made and which it did not', async () => {
