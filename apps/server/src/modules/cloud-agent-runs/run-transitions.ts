@@ -17,6 +17,7 @@ import {
   TurnState,
 } from './run-states.js';
 import { appendRunEvents, type NewRunEvent, type Tx } from './run-store.js';
+import { issueStatusFor } from './run-workflow.js';
 
 const WAITING_STATUSES: readonly string[] = [RunStatus.AwaitingAnswer, RunStatus.AwaitingScopeAcceptance];
 
@@ -81,9 +82,10 @@ export async function failRun(
 export async function cancelRun(tx: Tx, run: CloudAgentRun, at: Date): Promise<void> {
   const settings = await tx.agentRunSettings.findUnique({
     where: { workspaceId: run.workspaceId },
-    select: { cancelledStatus: true },
+    select: { cancelledStatus: true, workflowTriggers: true },
   });
-  const jiraOutcome = queueStatusTransition(jiraOutcomeOf(run), StatusEvent.Cancelled, settings?.cancelledStatus, at);
+  const status = issueStatusFor(settings, run.workflow, settings?.cancelledStatus);
+  const jiraOutcome = queueStatusTransition(jiraOutcomeOf(run), StatusEvent.Cancelled, status, at);
   await endRun(tx, run, RunStatus.Cancelled, at, { jiraOutcome });
 }
 

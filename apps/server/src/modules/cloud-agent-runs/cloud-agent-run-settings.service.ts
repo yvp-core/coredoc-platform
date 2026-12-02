@@ -39,6 +39,7 @@ function defaultSettings(workspaceId: string): AgentRunSettings {
     maxAutoContinuations: 3,
     model: null,
     workflowAccess: {},
+    workflowTriggers: {},
     updatedBy: null,
     updatedAt: new Date(0),
   };
@@ -166,6 +167,7 @@ export class CloudAgentRunSettingsService {
       maxAutoContinuations: settings.maxAutoContinuations,
       model: settings.model,
       workflowAccess: settings.workflowAccess,
+      workflowTriggers: settings.workflowTriggers,
       google: { configured: google !== null, sharedDriveId: google?.sharedDriveId ?? null },
       availability: { available: availability.available, reasons: availability.reasons },
       trigger: availability.trigger,

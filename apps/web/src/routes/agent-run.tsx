@@ -46,7 +46,12 @@ import { hasAdminAccess } from '@/lib/roles';
 
 import { findWorkspace } from './workspace';
 
-const TRIGGER_LABELS: Record<string, string> = { jira_label: 'Jira label', manual: 'Manual', rerun: 'Re-run' };
+const TRIGGER_LABELS: Record<string, string> = {
+  jira_label: 'Jira label',
+  jira_status: 'Jira status',
+  manual: 'Manual',
+  rerun: 'Re-run',
+};
 
 function Field({ label, children, wide }: { label: string; children: React.ReactNode; wide?: boolean }) {
   return (

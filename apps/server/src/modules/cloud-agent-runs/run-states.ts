@@ -39,6 +39,7 @@ export function activeStatusOf(phase: string): RunStatus {
 
 export enum RunTrigger {
   JiraLabel = 'jira_label',
+  JiraStatus = 'jira_status',
   Manual = 'manual',
   Rerun = 'rerun',
 }

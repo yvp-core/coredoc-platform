@@ -35,6 +35,7 @@ import {
   type Tx,
 } from './run-store.js';
 import { failRun, lockRun, markRunDone } from './run-transitions.js';
+import { issueStatusFor } from './run-workflow.js';
 
 const BATCH = 20;
 /** A claimed comment is re-claimable after this, as the intent handoff cron does. */
@@ -408,7 +409,7 @@ export class CloudAgentRunJiraOutcomes {
     run: CloudAgentRun,
   ): Promise<NonNullable<RunJiraOutcome['transition']>> {
     const settings = await this.prisma.agentRunSettings.findUnique({ where: { workspaceId: run.workspaceId } });
-    const status = settings?.doneStatus;
+    const status = issueStatusFor(settings, run.workflow, settings?.doneStatus);
     if (!status) return { outcome: 'not_configured' };
     if (sameStatusName(target.status, status)) return { outcome: 'already_in_status' };
     try {
@@ -558,9 +559,10 @@ export class CloudAgentRunJiraOutcomes {
   ): Promise<RunJiraOutcome> {
     const settings = await tx.agentRunSettings.findUnique({
       where: { workspaceId: run.workspaceId },
-      select: { failedStatus: true },
+      select: { failedStatus: true, workflowTriggers: true },
     });
-    return queueStatusTransition(outcome, StatusEvent.Failed, settings?.failedStatus, at);
+    const status = issueStatusFor(settings, run.workflow, settings?.failedStatus);
+    return queueStatusTransition(outcome, StatusEvent.Failed, status, at);
   }
 
   private retry<T>(call: () => Promise<T>): Promise<T> {

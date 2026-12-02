@@ -42,6 +42,8 @@ interface FakeIssue {
   id: string;
   key: string;
   labels: string[];
+  type?: string;
+  status?: string;
 }
 
 class FakeJira {
@@ -77,8 +79,15 @@ class FakeJira {
           ?.match(/"([^"]+)"/g)
           ?.map((p) => p.slice(1, -1));
         const label = /labels = "([^"]+)"/.exec(jql)?.[1];
+        const status = /status = "([^"]+)"/.exec(jql)?.[1];
+        const types = /issuetype in \(([^)]*)\)/
+          .exec(jql)?.[1]
+          ?.match(/"([^"]+)"/g)
+          ?.map((t) => t.slice(1, -1));
+        const matches = (issue: FakeIssue) =>
+          status ? issue.status === status && types?.includes(issue.type ?? '') : label && issue.labels.includes(label);
         const items: JiraIssue[] = this.issues
-          .filter((issue) => projects?.includes(issue.key.split('-')[0]!) && label && issue.labels.includes(label))
+          .filter((issue) => projects?.includes(issue.key.split('-')[0]!) && matches(issue))
           .map((issue) => ({
             id: issue.id,
             key: issue.key,
@@ -307,6 +316,63 @@ describe.skipIf(!TEST_DATABASE_URL)('starting cloud agent runs: Jira trigger and
     await advertiseWorkflows(prisma, id);
     await trigger();
     expect((await runs(id)).map((run) => run.issueKey)).toEqual(['ORD-1']);
+  });
+
+  it('an issue in a workflow’s trigger status starts one run of that workflow, which waits for a person and never moves the issue', async () => {
+    const review = {
+      id: 'release-review',
+      title: 'Release review',
+      repositories: 'none',
+      delivery: 'none',
+      tools: { jira: [], google: [] },
+      phases: [
+        { id: 'review', gate: 'acceptance' },
+        { id: 'write', gate: 'none' },
+      ],
+    } as typeof DEFAULT_WORKFLOW;
+    const { id, jira } = await workspace({
+      settings: {
+        maxStartedRuns: 5,
+        startedStatus: 'In Progress',
+        cancelledStatus: 'To Do',
+        scopeAcceptancePolicy: 'automatic',
+        workflowTriggers: { 'release-review': { status: 'Ready for Production', issueTypes: ['Epic'] } },
+      },
+    });
+    await advertiseWorkflows(prisma, id, [DEFAULT_WORKFLOW, review]);
+    jira.issues = [
+      { id: '10001', key: 'ORD-1', labels: ['coredoc-repo:orders-api'], type: 'Epic', status: 'Ready for Production' },
+      { id: '10002', key: 'ORD-2', labels: [], type: 'Story', status: 'Ready for Production' },
+      { id: '10003', key: 'ORD-3', labels: [], type: 'Epic', status: 'In Progress' },
+      { id: '10004', key: 'ORD-4', labels: ['coredoc-agent'], type: 'Story', status: 'To Do' },
+    ];
+
+    await Promise.all([trigger(), trigger()]);
+
+    const created = await runs(id);
+    expect(created.map((run) => [run.issueKey, (run.workflow as { id: string }).id, run.trigger]).sort()).toEqual([
+      ['ORD-1', 'release-review', 'jira_status'],
+      ['ORD-4', 'default', 'jira_label'],
+    ]);
+    expect(jira.searches.map((search) => search.jql)).toContain(
+      'project in ("ORD") AND issuetype in ("Epic") AND status = "Ready for Production" AND updated >= "-1d" ORDER BY created ASC',
+    );
+    const reviewRun = created.find((run) => run.issueKey === 'ORD-1')!;
+    const labelRun = created.find((run) => run.issueKey === 'ORD-4')!;
+    const stored = (runId: string) => prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: runId } });
+    // A workflow without repositories takes none from the issue's labels, and nobody chose automatic acceptance for it.
+    expect(await stored(reviewRun.id)).toMatchObject({ seeds: [], scopeAcceptancePolicy: 'required' });
+    expect((await stored(labelRun.id)).scopeAcceptancePolicy).toBe('automatic');
+    // The label's run reports its start to Jira; the run a status started leaves the status alone.
+    expect((await stored(labelRun.id)).jiraOutcome).toMatchObject({
+      transitions: { started: { status: 'In Progress' } },
+    });
+    expect((await stored(reviewRun.id)).jiraOutcome).not.toHaveProperty('transitions');
+
+    await finish(reviewRun.id);
+    expect((await stored(reviewRun.id)).jiraOutcome).not.toHaveProperty('transitions');
+    await trigger();
+    expect((await runs(id)).filter((run) => run.issueKey === 'ORD-1')).toHaveLength(1);
   });
 
   it('no project keys means no search, the reason is in settings, and every manual start is refused', async () => {

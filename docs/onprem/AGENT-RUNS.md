@@ -434,6 +434,17 @@ Then, under **Settings → Agent runs** (workspace admins):
    the agent lists its assumptions), scope acceptance, spend per run, turn and run time
    limits, started runs per workspace, repositories per run, and the model
    (Claude Code's default when unset).
+4. Optional: **start a workflow when an issue reaches a Jira status**. For a
+   workflow, choose the status and name the issue types (for example
+   `Epic`). Every minute the server searches the connector's projects for
+   issues of those types in that status that changed in the last day, and
+   starts one run of the workflow per issue, as the run owner. An issue gets
+   one such run ever: to run the workflow on it again, re-run it from the
+   run page. Such a run always waits for a person to accept its proposal,
+   whatever the scope acceptance setting says, and the statuses for started,
+   done, failed and cancelled runs never move the issue of a workflow that
+   starts from a status, however its run was started: there the status is
+   how people tell the workflow to start.
 
 Each runner token shows its runner's last report, on the settings page and on
 the **Agent runs** page:

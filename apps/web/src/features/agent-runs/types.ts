@@ -32,6 +32,12 @@ export interface RunWorkflow {
 
 export type WorkflowAccess = { minRole: 'member' | 'admin' } | { members: string[] };
 
+/** An issue of one of these types in this Jira status starts a run of the workflow. */
+export interface WorkflowTrigger {
+  status: string;
+  issueTypes: string[];
+}
+
 /** A workflow the workspace's runners advertise; `startable` and `reason` are for the calling member. */
 export interface AgentRunWorkflow extends RunWorkflow {
   access: WorkflowAccess;
@@ -72,7 +78,7 @@ export interface AgentRun {
   workflow: RunWorkflow;
   status: RunStatus;
   phase: TurnKind;
-  trigger: 'jira_label' | 'manual' | 'rerun';
+  trigger: 'jira_label' | 'jira_status' | 'manual' | 'rerun';
   startedBy: string | null;
   previousRunId: string | null;
   runOwner: { userId: string; email: string | null };
@@ -374,6 +380,8 @@ export interface AgentRunSettings {
   google: { configured: boolean; sharedDriveId: string | null };
   /** A workflow left out is open to every member. */
   workflowAccess: Record<string, WorkflowAccess>;
+  /** A workflow left out is not started by a status. */
+  workflowTriggers: Record<string, WorkflowTrigger>;
   /** Start, re-run and promotion need this. */
   availability: { available: boolean; reasons: AvailabilityReason[] };
   /** The Jira trigger additionally needs a valid run owner and a project key. */
@@ -404,6 +412,7 @@ export type AgentRunSettingsUpdate = Partial<
     | 'maxAutoContinuations'
     | 'model'
     | 'workflowAccess'
+    | 'workflowTriggers'
   >
 > & { takeOverOwnership?: true };
 

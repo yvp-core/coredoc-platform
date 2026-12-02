@@ -3,12 +3,45 @@ import {
   DeliveryKind,
   PhaseGate,
   RepositoryMode,
+  WORKFLOW_ID_PATTERN,
   type WorkflowShape,
   WorkflowShapeSchema,
 } from '@coredoc/core/agent-runner';
-import type { CloudAgentRun } from '../../generated/prisma/client.js';
+import { z } from 'zod';
+import type { AgentRunSettings, CloudAgentRun } from '../../generated/prisma/client.js';
 
 type RunWorkflow = Pick<CloudAgentRun, 'workflowShape'>;
+
+/** An issue of one of these types in this Jira status starts a run of the workflow. */
+export const WorkflowTriggersSchema = z.record(
+  z.string().regex(WORKFLOW_ID_PATTERN),
+  z.strictObject({
+    status: z.string().trim().min(1).max(255),
+    issueTypes: z.array(z.string().trim().min(1).max(255)).min(1).max(10),
+  }),
+);
+export type WorkflowTrigger = z.infer<typeof WorkflowTriggersSchema>[string];
+
+type TriggerSettings = Pick<AgentRunSettings, 'workflowTriggers'> | null | undefined;
+
+/** Stored triggers that do not parse start nothing. */
+export function workflowTriggersOf(settings: TriggerSettings): Record<string, WorkflowTrigger> {
+  const parsed = WorkflowTriggersSchema.safeParse(settings?.workflowTriggers);
+  return parsed.success ? parsed.data : {};
+}
+
+/**
+ * The configured status a run's event moves its issue to, or null. A workflow that starts from a
+ * status moves nothing: there the status is how people tell the run to start, and a run that moved
+ * it would take the issue out of the status people put it in.
+ */
+export function issueStatusFor(
+  settings: TriggerSettings,
+  workflow: string,
+  status: string | null | undefined,
+): string | null {
+  return status && !Object.hasOwn(workflowTriggersOf(settings), workflow) ? status : null;
+}
 
 /** The shape the run started with; a row that fails to parse is corrupt and fails loudly. */
 export function workflowOf(run: RunWorkflow): WorkflowShape {
