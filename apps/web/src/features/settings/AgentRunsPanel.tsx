@@ -375,22 +375,42 @@ function NumberField({
   );
 }
 
-type AccessMode = 'member' | 'admin' | 'members';
+type AccessMode = 'member' | 'admin' | 'members' | 'product';
 
 function accessMode(access: WorkflowAccess | undefined): AccessMode {
   if (!access) return 'member';
+  if ('roles' in access) return 'product';
   return 'members' in access ? 'members' : access.minRole;
 }
+
+/** The two rules a workflow has: who starts its runs, and who answers and approves them. */
+const ACCESS_TEXT = {
+  start: {
+    legend: 'Who may start, re-run or continue each workflow',
+    select: 'Access to',
+    members: 'Members who may start',
+    note: 'Only the people ticked can start it; an admin who is not ticked cannot.',
+  },
+  respond: {
+    legend: 'Who may answer the questions and accept or send back the proposals of each workflow’s runs',
+    select: 'Responders of',
+    members: 'Members who may answer and approve',
+    note: 'Only the people ticked can answer and approve; an admin who is not ticked cannot.',
+  },
+};
 
 function WorkflowAccessField({
   wsId,
   value,
   onChange,
+  kind = 'start',
 }: {
   wsId: string;
   value: Record<string, WorkflowAccess>;
   onChange: (value: Record<string, WorkflowAccess>) => void;
+  kind?: keyof typeof ACCESS_TEXT;
 }) {
+  const copy = ACCESS_TEXT[kind];
   const workflows = useQuery(agentRunWorkflowsQueryOptions(wsId));
   const members = useQuery(membersQueryOptions(wsId));
   const people = (members.data ?? []).filter((member) => !member.pending);
@@ -402,7 +422,7 @@ function WorkflowAccessField({
 
   return (
     <fieldset className="flex flex-col gap-2">
-      <legend className="text-[13px] text-ink-3">Who may start, re-run or continue each workflow</legend>
+      <legend className="text-[13px] text-ink-3">{copy.legend}</legend>
       {workflows.isError && <p className={ERROR_CLASS}>{message(workflows.error, 'Failed to load the workflows')}</p>}
       {workflows.data?.length === 0 && <p className="text-[13px] text-ink-4">No runner advertises a workflow yet.</p>}
       {(workflows.data ?? []).map((workflow) => {
@@ -416,28 +436,33 @@ function WorkflowAccessField({
               <span className="min-w-[160px] text-[13px] font-medium text-ink-2">{workflow.title}</span>
               <Select
                 className="w-auto min-w-[180px]"
-                aria-label={`Access to ${workflow.title}`}
+                aria-label={`${copy.select} ${workflow.title}`}
                 value={accessMode(access)}
                 onValueChange={(mode) =>
                   set(
                     workflow.id,
-                    mode === 'members' ? { members: [] } : mode === 'admin' ? { minRole: 'admin' } : undefined,
+                    mode === 'members'
+                      ? { members: [] }
+                      : mode === 'admin'
+                        ? { minRole: 'admin' }
+                        : mode === 'product'
+                          ? { roles: ['product'] }
+                          : undefined,
                   )
                 }
               >
                 <option value="member">Every member</option>
+                <option value="product">Product members and admins</option>
                 <option value="admin">Admins only</option>
                 <option value="members">Named members</option>
               </Select>
             </div>
             {named && (
               <fieldset
-                aria-label={`Members who may start ${workflow.title}`}
+                aria-label={`${copy.members} ${workflow.title}`}
                 className="flex flex-col gap-1 pl-1 text-[13px] text-ink-2"
               >
-                <p className="text-[12.5px] text-ink-4">
-                  Only the people ticked can start it; an admin who is not ticked cannot.
-                </p>
+                <p className="text-[12.5px] text-ink-4">{copy.note}</p>
                 {members.isError && (
                   <p className={ERROR_CLASS}>{message(members.error, 'Failed to load the members')}</p>
                 )}
@@ -552,7 +577,11 @@ function SettingsForm({ wsId, settings }: { wsId: string; settings: AgentRunSett
   const known = useQuery(agentRunJiraStatusesQueryOptions(wsId));
   const [workflowAccess, setWorkflowAccess] = useState(settings.workflowAccess ?? {});
   const accessChanged = JSON.stringify(workflowAccess) !== JSON.stringify(settings.workflowAccess ?? {});
-  const emptyList = Object.values(workflowAccess).some((access) => 'members' in access && access.members.length === 0);
+  const [workflowResponders, setWorkflowResponders] = useState(settings.workflowResponders ?? {});
+  const respondersChanged = JSON.stringify(workflowResponders) !== JSON.stringify(settings.workflowResponders ?? {});
+  const emptyList = [...Object.values(workflowAccess), ...Object.values(workflowResponders)].some(
+    (access) => 'members' in access && access.members.length === 0,
+  );
   const [triggerLabel, setTriggerLabel] = useState(settings.triggerLabel);
   const [triggers, setTriggers] = useState(() => triggerDrafts(settings.workflowTriggers));
   const noIssueType = Object.values(triggers).some((draft) => issueTypesOf(draft).length === 0);
@@ -612,6 +641,7 @@ function SettingsForm({ wsId, settings }: { wsId: string; settings: AgentRunSett
           model: model.trim() || null,
           // The server refuses a named member who has left, so an untouched map is not resent.
           ...(accessChanged ? { workflowAccess } : {}),
+          ...(respondersChanged ? { workflowResponders } : {}),
           ...(triggersChanged ? { workflowTriggers } : {}),
         });
       }}
@@ -734,6 +764,7 @@ function SettingsForm({ wsId, settings }: { wsId: string; settings: AgentRunSett
         <p className={ERROR_CLASS}>Name at least one issue type for each workflow started by a status.</p>
       )}
       <WorkflowAccessField wsId={wsId} value={workflowAccess} onChange={setWorkflowAccess} />
+      <WorkflowAccessField wsId={wsId} kind="respond" value={workflowResponders} onChange={setWorkflowResponders} />
       {emptyList && <p className={ERROR_CLASS}>Tick at least one member for each workflow limited to named members.</p>}
       {save.error && <p className={ERROR_CLASS}>{message(save.error, 'Failed to save the settings')}</p>}
       <div>

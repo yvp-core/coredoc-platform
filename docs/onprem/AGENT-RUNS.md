@@ -444,7 +444,18 @@ Then, under **Settings → Agent runs** (workspace admins):
    whatever the scope acceptance setting says, and the statuses for started,
    done, failed and cancelled runs never move the issue of a workflow that
    starts from a status, however its run was started: there the status is
-   how people tell the workflow to start.
+   how people tell the workflow to start. Nobody started such a run, so
+   nobody watches it: each time it waits for a person (for answers to its
+   questions, or for its proposal to be accepted or sent back) the server
+   posts one comment on the issue that mentions its assignee, or else its
+   reporter, with the link to the run. The connector's Jira user needs the
+   permission to add comments.
+5. Optional: **who may answer and approve** each workflow's runs. By default
+   everyone who can open a run answers its questions and accepts or sends
+   back its proposals. Per workflow you can limit that to product members
+   and admins, to admins, or to named members; who may *start* the workflow
+   is the separate rule above it. The run page shows who answered each
+   question and who accepted or sent back each proposal.
 
 Each runner token shows its runner's last report, on the settings page and on
 the **Agent runs** page:

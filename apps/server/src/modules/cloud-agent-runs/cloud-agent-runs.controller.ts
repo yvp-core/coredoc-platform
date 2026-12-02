@@ -184,25 +184,29 @@ export class CloudAgentRunsController {
   @Post(':runId/specs/:version/accept')
   @HttpCode(200)
   @WorkspaceRole('code')
-  acceptScope(
+  async acceptScope(
     @Param('workspaceId') workspaceId: string,
     @Param('runId', ParseUUIDPipe) runId: string,
     @Param('version', ParseIntPipe) version: number,
     @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
   ) {
+    await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
     return this.runs.acceptScope(workspaceId, runId, version, user.id);
   }
 
   @Post(':runId/specs/:version/request-changes')
   @HttpCode(200)
   @WorkspaceRole('code')
-  requestScopeChanges(
+  async requestScopeChanges(
     @Param('workspaceId') workspaceId: string,
     @Param('runId', ParseUUIDPipe) runId: string,
     @Param('version', ParseIntPipe) version: number,
     @Body(new ZodValidationPipe(RequestScopeChangesSchema)) body: RequestScopeChangesInput,
     @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
   ) {
+    await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
     return this.runs.requestScopeChanges(workspaceId, runId, version, user.id, body.text);
   }
 
@@ -215,7 +219,9 @@ export class CloudAgentRunsController {
     @Param('requestId', ParseUUIDPipe) requestId: string,
     @Body(new ZodValidationPipe(AnswerQuestionSchema)) body: AnswerQuestionInput,
     @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
   ) {
+    await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
     await this.questions.answer(workspaceId, runId, requestId, user.id, body.answers);
     return this.runs.detail(workspaceId, runId);
   }
@@ -230,7 +236,9 @@ export class CloudAgentRunsController {
     @Param('index', ParseIntPipe) index: number,
     @Body(new ZodValidationPipe(SaveAnswerSchema)) { final, ...answer }: SaveAnswerInput,
     @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
   ) {
+    await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
     await this.questions.saveAnswer(workspaceId, runId, requestId, index, user.id, answer, final);
     return this.runs.detail(workspaceId, runId);
   }

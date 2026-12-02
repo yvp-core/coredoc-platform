@@ -1,9 +1,10 @@
 /** Each write runs inside the caller's transaction, after the caller locked the run row. */
-import type { CloudAgentRun } from '../../generated/prisma/client.js';
+import type { CloudAgentRun, Prisma } from '../../generated/prisma/client.js';
 import { FAILURE_MESSAGES } from './failure-codes.js';
 import {
   jiraOutcomeOf,
   queueStatusTransition,
+  queueWaitingComment,
   type RunJiraOutcome,
   StatusEvent,
   supersedeStartedTransition,
@@ -13,6 +14,7 @@ import {
   QuestionState,
   type RunFailureCode,
   RunStatus,
+  RunTrigger,
   ServerEventType,
   TurnState,
 } from './run-states.js';
@@ -48,6 +50,10 @@ export async function setRunStatus(
       activeSeconds: run.activeSeconds + (wasActive && !nowActive ? elapsed : 0),
       activeSince: nowActive ? (wasActive ? run.activeSince : at) : null,
       waitingSince: WAITING_STATUSES.includes(to) ? at : null,
+      // Nobody started a run a status started, so nobody watches it: Jira tells the issue's people it waits.
+      ...(WAITING_STATUSES.includes(to) && run.trigger === RunTrigger.JiraStatus
+        ? { jiraOutcome: queueWaitingComment(jiraOutcomeOf(run), at) as unknown as Prisma.InputJsonObject }
+        : {}),
       ...(isTerminalRunStatus(to) ? { finishedAt: at } : {}),
       ...data,
     },

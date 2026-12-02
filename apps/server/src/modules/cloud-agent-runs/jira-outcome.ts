@@ -33,6 +33,12 @@ export interface RunJiraOutcome {
   /** The done transition. */
   transition?: { outcome: string; reason?: string | null };
   transitions?: Partial<Record<StatusEvent, StatusTransitionOutcome>>;
+  /** The comment that tells the issue's people the run waits for them; each wait replaces the last one's. */
+  waiting?: JiraCommentOutcome;
+}
+
+export function queueWaitingComment(outcome: RunJiraOutcome, at: Date): RunJiraOutcome {
+  return { ...outcome, waiting: { state: 'pending', attempts: 0, nextAttemptAt: at.toISOString() } };
 }
 
 export function jiraOutcomeOf(run: Pick<CloudAgentRun, 'jiraOutcome'>): RunJiraOutcome {
