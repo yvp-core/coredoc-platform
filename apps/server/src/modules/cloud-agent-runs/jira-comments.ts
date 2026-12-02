@@ -24,9 +24,13 @@ export function runMarker(runId: string, kind: 'done' | 'failure', continuations
   return `coredoc-agent-run:${runId}:${kind}${continuations ? `-${continuations}` : ''}`;
 }
 
-/** One per thing waited for (a question record's id, a proposal's version): waiting again for another tells again. */
-export function waitingMarker(runId: string, waitsFor: string): string {
-  return `coredoc-agent-run:${runId}:waiting-${waitsFor}`;
+/**
+ * One per thing waited for (a question record's id, a proposal's version): waiting again for another
+ * tells again. A marker is found by containment, so no marker may sit inside another: the kind keeps
+ * a version apart from an id that starts with its digits, and the closing `;` version 1 from 10.
+ */
+export function waitingMarker(runId: string, waitsFor: 'answer' | 'acceptance', subject: string): string {
+  return `coredoc-agent-run:${runId}:waiting:${waitsFor}:${subject};`;
 }
 
 export function commentHasMarker(body: unknown, marker: string): boolean {

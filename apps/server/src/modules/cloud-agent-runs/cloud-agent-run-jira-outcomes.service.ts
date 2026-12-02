@@ -239,8 +239,11 @@ export class CloudAgentRunJiraOutcomes {
       const target = await this.issueTarget(run);
       if (!target) return await this.settleWaiting(run, { state: 'skipped', reason: MOVED_OUT });
       const runUrl = await runPageUrl(this.prisma, run.workspaceId, run.id);
-      const commentId = await this.postOnce(target.client, run, waitingMarker(run.id, String(subject)), (marker) =>
-        waitingComment({ waitsFor, person: target.person, runUrl, marker }),
+      const commentId = await this.postOnce(
+        target.client,
+        run,
+        waitingMarker(run.id, waitsFor, String(subject)),
+        (marker) => waitingComment({ waitsFor, person: target.person, runUrl, marker }),
       );
       await this.settleWaiting(
         run,
