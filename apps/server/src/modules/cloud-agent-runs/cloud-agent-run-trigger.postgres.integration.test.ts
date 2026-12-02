@@ -51,6 +51,8 @@ class FakeJira {
   issues: FakeIssue[] = [];
   /** A search for this status fails, as Jira refuses a status it does not know. */
   refusedStatus: string | null = null;
+  /** A search answers this many issues and a token for the rest, as Jira does past its page cap; null answers all. */
+  batchSize: number | null = null;
   searches: Array<{ jql: string; fields: string[]; options: JiraSearchOptions }> = [];
 
   client(): JiraClient {
@@ -98,7 +100,10 @@ class FakeJira {
             key: issue.key,
             fields: { summary: `Summary of ${issue.key}`, labels: issue.labels, updated: '2026-10-10T08:00:00.000Z' },
           }));
-        return { items, nextPageToken: null };
+        if (this.batchSize === null) return { items, nextPageToken: null };
+        const from = Number(options.nextPageToken ?? 0);
+        const next = from + this.batchSize;
+        return { items: items.slice(from, next), nextPageToken: next < items.length ? String(next) : null };
       },
     } as unknown as JiraClient;
   }
@@ -415,6 +420,17 @@ describe.skipIf(!TEST_DATABASE_URL)('starting cloud agent runs: Jira trigger and
     expect((await since()).review!.since).toBe(first);
     await save({ review: { ...trigger, issueTypes: ['Epic', 'Story'] } });
     expect(Date.parse((await since()).review!.since)).toBeGreaterThan(Date.parse(first));
+  });
+
+  it('a tick reads past the first batch of a search, so an issue behind many matches still gets its run', async () => {
+    const { id, jira } = await workspace({ settings: { maxStartedRuns: 5 } });
+    jira.batchSize = 1;
+    jira.issues = ['1', '2', '3'].map((n) => ({ id: `1000${n}`, key: `ORD-${n}`, labels: ['coredoc-agent'] }));
+
+    await trigger();
+
+    expect((await runs(id)).map((run) => run.issueKey).sort()).toEqual(['ORD-1', 'ORD-2', 'ORD-3']);
+    expect(jira.searches.map((search) => search.options.nextPageToken ?? null)).toEqual([null, '1', '2']);
   });
 
   it('a trigger whose search Jira refuses does not stop the triggers after it', async () => {
