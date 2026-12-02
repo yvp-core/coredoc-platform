@@ -11,6 +11,7 @@ import type { UpdateSettingsInput } from './cloud-agent-runs.contract.js';
 import { canActAsRunOwner } from './run-checks.js';
 import { QuestionsPolicy, RunnerRefusal, RunnerSeenAction, ScopeAcceptancePolicy } from './run-states.js';
 import { CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock } from './run-store.js';
+import { storedWorkflowTriggers, workflowTriggersOf } from './run-workflow.js';
 
 const ADMIN_ROLES = new Set(['admin', 'owner']);
 
@@ -39,6 +40,7 @@ function defaultSettings(workspaceId: string): AgentRunSettings {
     maxAutoContinuations: 3,
     model: null,
     workflowAccess: {},
+    workflowTriggers: {},
     updatedBy: null,
     updatedAt: new Date(0),
   };
@@ -70,11 +72,15 @@ export class CloudAgentRunSettingsService {
     await this.refuseUnknownMembers(workspaceId, values.workflowAccess);
     await this.prisma.$transaction(async (tx) => {
       const current = await tx.agentRunSettings.findUnique({ where: { workspaceId } });
+      const at = this.now();
       const data = {
         ...values,
+        ...(values.workflowTriggers
+          ? { workflowTriggers: storedWorkflowTriggers(values.workflowTriggers, workflowTriggersOf(current), at) }
+          : {}),
         runOwnerId: takeOverOwnership ? actorId : (current?.runOwnerId ?? null),
         updatedBy: actorId,
-        updatedAt: this.now(),
+        updatedAt: at,
       };
       await tx.agentRunSettings.upsert({ where: { workspaceId }, create: { workspaceId, ...data }, update: data });
     });
@@ -166,6 +172,7 @@ export class CloudAgentRunSettingsService {
       maxAutoContinuations: settings.maxAutoContinuations,
       model: settings.model,
       workflowAccess: settings.workflowAccess,
+      workflowTriggers: settings.workflowTriggers,
       google: { configured: google !== null, sharedDriveId: google?.sharedDriveId ?? null },
       availability: { available: availability.available, reasons: availability.reasons },
       trigger: availability.trigger,

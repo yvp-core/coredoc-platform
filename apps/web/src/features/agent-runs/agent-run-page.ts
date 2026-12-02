@@ -162,6 +162,7 @@ export type ConversationItem =
 
 const TRIGGER_TEXT: Record<string, string> = {
   jira_label: 'Started by the Jira label',
+  jira_status: 'Started by the Jira status',
   manual: 'Started',
   rerun: 'Started as a re-run',
 };

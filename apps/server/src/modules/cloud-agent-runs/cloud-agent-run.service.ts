@@ -161,24 +161,30 @@ export class CloudAgentRunService {
   }
 
   /**
-   * Only when the issue never had a run of the default workflow in this workspace. Invalid
-   * seed labels create the run `failed`, so the label never retries it.
+   * Only when the issue never had a run of that workflow in this workspace: the label starts the
+   * default workflow, a status the workflow it is configured for. Invalid seed labels create the
+   * run `failed`, so the trigger never retries it.
    */
   async createFromJira(
     workspaceId: string,
     settings: AgentRunSettings & { runOwnerId: string },
     jiraConnectorId: string,
     issue: TriggeredIssue,
+    workflowId: string = DEFAULT_WORKFLOW_ID,
+    trigger: RunTrigger.JiraLabel | RunTrigger.JiraStatus = RunTrigger.JiraLabel,
   ): Promise<boolean> {
-    // The label starts the default workflow; without a runner that has it, the next tick tries again.
-    const workflow = await this.workflows.shape(workspaceId, DEFAULT_WORKFLOW_ID);
+    // Without a runner that has the workflow, the next tick tries again.
+    const workflow = await this.workflows.shape(workspaceId, workflowId);
     if (!workflow) return false;
-    const outcome = await this.labelSeeds(workspaceId, seedKeysFromLabels(issue.labels), settings.maxRepositories);
+    const outcome: SeedOutcome =
+      workflow.repositories === RepositoryMode.None
+        ? { seeds: [] }
+        : await this.labelSeeds(workspaceId, seedKeysFromLabels(issue.labels), settings.maxRepositories);
     try {
       return await this.prisma.$transaction(async (tx) => {
         await lockCloudAgentRunCreation(tx, workspaceId);
         const existing = await tx.cloudAgentRun.findFirst({
-          where: { workspaceId, jiraIssueId: issue.id, workflow: DEFAULT_WORKFLOW_ID },
+          where: { workspaceId, jiraIssueId: issue.id, workflow: workflowId },
           select: { id: true },
         });
         if (existing) return false;
@@ -187,13 +193,18 @@ export class CloudAgentRunService {
           issueKey: issue.key,
           issueTitle: issue.summary,
           jiraConnectorId,
-          trigger: RunTrigger.JiraLabel,
+          trigger,
           startedBy: null,
           runOwnerId: settings.runOwnerId,
           workflow,
           scopeQuestionsPolicy: fromColumn(QuestionsPolicy, settings.scopeQuestionsPolicy),
           implementQuestionsPolicy: fromColumn(QuestionsPolicy, settings.implementQuestionsPolicy),
-          scopeAcceptancePolicy: fromColumn(ScopeAcceptancePolicy, settings.scopeAcceptancePolicy),
+          // The workspace's acceptance policy was chosen for the label's workflow; a run nobody
+          // started, of another workflow, never goes past its proposal without a person.
+          scopeAcceptancePolicy:
+            trigger === RunTrigger.JiraStatus
+              ? ScopeAcceptancePolicy.Required
+              : fromColumn(ScopeAcceptancePolicy, settings.scopeAcceptancePolicy),
           ...outcome,
         });
         return true;
