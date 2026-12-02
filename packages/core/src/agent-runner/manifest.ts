@@ -31,6 +31,17 @@ const tools = z
   .strictObject({ jira: ToolAccessListSchema, google: ToolAccessListSchema })
   .default({ jira: [], google: [] });
 
+/**
+ * Built-in tools the runner refuses unless a workflow names them: they read the public web, so
+ * what they return is text nobody in the deployment wrote.
+ */
+export const OPT_IN_TOOLS = ['WebFetch', 'WebSearch'] as const;
+export type OptInTool = (typeof OPT_IN_TOOLS)[number];
+const allowTools = z
+  .array(z.enum(OPT_IN_TOOLS))
+  .refine((names) => new Set(names).size === names.length, { error: 'a tool is named twice' })
+  .default([]);
+
 /** The runner's run-control server; `coredoc` anywhere in a name would make its tools count as Coredoc reads. */
 const RESERVED_MCP_SERVERS = new Set(['agent_run']);
 /** Set by the runner on every request to a workflow's server, so a manifest cannot forge the run's identity. */
@@ -104,6 +115,7 @@ const WorkflowSchema = z.strictObject({
   delivery: z.enum(DeliveryKind),
   plugins,
   tools,
+  allowTools,
   mcpServers,
   phases: z
     .array(
@@ -142,6 +154,7 @@ export interface ResolvedWorkflow {
   delivery: DeliveryKind;
   plugins: Array<{ path: string }>;
   tools: WorkflowTools;
+  allowTools: OptInTool[];
   mcpServers: WorkflowMcpServers;
   phases: WorkflowPhase[];
 }
@@ -164,6 +177,7 @@ function defaultWorkflow(
     ...DEFAULT_WORKFLOW_SHAPE,
     plugins: pluginPaths,
     tools: granted,
+    allowTools: [],
     mcpServers: {},
     phases: [
       { ...scope!, ...phases.scope },

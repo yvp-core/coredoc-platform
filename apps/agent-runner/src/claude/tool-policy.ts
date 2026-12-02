@@ -1,10 +1,10 @@
 /** Hygiene and plugin-contract fallbacks, not containment: the pod is the boundary. */
+import { OPT_IN_TOOLS } from '@coredoc/core/agent-runner';
 
 export type ToolVerdict = { decision: 'allow' } | { decision: 'deny'; reason: string };
 
-export const DENIED_TOOLS: ReadonlySet<string> = new Set([
-  'WebSearch',
-  'WebFetch',
+/** Refused in every workflow: each would take the session out of the turn the runner owns. */
+const ALWAYS_DENIED = [
   'EnterWorktree',
   'ExitWorktree',
   'CronCreate',
@@ -12,7 +12,12 @@ export const DENIED_TOOLS: ReadonlySet<string> = new Set([
   'CronList',
   'ScheduleWakeup',
   'RemoteTrigger',
-]);
+];
+
+/** What a workflow's sessions are refused: the web tools too, unless its manifest names them in `allowTools`. */
+export function deniedTools(allowTools: readonly string[]): ReadonlySet<string> {
+  return new Set([...ALWAYS_DENIED, ...OPT_IN_TOOLS.filter((tool) => !allowTools.includes(tool))]);
+}
 
 /** The runner owns git delivery until the plugin's hosted mode leaves it to the host; git reads pass. */
 const GIT_WRITE =
@@ -22,9 +27,13 @@ const GH_WRITE = /\bgh\s+(?:pr|repo|release|api)\b/;
 const RUNNER_OWNS_GIT =
   'The runner commits, pushes and opens pull requests after your turn; do not run git writes, network git or gh. Leave your changes in the work tree.';
 
-export function evaluateToolUse(toolName: string, input: Record<string, unknown>): ToolVerdict {
-  if (DENIED_TOOLS.has(toolName)) {
-    return { decision: 'deny', reason: `${toolName} is not available in agent runs.` };
+export function evaluateToolUse(
+  toolName: string,
+  input: Record<string, unknown>,
+  denied: ReadonlySet<string>,
+): ToolVerdict {
+  if (denied.has(toolName)) {
+    return { decision: 'deny', reason: `${toolName} is not available in this workflow's runs.` };
   }
   if (toolName === 'Bash') {
     const command = typeof input.command === 'string' ? input.command : '';

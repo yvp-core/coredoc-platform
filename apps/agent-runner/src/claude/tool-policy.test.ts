@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateToolUse } from './tool-policy.js';
+import { deniedTools, evaluateToolUse } from './tool-policy.js';
+
+const DEFAULT_DENIED = deniedTools([]);
 
 describe('runner tool policy', () => {
   it.each([
@@ -9,7 +11,18 @@ describe('runner tool policy', () => {
     ['CronCreate', { schedule: '* * * * *' }],
     ['ScheduleWakeup', {}],
   ])('denies %s', (tool, input) => {
-    expect(evaluateToolUse(tool, input)).toMatchObject({ decision: 'deny' });
+    expect(evaluateToolUse(tool, input, DEFAULT_DENIED)).toMatchObject({ decision: 'deny' });
+  });
+
+  it('a workflow that allows WebFetch gets it and nothing else', () => {
+    const denied = deniedTools(['WebFetch']);
+    expect(evaluateToolUse('WebFetch', { url: 'https://example.com' }, denied)).toEqual({ decision: 'allow' });
+    expect(evaluateToolUse('WebSearch', { query: 'x' }, denied)).toMatchObject({ decision: 'deny' });
+    expect(evaluateToolUse('RemoteTrigger', {}, denied)).toMatchObject({ decision: 'deny' });
+  });
+
+  it('a name outside the opt-in tools lifts nothing', () => {
+    expect(deniedTools(['RemoteTrigger', 'CronCreate'])).toEqual(DEFAULT_DENIED);
   });
 
   it.each([
@@ -19,7 +32,7 @@ describe('runner tool policy', () => {
     'git fetch origin',
     'gh pr create --draft',
   ])('denies the git write or pull request command `%s`: the runner commits, pushes and opens pull requests', (command) => {
-    const verdict = evaluateToolUse('Bash', { command });
+    const verdict = evaluateToolUse('Bash', { command }, DEFAULT_DENIED);
     expect(verdict).toMatchObject({ decision: 'deny' });
     expect(verdict.decision === 'deny' && verdict.reason).toMatch(/runner/i);
   });
@@ -32,6 +45,6 @@ describe('runner tool policy', () => {
     ['mcp__coredoc__search_symbols', { query: 'Order' }],
     ['mcp__agent_run__propose_scope', { title: 'x' }],
   ])('allows %s, leaving its input unchanged', (tool, input) => {
-    expect(evaluateToolUse(tool, input)).toEqual({ decision: 'allow' });
+    expect(evaluateToolUse(tool, input, DEFAULT_DENIED)).toEqual({ decision: 'allow' });
   });
 });

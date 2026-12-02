@@ -10,6 +10,7 @@ const defaultWorkflow = (overrides: Record<string, unknown> = {}) => ({
   delivery: 'pull-request',
   plugins: [{ path: '/opt/coredoc-workflows' }],
   tools: { jira: [], google: [] },
+  allowTools: [],
   mcpServers: {},
   phases: [
     { id: 'scope', gate: 'acceptance' },
@@ -66,8 +67,24 @@ describe('resolveManifest', () => {
 
   it('resolves each version 2 workflow under its id', () => {
     expect(resolveManifest(v2({ 'doc-review': review }), DEFAULT_PLUGIN)).toEqual({
-      workflows: [{ id: 'doc-review', ...review, tools: { jira: [], google: ['read', 'write'] }, mcpServers: {} }],
+      workflows: [
+        {
+          id: 'doc-review',
+          ...review,
+          tools: { jira: [], google: ['read', 'write'] },
+          allowTools: [],
+          mcpServers: {},
+        },
+      ],
     });
+  });
+
+  it('keeps the web tools a workflow allows, for that workflow only', () => {
+    const { workflows } = resolveManifest(
+      v2({ law: { ...review, allowTools: ['WebFetch'] }, plain: review }),
+      DEFAULT_PLUGIN,
+    );
+    expect(workflows.map((workflow) => workflow.allowTools)).toEqual([['WebFetch'], []]);
   });
 
   it('keeps a workflow’s own MCP servers, and lets one take the name of a tool family the workflow does not grant', () => {
@@ -101,6 +118,9 @@ describe('resolveManifest', () => {
     ['a workflow id with capitals', v2({ Review: review })],
     ['a write grant without read', v2({ x: { ...review, tools: { jira: ['write'] } } })],
     ['an unknown tool family', v2({ x: { ...review, tools: { slack: ['read'] } } })],
+    ['an allowed tool that is not an opt-in one', v2({ x: { ...review, allowTools: ['RemoteTrigger'] } })],
+    ['an allowed tool named twice', v2({ x: { ...review, allowTools: ['WebFetch', 'WebFetch'] } })],
+    ['allowed tools in a version 1 manifest', '{"version":1,"allowTools":["WebFetch"]}'],
     [
       'an MCP server named like Coredoc’s',
       v2({ x: { ...review, mcpServers: { 'acme-coredoc': { url: 'https://a.example' } } } }),
