@@ -47,4 +47,25 @@ describe('runner tool policy', () => {
   ])('allows %s, leaving its input unchanged', (tool, input) => {
     expect(evaluateToolUse(tool, input, DEFAULT_DENIED)).toEqual({ decision: 'allow' });
   });
+
+  describe('a phase that limits a workflow server’s tools', () => {
+    const limits = { atlassian: ['getJiraIssue'], wiki: [] };
+
+    it.each([
+      ['a tool the phase does not name', 'mcp__atlassian__editJiraIssue'],
+      ['any tool of a server limited to nothing', 'mcp__wiki__read_page'],
+      // `atlassian__admin` could be another server's name: its tools are not on `atlassian`'s list either.
+      ['a tool behind a longer server name with the same start', 'mcp__atlassian__admin__getJiraIssue'],
+    ])('refuses %s', (_case, tool) => {
+      expect(evaluateToolUse(tool, {}, DEFAULT_DENIED, limits)).toMatchObject({ decision: 'deny' });
+    });
+
+    it.each([
+      ['a tool the phase names', 'mcp__atlassian__getJiraIssue'],
+      ['a tool of a server the phase does not limit', 'mcp__coredoc__search_symbols'],
+      ['a tool that is not a server’s', 'Read'],
+    ])('allows %s', (_case, tool) => {
+      expect(evaluateToolUse(tool, {}, DEFAULT_DENIED, limits)).toEqual({ decision: 'allow' });
+    });
+  });
 });

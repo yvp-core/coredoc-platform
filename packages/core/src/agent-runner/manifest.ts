@@ -94,6 +94,12 @@ const mcpServers = z
   .default({});
 export type WorkflowMcpServers = z.infer<typeof mcpServers>;
 
+/**
+ * The only tools of a workflow's own server a phase may call; a server not named is not limited.
+ * An allow-list, so a tool the server adds later is refused until the manifest names it.
+ */
+const mcpTools = z.record(z.string(), z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/)).max(200)).optional();
+
 const V1PhaseSchema = z.strictObject({
   model: model.optional(),
   effort: effort.optional(),
@@ -125,6 +131,7 @@ const WorkflowSchema = z.strictObject({
         model: model.optional(),
         effort: effort.optional(),
         entrySkill,
+        mcpTools,
       }),
     )
     .min(1)
@@ -145,6 +152,8 @@ export interface WorkflowPhase {
   effort?: PhaseEffort;
   /** Absent only in the default workflow, whose phases then run the built-in prompts. */
   entrySkill?: string;
+  /** Per server of the workflow, the only tools this phase may call. */
+  mcpTools?: Record<string, string[]>;
 }
 
 export interface ResolvedWorkflow {
@@ -196,6 +205,11 @@ function workflowProblems(id: string, workflow: z.infer<typeof WorkflowSchema>):
   }
   workflow.phases.forEach((phase, index) => {
     const last = index === workflow.phases.length - 1;
+    for (const server of Object.keys(phase.mcpTools ?? {})) {
+      if (!(server in workflow.mcpServers)) {
+        problems.push(`${id}: phase ${phase.id} limits the tools of "${server}", which is not in mcpServers`);
+      }
+    }
     if (last && phase.gate !== PhaseGate.None) {
       problems.push(`${id}: the last phase (${phase.id}) must have gate "none"`);
     }
