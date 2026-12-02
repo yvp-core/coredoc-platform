@@ -184,10 +184,11 @@ export function SpecDocument({ spec }: { spec: AgentRunSpec }) {
                   {[subject(decision.itemId), subject(decision.replacementItemId)].map(
                     (rule) =>
                       rule &&
-                      // Without the wording, intent is not on for this reader; the server then refuses their acceptance too.
+                      // Without the wording, intent or this rule's domain is withheld from the reader; the server then refuses their acceptance too.
                       (rule.statement === undefined ? (
                         <p key={rule.id} className="text-[12.5px] text-ink-4">
-                          Product intent is not available to you, so the wording of {rule.id} is not shown.
+                          Your access does not include {rule.id}, so its wording is not shown and you cannot accept this
+                          proposal.
                         </p>
                       ) : (
                         <blockquote

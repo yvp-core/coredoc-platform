@@ -1368,7 +1368,7 @@ describe('agent runs routes', () => {
         .getAllByRole('listitem')
         .map((item) => item.textContent);
       expect(items).toEqual([
-        'Accept br-a — the run’s reason: Ships. (made)Product intent is not available to you, so the wording of br-a is not shown.',
+        'Accept br-a — the run’s reason: Ships. (made)Your access does not include br-a, so its wording is not shown and you cannot accept this proposal.',
         'Reject br-b — the run’s reason: Duplicate. (not made: the rule changed)',
       ]);
     });

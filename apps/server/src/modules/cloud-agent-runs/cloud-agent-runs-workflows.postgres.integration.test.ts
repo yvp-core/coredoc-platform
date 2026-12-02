@@ -776,6 +776,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
     afterAll(async () => {
       await prisma.intentAuthorityTransition.deleteMany({ where: { workspaceId } });
       await prisma.intentItem.deleteMany({ where: { workspaceId } });
+      await prisma.intentDomain.deleteMany({ where: { workspaceId } });
       await prisma.intentAuditEvent.deleteMany({ where: { workspaceId } });
       await prisma.intentMutationRequest.deleteMany({ where: { workspaceId } });
       await prisma.workspace.update({ where: { id: workspaceId }, data: { intentEnabled: false } });
@@ -878,6 +879,47 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
           { itemId: stale, outcome: 'refused' },
         ],
       });
+    });
+
+    it('a rule of a restricted domain is neither shown to nor decided by a member the domain is withheld from', async () => {
+      const rules = await advertise([DEFAULT_WORKFLOW, X, THREE, RULES]);
+      const audit = { createdBy: OWNER.id, updatedBy: OWNER.id };
+      const domain = `payouts-${RUN}`;
+      await prisma.intentDomain.create({
+        data: { workspaceId, id: domain, title: 'Payouts', statement: 'Payouts', restricted: true, ...audit },
+      });
+      const guarded = await candidate(`br-guarded-${RUN}`);
+      await prisma.intentItem.update({
+        where: { workspaceId_id: { workspaceId, id: guarded } },
+        data: { domainId: domain },
+      });
+      await prisma.cloudAgentRun.updateMany({
+        where: { workspaceId, status: { notIn: ['done', 'failed', 'cancelled'] } },
+        data: { status: 'cancelled' },
+      });
+      const { body: run } = await start({ workflow: 'rules' }).expect(201);
+      const turn = await claimTurn(rules);
+      await turnCall(turn, 'propose-scope', {
+        ...proposal,
+        repositories: [],
+        intentReview: { authorizingSource: source, decisions: [decision(guarded, 'accept')] },
+      }).expect(200);
+      await complete(turn).expect(200);
+      const subjectsFor = async (user: { id: string }) =>
+        (await api().get(`${runsBase()}/${run.id}`).set('Authorization', human(user)).expect(200)).body.latestSpec
+          .intentReview.subjects;
+
+      expect(await subjectsFor(MEMBER)).toEqual([{ id: guarded, version: 1 }]);
+      expect(await subjectsFor(ADMIN)).toEqual([
+        expect.objectContaining({ id: guarded, statement: `The rule ${guarded} states something bounded.` }),
+      ]);
+
+      await act(run.id, 'specs/1/accept', MEMBER).expect(403);
+      expect(await authorityOf(guarded)).toBe('candidate');
+      expect((await detail(run.id)).status).toBe('awaiting_scope_acceptance');
+
+      await act(run.id, 'specs/1/accept', ADMIN).expect(200);
+      expect(await authorityOf(guarded)).toBe('accepted');
     });
   });
 

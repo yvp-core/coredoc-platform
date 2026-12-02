@@ -63,6 +63,9 @@ import {
  */
 @Controller('workspaces/:workspaceId/cloud-agent-runs')
 @UseGuards(AuthGuard, WorkspaceRoleGuard, PermissionsGuard, UserSessionGuard)
+// A run shows product intent (what it read and proposed, the rules a proposal decides) and its
+// acceptance can decide rules: every route carries the reader's withheld intent domains.
+@UseInterceptors(IntentAccessInterceptor)
 export class CloudAgentRunsController {
   constructor(
     private readonly runs: CloudAgentRunService,
@@ -300,7 +303,6 @@ export class CloudAgentRunsController {
   }
 
   @Get(':runId/activity')
-  @UseInterceptors(IntentAccessInterceptor)
   @WorkspaceRole('code')
   runActivity(
     @Param('workspaceId') workspaceId: string,

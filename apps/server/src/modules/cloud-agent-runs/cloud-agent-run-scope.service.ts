@@ -4,6 +4,7 @@ import { INTENT_CONFIG, type IntentConfig, configFromEnv } from '../../config/ap
 import { PrismaService } from '../../database/prisma.service.js';
 import type { CloudAgentRun, CloudAgentRunSpecVersion, Prisma } from '../../generated/prisma/client.js';
 import { INTENT_REVIEWER_ROLES } from '../../mcp/intent-auth.js';
+import { visibleItems } from '../intent/intent-access.js';
 import { isIntentEnabled } from '../intent/intent-enabled.guard.js';
 import { IntentReviewOutcome } from '../intent/intent-review.plan.js';
 import { IntentReviewService } from '../intent/intent-review.service.js';
@@ -82,6 +83,9 @@ export interface RunRepository {
   withheldPaths?: string[];
   binaryPaths?: string[];
 }
+
+/** The review runs inside it, on another connection: Prisma's default five seconds would be tight. */
+const ACCEPT_WITH_REVIEW_TRANSACTION = { maxWait: 5_000, timeout: 30_000 };
 
 type ResolvedRepository = Extract<ReturnType<typeof resolveGithubRepository>, { status: 'resolved' }>;
 
@@ -210,7 +214,6 @@ export class CloudAgentRunScopeService {
     return errors;
   }
 
-  /** Replaces an earlier draft of the same turn. */
   /**
    * The rules a proposal's review decisions name, as the server has them now. A person approves
    * what the proposal page shows, and the agent wrote everything else on it: so the wording shown
@@ -246,6 +249,7 @@ export class CloudAgentRunScopeService {
     return { subjects: errors.length ? [] : rows, errors };
   }
 
+  /** Replaces an earlier draft of the same turn. */
   async saveDraft(
     tx: Tx,
     run: CloudAgentRun,
@@ -363,8 +367,13 @@ export class CloudAgentRunScopeService {
 
   /**
    * A proposal that lists review decisions on product intent has them made here, by the person
-   * accepting it and in their own request: the one place a run's intent changes authority. They are
-   * made before the run moves on, so a refusal of the whole review leaves the proposal waiting.
+   * accepting it and in their own request: the one place a run's intent changes authority. A
+   * refusal of the whole review leaves the proposal waiting.
+   *
+   * The review commits in its own transaction, so it is made while this one holds the run's lock:
+   * nobody can send the proposal back or cancel the run between the decisions and the acceptance.
+   * If this transaction is lost after the review committed, accepting again replays the same review
+   * (one idempotency key per run and version) and then accepts.
    */
   async acceptLatest(
     workspaceId: string,
@@ -372,11 +381,10 @@ export class CloudAgentRunScopeService {
     version: number,
     actor: { id: string; role: string | undefined },
   ) {
-    const pending = await this.prisma.$transaction((tx) => this.reviewable(tx, workspaceId, runId, version));
-    const proposed = (pending.spec.content as unknown as SpecContent).intentReview;
-    const applied = proposed ? await this.applyIntentReview(pending.run, version, actor, proposed) : null;
     await this.prisma.$transaction(async (tx) => {
       const { run, spec } = await this.reviewable(tx, workspaceId, runId, version);
+      const proposed = (spec.content as unknown as SpecContent).intentReview;
+      const applied = proposed ? await this.applyIntentReview(run, version, actor, proposed) : null;
       if (!applied) return this.accept(tx, run, spec, actor.id, this.now());
       const content = { ...(spec.content as unknown as SpecContent), intentReviewResult: applied };
       const recorded = await tx.cloudAgentRunSpecVersion.update({
@@ -395,14 +403,14 @@ export class CloudAgentRunScopeService {
           },
         },
       ]);
-    });
+    }, ACCEPT_WITH_REVIEW_TRANSACTION);
   }
 
   private async applyIntentReview(
     run: CloudAgentRun,
     version: number,
     actor: { id: string; role: string | undefined },
-    proposed: ProposedIntentReview,
+    proposed: ProposedIntentReview & { subjects: IntentReviewSubject[] },
   ): Promise<AppliedIntentReview> {
     const role = actor.role;
     const reviewer = role !== undefined && (INTENT_REVIEWER_ROLES as readonly string[]).includes(role);
@@ -410,6 +418,19 @@ export class CloudAgentRunScopeService {
       throw cloudAgentRunError(
         CloudAgentRunErrorCode.WorkflowNotAllowed,
         'This proposal changes product rules, and your workspace access does not allow reviewing product intent; a member who can review it has to accept this proposal',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+    // A rule of a domain withheld from this member does not exist for them: they cannot decide it,
+    // and a proposal is accepted whole or not at all on that account.
+    const named = proposed.subjects.map((subject) => subject.id);
+    const visible = await this.prisma.intentItem.count({
+      where: { workspaceId: run.workspaceId, id: { in: named }, ...visibleItems() },
+    });
+    if (visible !== named.length) {
+      throw cloudAgentRunError(
+        CloudAgentRunErrorCode.WorkflowNotAllowed,
+        'This proposal decides product rules of a domain your access does not include; a member who can see them has to accept it',
         HttpStatus.FORBIDDEN,
       );
     }
@@ -468,14 +489,28 @@ export class CloudAgentRunScopeService {
 
   /**
    * Who accepted or sent back each version, by email; null for a member who left and for automatic
-   * acceptance. The rules a version's decisions name keep their wording only for a reader intent is
-   * on for; anyone else, and a caller that names no reader, gets their ids and versions.
+   * acceptance. A rule a version's decisions name keeps its wording only for a reader intent is on
+   * for and whose access includes the rule's domain (the request's withheld domains, as every intent
+   * read); anyone else, and a caller that names no reader, gets its id and version.
    */
   private async withReviewers(workspaceId: string, rows: CloudAgentRunSpecVersion[], viewerRole?: string) {
+    const named = rows.flatMap((row) =>
+      ((row.content as unknown as SpecContent).intentReview?.subjects ?? []).map((subject) => subject.id),
+    );
     const readsIntent =
-      rows.some((row) => (row.content as unknown as SpecContent).intentReview) &&
+      named.length > 0 &&
       viewerRole !== undefined &&
       (await isIntentEnabled(this.prisma, workspaceId, viewerRole, this.intent));
+    const readable = new Set(
+      readsIntent
+        ? (
+            await this.prisma.intentItem.findMany({
+              where: { workspaceId, id: { in: named }, ...visibleItems() },
+              select: { id: true },
+            })
+          ).map((item) => item.id)
+        : [],
+    );
     const ids = [...new Set(rows.flatMap((row) => (row.reviewedBy ? [row.reviewedBy] : [])))];
     const members = ids.length
       ? await this.prisma.workspaceMember.findMany({
@@ -486,10 +521,12 @@ export class CloudAgentRunScopeService {
     const emails = new Map(members.map((member) => [member.userId, member.email]));
     return rows.map((row) => {
       const spec = projectSpec(row);
-      const intentReview =
-        spec.intentReview && !readsIntent
-          ? { ...spec.intentReview, subjects: spec.intentReview.subjects.map(({ id, version }) => ({ id, version })) }
-          : spec.intentReview;
+      const intentReview = spec.intentReview && {
+        ...spec.intentReview,
+        subjects: spec.intentReview.subjects.map((subject) =>
+          readable.has(subject.id) ? subject : { id: subject.id, version: subject.version },
+        ),
+      };
       return { ...spec, intentReview, reviewedByEmail: (row.reviewedBy && emails.get(row.reviewedBy)) || null };
     });
   }
