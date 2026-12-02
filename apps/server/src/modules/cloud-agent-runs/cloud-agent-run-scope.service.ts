@@ -1,7 +1,18 @@
 import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
 import type { ProposeScope } from '@coredoc/core/agent-runner';
+import { INTENT_CONFIG, type IntentConfig, configFromEnv } from '../../config/app-config.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { CloudAgentRun, CloudAgentRunSpecVersion, Prisma } from '../../generated/prisma/client.js';
+import { INTENT_REVIEWER_ROLES } from '../../mcp/intent-auth.js';
+import { isIntentEnabled } from '../intent/intent-enabled.guard.js';
+import { IntentReviewOutcome } from '../intent/intent-review.plan.js';
+import { IntentReviewService } from '../intent/intent-review.service.js';
+import {
+  type AppliedIntentReview,
+  intentReviewInput,
+  parseProposedIntentReview,
+  type ProposedIntentReview,
+} from './run-intent-review.js';
 import { GithubApiError } from '../../libs/github/github-client.js';
 import type { resolveGithubRepository } from '../../libs/github/github-repository.js';
 import { GithubRepositoryResolver } from '../../libs/github/github-repository-resolver.service.js';
@@ -44,6 +55,10 @@ export interface SpecContent {
   assumptions: string[];
   droppedSeeds: Array<{ key: string; reason: string }>;
   candidates: Array<{ question: string; blocks: string }>;
+  /** Review decisions on product intent that accepting this version makes, as the person who accepts it. */
+  intentReview?: ProposedIntentReview;
+  /** Set once, by the acceptance that made them. */
+  intentReviewResult?: AppliedIntentReview;
 }
 
 export interface RunAssumption {
@@ -81,8 +96,10 @@ export class CloudAgentRunScopeService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly repositories: GithubRepositoryResolver,
+    private readonly intentReview: IntentReviewService,
     @Optional() @Inject(CLOUD_AGENT_RUNS_CLOCK) private readonly now: Clock = systemClock,
     @Optional() @Inject(GITHUB_CLIENT_FACTORY) githubFactory?: GithubClientFactory,
+    @Optional() @Inject(INTENT_CONFIG) private readonly intent: IntentConfig = configFromEnv().intent,
   ) {
     this.githubFactory = githubFactory ?? defaultGithubFactory;
   }
@@ -137,9 +154,19 @@ export class CloudAgentRunScopeService {
       branch: string;
       /** False for a workflow that works on no repository: the proposal then names none. */
       usesRepositories: boolean;
+      /** True for a workflow that grants `intent: write`: only its proposals may list review decisions. */
+      intentWrite: boolean;
     },
   ): string[] {
     const errors: string[] = [];
+    if (proposal.intentReview) {
+      if (!context.intentWrite) {
+        errors.push('This workflow does not grant intent write; propose without intentReview.');
+      } else {
+        const parsed = parseProposedIntentReview(proposal.intentReview);
+        if ('errors' in parsed) errors.push(...parsed.errors);
+      }
+    }
     const keys = proposal.repositories.map((repository) => repository.key);
     if (!context.usesRepositories && keys.length) errors.push('This workflow uses no repositories; propose none.');
     if (context.usesRepositories && keys.length === 0) errors.push('Propose at least one repository.');
@@ -198,6 +225,9 @@ export class CloudAgentRunScopeService {
       droppedSeeds: proposal.droppedSeeds,
       candidates: proposal.candidates,
     };
+    // `validate` passed, so the decisions parse.
+    const proposed = proposal.intentReview ? parseProposedIntentReview(proposal.intentReview) : null;
+    if (proposed && 'review' in proposed) content.intentReview = proposed.review;
     content.repositories.sort((a, b) => a.mergeOrder - b.mergeOrder);
     const data = {
       title: proposal.title,
@@ -277,7 +307,9 @@ export class CloudAgentRunScopeService {
     const automatic =
       run.scopeAcceptancePolicy === ScopeAcceptancePolicy.Automatic &&
       content.repositories.every((repository) => repository.eligible) &&
-      content.candidates.length === 0;
+      content.candidates.length === 0 &&
+      // Review decisions on intent are a person's to make: nothing accepts them automatically.
+      !content.intentReview;
     if (automatic) {
       await this.accept(tx, run, published, null, at, [proposedEvent]);
     } else {
@@ -286,11 +318,64 @@ export class CloudAgentRunScopeService {
     return true;
   }
 
-  async acceptLatest(workspaceId: string, runId: string, version: number, actorId: string) {
+  /**
+   * A proposal that lists review decisions on product intent has them made here, by the person
+   * accepting it and in their own request: the one place a run's intent changes authority. They are
+   * made before the run moves on, so a refusal of the whole review leaves the proposal waiting.
+   */
+  async acceptLatest(
+    workspaceId: string,
+    runId: string,
+    version: number,
+    actor: { id: string; role: string | undefined },
+  ) {
+    const pending = await this.prisma.$transaction((tx) => this.reviewable(tx, workspaceId, runId, version));
+    const proposed = (pending.spec.content as unknown as SpecContent).intentReview;
+    const applied = proposed ? await this.applyIntentReview(pending.run, version, actor, proposed) : null;
     await this.prisma.$transaction(async (tx) => {
       const { run, spec } = await this.reviewable(tx, workspaceId, runId, version);
-      await this.accept(tx, run, spec, actorId, this.now());
+      if (!applied) return this.accept(tx, run, spec, actor.id, this.now());
+      const content = { ...(spec.content as unknown as SpecContent), intentReviewResult: applied };
+      const recorded = await tx.cloudAgentRunSpecVersion.update({
+        where: { id: spec.id },
+        data: { content: content as unknown as Prisma.InputJsonObject },
+      });
+      const refused = applied.decisions.filter((decision) => decision.outcome === IntentReviewOutcome.Refused);
+      await this.accept(tx, run, recorded, actor.id, this.now(), [
+        {
+          type: ServerEventType.RunEvent,
+          payload: {
+            code: refused.length ? RunEventCode.Warning : RunEventCode.IntentReviewed,
+            text: refused.length
+              ? `Product intent: ${applied.decisions.length - refused.length} of ${applied.decisions.length} review decisions were made; ${refused.length} refused (${refused.map((decision) => decision.itemId).join(', ')}).`
+              : `Product intent: ${applied.decisions.length} review decisions were made.`,
+          },
+        },
+      ]);
     });
+  }
+
+  private async applyIntentReview(
+    run: CloudAgentRun,
+    version: number,
+    actor: { id: string; role: string | undefined },
+    proposed: ProposedIntentReview,
+  ): Promise<AppliedIntentReview> {
+    const role = actor.role;
+    const reviewer = role !== undefined && (INTENT_REVIEWER_ROLES as readonly string[]).includes(role);
+    if (!reviewer || !(await isIntentEnabled(this.prisma, run.workspaceId, role, this.intent))) {
+      throw cloudAgentRunError(
+        CloudAgentRunErrorCode.WorkflowNotAllowed,
+        'This proposal changes product rules, and your workspace access does not allow reviewing product intent; a member who can review it has to accept this proposal',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+    const { decisions } = await this.intentReview.review(
+      run.workspaceId,
+      { id: actor.id, role },
+      intentReviewInput(run, version, proposed),
+    );
+    return { appliedBy: actor.id, appliedAt: this.now().toISOString(), decisions };
   }
 
   async requestChanges(workspaceId: string, runId: string, version: number, actorId: string, text: string) {
@@ -449,6 +534,8 @@ export function projectSpec(row: CloudAgentRunSpecVersion) {
     assumptions: content.assumptions,
     droppedSeeds: content.droppedSeeds,
     candidates: content.candidates,
+    intentReview: content.intentReview ?? null,
+    intentReviewResult: content.intentReviewResult ?? null,
     proposedAt: row.proposedAt.toISOString(),
     reviewedBy: row.reviewedBy,
     reviewedAt: row.reviewedAt?.toISOString() ?? null,

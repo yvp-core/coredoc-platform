@@ -28,8 +28,8 @@ const plugins = z
   .min(1)
   .max(10);
 const tools = z
-  .strictObject({ jira: ToolAccessListSchema, google: ToolAccessListSchema })
-  .default({ jira: [], google: [] });
+  .strictObject({ jira: ToolAccessListSchema, google: ToolAccessListSchema, intent: ToolAccessListSchema })
+  .default({ jira: [], google: [], intent: [] });
 
 /**
  * Built-in tools the runner refuses unless a workflow names them: they read the public web, so
@@ -217,7 +217,9 @@ function workflowProblems(id: string, workflow: z.infer<typeof WorkflowSchema>):
 export function resolveManifest(text: string | undefined, defaultPluginPath: string): ResolvedManifest {
   const defaultPlugins = [{ path: defaultPluginPath }];
   if (text === undefined) {
-    return { workflows: [defaultWorkflow(defaultPlugins, { jira: [], google: [] }, { scope: {}, implement: {} })] };
+    return {
+      workflows: [defaultWorkflow(defaultPlugins, { jira: [], google: [], intent: [] }, { scope: {}, implement: {} })],
+    };
   }
 
   let json: unknown;

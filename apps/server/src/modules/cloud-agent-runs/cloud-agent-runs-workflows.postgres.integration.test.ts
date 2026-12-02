@@ -14,6 +14,7 @@ import {
   type RepositoryReport,
   RUNNER_LEASE_HEADER,
   RUNNER_PROTOCOL_VERSION,
+  ToolAccess,
   type WorkflowShape,
 } from '@coredoc/core/agent-runner';
 import { AuthService } from '../../auth/auth.service.js';
@@ -81,6 +82,17 @@ const X = workflow('x', {
   phases: [
     { id: 'questions', gate: PhaseGate.Acceptance },
     { id: 'report', gate: PhaseGate.None },
+  ],
+});
+
+/** No repositories, and the grant to propose product intent and list review decisions on it. */
+const RULES = workflow('rules', {
+  repositories: RepositoryMode.None,
+  delivery: DeliveryKind.None,
+  tools: { jira: [], google: [], intent: [ToolAccess.Read, ToolAccess.Write] },
+  phases: [
+    { id: 'decide', gate: PhaseGate.Acceptance },
+    { id: 'record', gate: PhaseGate.None },
   ],
 });
 
@@ -722,6 +734,106 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       await saveSettings({ workflowAccess: { x: { members: [MEMBER.id, `${RUN}-outsider`] } } }).expect(400);
       const settings = await api().get(`${runsBase()}/settings`).set('Authorization', human(ADMIN)).expect(200);
       expect(settings.body.workflowAccess).toEqual({});
+    });
+  });
+
+  describe('a proposal that lists review decisions on product intent', () => {
+    const source = { kind: 'issue', ref: 'jira:PROJ-1', localId: 'US-1' };
+    const candidate = async (id: string) => {
+      await prisma.intentItem.create({
+        data: {
+          workspaceId,
+          id,
+          kind: 'business_rule',
+          title: `Rule ${id}`,
+          statement: `The rule ${id} states something bounded.`,
+          createdBy: OWNER.id,
+          updatedBy: OWNER.id,
+        },
+      });
+      return id;
+    };
+    const authorityOf = async (id: string) =>
+      (await prisma.intentItem.findUniqueOrThrow({ where: { workspaceId_id: { workspaceId, id } } })).authority;
+    const decision = (itemId: string, action: string, expectedVersion = 1) => ({
+      itemId,
+      expectedVersion,
+      action,
+      reason: 'As the release review found.',
+    });
+
+    afterAll(async () => {
+      await prisma.intentAuthorityTransition.deleteMany({ where: { workspaceId } });
+      await prisma.intentItem.deleteMany({ where: { workspaceId } });
+      await prisma.intentAuditEvent.deleteMany({ where: { workspaceId } });
+      await prisma.intentMutationRequest.deleteMany({ where: { workspaceId } });
+      await prisma.workspace.update({ where: { id: workspaceId }, data: { intentEnabled: false } });
+    });
+
+    it('is refused for a workflow that does not grant intent write, and for decisions an intent review would not take', async () => {
+      const rules = await advertise([DEFAULT_WORKFLOW, X, THREE, RULES]);
+      const intentReview = { authorizingSource: source, decisions: [decision('br-x', 'accept')] };
+
+      await start({ workflow: 'x' }).expect(201);
+      const plain = await claimTurn(rules);
+      const refused = await turnCall(plain, 'propose-scope', { ...proposal, repositories: [], intentReview }).expect(
+        200,
+      );
+      expect(refused.body).toMatchObject({ accepted: false, errors: [expect.stringContaining('intent write')] });
+      await complete(plain).expect(200);
+
+      await start({ workflow: 'rules' }).expect(201);
+      const turn = await claimTurn(rules);
+      const malformed = await turnCall(turn, 'propose-scope', {
+        ...proposal,
+        repositories: [],
+        intentReview: { authorizingSource: source, decisions: [{ itemId: 'br-x', action: 'supersede' }] },
+      }).expect(200);
+      expect(malformed.body.accepted).toBe(false);
+      expect(malformed.body.errors.join(' ')).toContain('intentReview.decisions.0');
+    });
+
+    it('the person who accepts it makes the decisions, in their own name; no token of the run can, and nothing accepts it automatically', async () => {
+      const rules = await advertise([DEFAULT_WORKFLOW, X, THREE, RULES]);
+      const [fresh, stale] = [await candidate(`br-fresh-${RUN}`), await candidate(`br-stale-${RUN}`)];
+      const { body: run } = await start({ workflow: 'rules', scopeAcceptancePolicy: 'automatic' }).expect(201);
+      const turn = await claimTurn(rules);
+      // The gated phase of a workflow that grants intent write proposes candidates, and holds nothing more.
+      const token = await prisma.serviceToken.findFirstOrThrow({ where: { owningTurnId: turn.body.turn.id } });
+      expect([...token.permissions].sort()).toEqual(['intent:propose', 'intent:read', 'jira:read']);
+      await turnCall(turn, 'propose-scope', {
+        ...proposal,
+        repositories: [],
+        // The second decision was formed against a version the rule does not have: only it is refused.
+        intentReview: {
+          authorizingSource: source,
+          decisions: [decision(fresh, 'accept'), decision(stale, 'reject', 7)],
+        },
+      }).expect(200);
+      await complete(turn).expect(200);
+      expect(await detail(run.id)).toMatchObject({ status: 'awaiting_scope_acceptance', phase: 'decide' });
+
+      // Intent is off for the workspace: the acceptance is refused whole and the proposal still waits.
+      await act(run.id, 'specs/1/accept', MEMBER).expect(403);
+      expect(await authorityOf(fresh)).toBe('candidate');
+      expect((await detail(run.id)).status).toBe('awaiting_scope_acceptance');
+
+      await prisma.workspace.update({ where: { id: workspaceId }, data: { intentEnabled: true } });
+      await act(run.id, 'specs/1/accept', MEMBER).expect(200);
+
+      expect(await authorityOf(fresh)).toBe('accepted');
+      expect(await authorityOf(stale)).toBe('candidate');
+      const [made] = await prisma.intentAuthorityTransition.findMany({ where: { workspaceId, itemId: fresh } });
+      expect(made).toMatchObject({ actorId: MEMBER.id });
+      const { latestSpec, status, phase } = await detail(run.id);
+      expect({ status, phase }).toEqual({ status: 'running', phase: 'record' });
+      expect(latestSpec.intentReviewResult).toMatchObject({
+        appliedBy: MEMBER.id,
+        decisions: [
+          { itemId: fresh, outcome: 'accepted' },
+          { itemId: stale, outcome: 'refused' },
+        ],
+      });
     });
   });
 

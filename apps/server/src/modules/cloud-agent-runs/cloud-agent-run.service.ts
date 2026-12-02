@@ -300,8 +300,8 @@ export class CloudAgentRunService {
     return { versions: await this.scope.versions(workspaceId, runId) };
   }
 
-  async acceptScope(workspaceId: string, runId: string, version: number, actorId: string) {
-    await this.scope.acceptLatest(workspaceId, runId, version, actorId);
+  async acceptScope(workspaceId: string, runId: string, version: number, actor: WorkflowActor) {
+    await this.scope.acceptLatest(workspaceId, runId, version, actor);
     return this.detail(workspaceId, runId);
   }
 

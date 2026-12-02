@@ -24,6 +24,14 @@ const SPEC_STATUS_TONES = {
   superseded: 'neutral',
 } as const satisfies Record<AgentRunSpec['status'], string>;
 
+const INTENT_ACTION_LABELS: Record<string, string> = {
+  accept: 'Accept',
+  reject: 'Reject',
+  supersede: 'Replace',
+  defer: 'Defer',
+  needs_edit: 'Send back for an edit',
+};
+
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="flex flex-col gap-1.5">
@@ -123,6 +131,42 @@ export function SpecDocument({ spec }: { spec: AgentRunSpec }) {
                 <IntentMarkdown inline noRemote text={candidate.blocks} />
               </li>
             ))}
+          </ul>
+        </Section>
+      )}
+
+      {spec.intentReview && (
+        <Section
+          title={
+            spec.intentReviewResult
+              ? 'Product rule decisions made by accepting this'
+              : 'Product rule decisions you make by accepting this'
+          }
+        >
+          <ul aria-label="Product rule decisions" className="flex flex-col gap-1 text-[13.5px] text-ink-2">
+            {spec.intentReview.decisions.map((decision, index) => {
+              const result = spec.intentReviewResult?.decisions.find((made) => made.decisionIndex === index);
+              return (
+                <li key={decision.itemId}>
+                  <span className="font-medium">{INTENT_ACTION_LABELS[decision.action] ?? decision.action}</span>{' '}
+                  <span className="break-all font-mono text-[12.5px]">{decision.itemId}</span>
+                  {decision.replacementItemId && (
+                    <>
+                      {' with '}
+                      <span className="break-all font-mono text-[12.5px]">{decision.replacementItemId}</span>
+                    </>
+                  )}
+                  <span className="text-ink-4"> — </span>
+                  <IntentMarkdown inline noRemote text={decision.reason} />
+                  {result && (
+                    <span className={result.outcome === 'refused' ? 'text-danger-text' : 'text-ink-4'}>
+                      {' '}
+                      ({result.outcome === 'refused' ? `not made: ${result.error?.message ?? 'refused'}` : 'made'})
+                    </span>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </Section>
       )}

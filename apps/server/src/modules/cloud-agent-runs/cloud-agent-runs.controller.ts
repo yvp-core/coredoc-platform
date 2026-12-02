@@ -192,7 +192,7 @@ export class CloudAgentRunsController {
     @WorkspaceRoleValue() role: string | undefined,
   ) {
     await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
-    return this.runs.acceptScope(workspaceId, runId, version, user.id);
+    return this.runs.acceptScope(workspaceId, runId, version, { id: user.id, role });
   }
 
   @Post(':runId/specs/:version/request-changes')
