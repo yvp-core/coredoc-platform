@@ -18,6 +18,7 @@ import { REPOSITORY_LABEL_PREFIX, resolveSeeds, seedKeysFromLabels } from './clo
 import { CloudAgentRunSettingsService } from './cloud-agent-run-settings.service.js';
 import { CloudAgentRunWorkflows, type WorkflowActor } from './cloud-agent-run-workflows.service.js';
 import type { StartRunInput } from './cloud-agent-runs.contract.js';
+import { assignedConsultants } from './run-consultants.js';
 import {
   cloudAgentRunError,
   CloudAgentRunErrorCode,
@@ -99,6 +100,7 @@ export class CloudAgentRunService {
         jiraIssueId: issue.issueId,
         issueKey: issue.issueKey,
         issueTitle: issue.title,
+        displayTitle: input.displayTitle ?? null,
         jiraConnectorId: issue.jiraConnectorId,
         trigger: RunTrigger.Manual,
         startedBy: actorId,
@@ -141,6 +143,7 @@ export class CloudAgentRunService {
         jiraIssueId: previous.jiraIssueId,
         issueKey: previous.issueKey,
         issueTitle: previous.issueTitle,
+        displayTitle: previous.displayTitle,
         jiraConnectorId: previous.jiraConnectorId,
         trigger: RunTrigger.Rerun,
         startedBy: actorId,
@@ -247,6 +250,7 @@ export class CloudAgentRunService {
       pullRequests: run.pullRequests,
       jiraOutcome: run.jiraOutcome,
       latestSpec: await this.scope.latest(workspaceId, run.id),
+      consultants: await assignedConsultants(this.prisma, workspaceId, run.id),
       openQuestion: questions.find((question) => question.state === QuestionState.Open) ?? null,
       questions,
     };
@@ -268,6 +272,15 @@ export class CloudAgentRunService {
     } catch {
       return null;
     }
+  }
+
+  /** A raw update: `@updatedAt` would move the time the consultant page shows as the run's last change. */
+  async rename(workspaceId: string, runId: string, displayTitle: string | null) {
+    const count = await this.prisma.$executeRaw`
+      UPDATE cloud_agent_runs SET display_title = ${displayTitle}
+      WHERE id = ${runId}::uuid AND workspace_id = ${workspaceId}::uuid`;
+    if (count === 0) throw runNotFound();
+    return this.detail(workspaceId, runId);
   }
 
   async specs(workspaceId: string, runId: string) {
@@ -595,6 +608,7 @@ export class CloudAgentRunService {
       workflow: workflowOf(run),
       notes: run.notes,
       issueKey: run.issueKey,
+      displayTitle: run.displayTitle,
       status: run.status,
       phase: run.phase,
       trigger: run.trigger,

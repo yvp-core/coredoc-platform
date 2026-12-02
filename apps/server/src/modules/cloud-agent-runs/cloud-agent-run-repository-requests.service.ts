@@ -84,7 +84,8 @@ async function isDeclined(tx: Tx, run: CloudAgentRun, key: string): Promise<bool
 }
 
 function isAdded(row: CloudAgentRunQuestion): boolean {
-  const answers = (row.answers ?? []) as unknown as QuestionAnswer[];
+  if (row.state !== QuestionState.Answered) return false;
+  const answers = (row.answers ?? []) as unknown as (QuestionAnswer | null)[];
   return answers[0]?.labels[0] === ADD_REPOSITORY;
 }
 

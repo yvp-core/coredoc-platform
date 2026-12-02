@@ -3,6 +3,7 @@ import { IntentAccessInterceptor } from '../intent/intent-access.interceptor.js'
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   Param,
@@ -26,6 +27,7 @@ import { UserSessionGuard } from '../../auth/user-session.guard.js';
 import { WorkspaceRoleGuard } from '../../auth/workspace-role.guard.js';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 import { CloudAgentRunActivityService } from './cloud-agent-run-activity.service.js';
+import { CloudAgentRunConsultantService } from './cloud-agent-run-consultant.service.js';
 import { CloudAgentRunSettingsService } from './cloud-agent-run-settings.service.js';
 import { CloudAgentRunQuestionService } from './cloud-agent-run-questions.service.js';
 import { CloudAgentRunService } from './cloud-agent-run.service.js';
@@ -42,6 +44,12 @@ import {
   type TranscriptQuery,
   TranscriptQuerySchema,
   type RequestScopeChangesInput,
+  type RenameRunInput,
+  RenameRunSchema,
+  type SaveAnswerInput,
+  SaveAnswerSchema,
+  type SetAudienceInput,
+  SetAudienceSchema,
   UpdateSettingsSchema,
   type StartRunInput,
   type UpdateSettingsInput,
@@ -62,6 +70,7 @@ export class CloudAgentRunsController {
     private readonly questions: CloudAgentRunQuestionService,
     private readonly activity: CloudAgentRunActivityService,
     private readonly workflows: CloudAgentRunWorkflows,
+    private readonly consultants: CloudAgentRunConsultantService,
   ) {}
 
   // Declared before `/:runId`, so `settings` is never taken for a run id.
@@ -124,6 +133,47 @@ export class CloudAgentRunsController {
     return this.runs.detail(workspaceId, runId);
   }
 
+  /** Sets or clears the name the run is shown under; any state. */
+  @Put(':runId/title')
+  @WorkspaceRole('admin')
+  @RequirePermission(TokenPermission.WorkspaceManage)
+  rename(
+    @Param('workspaceId') workspaceId: string,
+    @Param('runId', ParseUUIDPipe) runId: string,
+    @Body(new ZodValidationPipe(RenameRunSchema)) body: RenameRunInput,
+  ) {
+    return this.runs.rename(workspaceId, runId, body.displayTitle);
+  }
+
+  @Get(':runId/consultants')
+  @WorkspaceRole('admin')
+  listConsultants(@Param('workspaceId') workspaceId: string, @Param('runId', ParseUUIDPipe) runId: string) {
+    return this.consultants.consultants(workspaceId, runId);
+  }
+
+  /** Only a member whose role is consultant, on a run that works on no repository. */
+  @Put(':runId/consultants/:userId')
+  @WorkspaceRole('admin')
+  @RequirePermission(TokenPermission.WorkspaceManage)
+  assignConsultant(
+    @Param('workspaceId') workspaceId: string,
+    @Param('runId', ParseUUIDPipe) runId: string,
+    @Param('userId') userId: string,
+  ) {
+    return this.consultants.assign(workspaceId, runId, userId);
+  }
+
+  @Delete(':runId/consultants/:userId')
+  @WorkspaceRole('admin')
+  @RequirePermission(TokenPermission.WorkspaceManage)
+  unassignConsultant(
+    @Param('workspaceId') workspaceId: string,
+    @Param('runId', ParseUUIDPipe) runId: string,
+    @Param('userId') userId: string,
+  ) {
+    return this.consultants.unassign(workspaceId, runId, userId);
+  }
+
   @Get(':runId/specs')
   @WorkspaceRole('code')
   specs(@Param('workspaceId') workspaceId: string, @Param('runId', ParseUUIDPipe) runId: string) {
@@ -167,6 +217,34 @@ export class CloudAgentRunsController {
     @CurrentUser() user: AuthUser,
   ) {
     await this.questions.answer(workspaceId, runId, requestId, user.id, body.answers);
+    return this.runs.detail(workspaceId, runId);
+  }
+
+  /** Saves one question's answer; `final` says the caller expects it to complete the record. */
+  @Put(':runId/questions/:requestId/answers/:index')
+  @WorkspaceRole('code')
+  async saveAnswer(
+    @Param('workspaceId') workspaceId: string,
+    @Param('runId', ParseUUIDPipe) runId: string,
+    @Param('requestId', ParseUUIDPipe) requestId: string,
+    @Param('index', ParseIntPipe) index: number,
+    @Body(new ZodValidationPipe(SaveAnswerSchema)) { final, ...answer }: SaveAnswerInput,
+    @CurrentUser() user: AuthUser,
+  ) {
+    await this.questions.saveAnswer(workspaceId, runId, requestId, index, user.id, answer, final);
+    return this.runs.detail(workspaceId, runId);
+  }
+
+  @Put(':runId/questions/:requestId/audience/:index')
+  @WorkspaceRole('code')
+  async setAudience(
+    @Param('workspaceId') workspaceId: string,
+    @Param('runId', ParseUUIDPipe) runId: string,
+    @Param('requestId', ParseUUIDPipe) requestId: string,
+    @Param('index', ParseIntPipe) index: number,
+    @Body(new ZodValidationPipe(SetAudienceSchema)) body: SetAudienceInput,
+  ) {
+    await this.questions.setAudience(workspaceId, runId, requestId, index, body.audience);
     return this.runs.detail(workspaceId, runId);
   }
 

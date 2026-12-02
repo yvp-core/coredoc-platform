@@ -67,6 +67,8 @@ export type QuestionsPolicy = 'pause' | 'assume';
 export interface AgentRun {
   id: string;
   issueKey: string;
+  /** The name a person gave the run; null shows the issue key. */
+  displayTitle: string | null;
   workflow: RunWorkflow;
   status: RunStatus;
   phase: TurnKind;
@@ -138,13 +140,22 @@ export interface QuestionAnswer {
   other?: string;
 }
 
+/** A saved answer of one question, with who saved it and when (absent on answers saved before slots). */
+export interface AgentRunAnswerSlot extends QuestionAnswer {
+  answeredBy: { userId: string; email: string | null } | null;
+  answeredAt: string | null;
+}
+
 export interface AgentRunQuestion {
   requestId: string;
   kind: 'clarification' | 'repository_request';
   phase: TurnKind;
   state: 'open' | 'answered' | 'auto_answered' | 'cancelled';
-  questions: AskedQuestion[];
+  /** `audience` says who answers each question; absent from servers that predate it. */
+  questions: Array<AskedQuestion & { audience?: 'consultant' | 'team' }>;
   answers: QuestionAnswer[] | null;
+  /** Saved answers one per question, null where none; null when nothing is saved. Absent on older servers. */
+  slots?: (AgentRunAnswerSlot | null)[] | null;
   askedAt: string;
   answeredAt: string | null;
   /** Null when answered automatically. */
@@ -208,6 +219,8 @@ export interface AgentRunDetail extends AgentRun {
   /** The issue on the Jira connector's site; null when the connector has no site URL. */
   issueUrl: string | null;
   latestSpec: AgentRunSpec | null;
+  /** Members whose role is consultant, assigned to this run; only they of the consultants see it. */
+  consultants: RunConsultant[];
   repositories: RunRepository[];
   result?: AgentRunResult | null;
   pullRequests?: AgentRunPullRequest[];
@@ -217,6 +230,11 @@ export interface AgentRunDetail extends AgentRun {
   openQuestion: AgentRunQuestion | null;
   /** Every question of the run, oldest first. */
   questions: AgentRunQuestion[];
+}
+
+export interface RunConsultant {
+  userId: string;
+  email: string;
 }
 
 export interface AgentRunList {

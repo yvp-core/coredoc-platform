@@ -11,6 +11,7 @@ import { PrismaService } from './prisma.service.js';
 import { linkPendingMemberships } from '../auth/oauth/link-pending-memberships.js';
 import type { IntentReleaseTrigger, Prisma } from '../generated/prisma/client.js';
 import { can, roleAllows } from '../auth/iam.js';
+import { CONSULTANT_ROLE, RUN_RESOURCE } from '../modules/cloud-agent-runs/run-consultants.js';
 import {
   lockWorkspaceRepositoryIdentity,
   WORKSPACE_REPOSITORY_TRANSACTION_OPTIONS,
@@ -294,14 +295,22 @@ export class ControlPlaneService {
     });
   }
 
+  /**
+   * Run assignments are for consultants only: any other role drops them in the same transaction, so
+   * a member made consultant again starts with no runs. Removing a member drops them by FK cascade.
+   */
   async updateMemberRole(workspaceId: string, userId: string, role: string) {
-    return withRole(
-      await this.prisma.workspaceMember.update({
+    return this.prisma.$transaction(async (transaction) => {
+      const member = await transaction.workspaceMember.update({
         where: { workspaceId_userId: { workspaceId, userId } },
         data: { bindings: { updateMany: { where: { resourceType: 'workspace' }, data: { role } } } },
         include: WORKSPACE_ROLE,
-      }),
-    );
+      });
+      if (role !== CONSULTANT_ROLE) {
+        await transaction.accessBinding.deleteMany({ where: { workspaceId, userId, resourceType: RUN_RESOURCE } });
+      }
+      return withRole(member);
+    });
   }
 
   async removeMember(workspaceId: string, userId: string) {

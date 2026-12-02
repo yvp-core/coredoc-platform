@@ -1,7 +1,8 @@
 /**
  * Access model: a principal (member or group) holds a ROLE on a RESOURCE (the
  * workspace, one repo or one intent domain); a role is a set of ACTIONS. Bindings are stored in
- * `access_bindings`; this file is the only place that says what a role may do.
+ * `access_bindings`; this file is the only place that says what a role may do. A `consultant`
+ * binding on one agent run only narrows which runs a consultant sees (cloud-agent-runs/run-consultants.ts).
  *
  * Allow-only: there are no deny rules. A repo or intent domain is closed by
  * marking it `restricted`, which stops workspace bindings from reaching it.

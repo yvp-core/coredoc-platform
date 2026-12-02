@@ -33,6 +33,7 @@ import { CloudAgentRunSweep } from './cloud-agent-run-sweep.service.js';
 import { CloudAgentRunWorkflows } from './cloud-agent-run-workflows.service.js';
 import { CloudAgentRunnerController } from './cloud-agent-runner.controller.js';
 import { CloudAgentRunsController } from './cloud-agent-runs.controller.js';
+import { CloudAgentRunsConsultantController } from './cloud-agent-runs-consultant.controller.js';
 import {
   CLOUD_AGENT_RUNS_CLOCK,
   CLOUD_AGENT_RUNS_RETRY_DELAY,
@@ -54,6 +55,11 @@ const TEST_DATABASE_URL = process.env.CLOUD_AGENT_RUNS_TEST_DATABASE_URL ?? '';
 const RUN = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6)}`;
 const ADMIN = { id: `${RUN}-admin`, email: 'admin@example.com' };
 const MEMBER = { id: `${RUN}-member`, email: 'member@example.com' };
+const CONSULTANT = { id: `${RUN}-consultant`, email: 'consultant@example.com' };
+const OWNER = { id: `${RUN}-owner`, email: 'owner@example.com' };
+const SECOND_CONSULTANT = { id: `${RUN}-consultant-2`, email: 'consultant-2@example.com' };
+/** A consultant whose role the tests change. */
+const CHANGING = { id: `${RUN}-consultant-3`, email: 'consultant-3@example.com' };
 
 const workflow = (
   id: string,
@@ -139,6 +145,10 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
     await seedMembers(prisma, [
       { workspaceId, userId: ADMIN.id, email: ADMIN.email, role: 'admin' },
       { workspaceId, userId: MEMBER.id, email: MEMBER.email, role: 'member' },
+      { workspaceId, userId: CONSULTANT.id, email: CONSULTANT.email, role: 'consultant' },
+      { workspaceId, userId: OWNER.id, email: OWNER.email, role: 'owner' },
+      { workspaceId, userId: SECOND_CONSULTANT.id, email: SECOND_CONSULTANT.email, role: 'consultant' },
+      { workspaceId, userId: CHANGING.id, email: CHANGING.email, role: 'consultant' },
     ]);
     const jiraConnector = await prisma.deliveryConnector.create({
       data: {
@@ -176,10 +186,17 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       },
     });
 
-    const users = new Map([ADMIN, MEMBER].map((user) => [user.id, user]));
+    const users = new Map(
+      [ADMIN, MEMBER, CONSULTANT, OWNER, SECOND_CONSULTANT, CHANGING].map((user) => [user.id, user]),
+    );
     const storage = configFromEnv().storage;
     const moduleRef = await Test.createTestingModule({
-      controllers: [CloudAgentRunsController, CloudAgentRunnerController, TokensController],
+      controllers: [
+        CloudAgentRunsController,
+        CloudAgentRunsConsultantController,
+        CloudAgentRunnerController,
+        TokensController,
+      ],
       providers: [
         { provide: PrismaService, useValue: prisma as unknown as PrismaService },
         ControlPlaneService,
@@ -314,6 +331,13 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
     (await api().get(`${runsBase()}/workflows`).set('Authorization', human(user)).expect(200)).body.workflows as Array<
       WorkflowShape & { startable: boolean; reason: string | null }
     >;
+
+  const assignConsultant = (runId: string, userId: string, user: { id: string } = ADMIN) =>
+    api().put(`${runsBase()}/${runId}/consultants/${userId}`).set('Authorization', human(user));
+  const unassignConsultant = (runId: string, userId: string, user: { id: string } = ADMIN) =>
+    api().delete(`${runsBase()}/${runId}/consultants/${userId}`).set('Authorization', human(user));
+  const rename = (runId: string, body: object, user: { id: string } = ADMIN) =>
+    api().put(`${runsBase()}/${runId}/title`).set('Authorization', human(user)).send(body);
 
   const turnsOf = (runId: string, kind: string) => prisma.cloudAgentRunTurn.count({ where: { runId, kind } });
 
@@ -584,6 +608,540 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       await saveSettings({ workflowAccess: { x: { members: [MEMBER.id, `${RUN}-outsider`] } } }).expect(400);
       const settings = await api().get(`${runsBase()}/settings`).set('Authorization', human(ADMIN)).expect(200);
       expect(settings.body.workflowAccess).toEqual({});
+    });
+  });
+
+  describe('questions split between the team and a consultant', () => {
+    const LAYOUT = 'Which layout applies?  [Consultant]';
+    const FORMATS = 'Which formats apply?';
+    const MIDDLE = 'Is [consultant] a word here?';
+    const options = [
+      { label: 'Compact', description: 'One line per item' },
+      { label: 'Detailed', description: 'One section per item' },
+    ];
+
+    /** An X run waiting on one record: the first question tagged for the consultant, the others not. */
+    async function asked() {
+      const { body: run } = await start({ workflow: 'x' }).expect(201);
+      const turn = await claimTurn();
+      const reported = await turnCall(turn, 'questions', {
+        toolUseId: 'toolu_split',
+        questions: [
+          { question: LAYOUT, header: 'Layout', options, multiSelect: false },
+          { question: FORMATS, header: 'Formats', options, multiSelect: true },
+          { question: MIDDLE, header: 'Word', options, multiSelect: false },
+        ],
+      }).expect(200);
+      expect(reported.body.state).toBe('open');
+      await complete(turn).expect(200);
+      await assignConsultant(run.id, CONSULTANT.id).expect(200);
+      return { runId: run.id as string, requestId: reported.body.requestId as string, turn };
+    }
+
+    const team = (runId: string, requestId: string, path: string, body: object, user: { id: string } = MEMBER) =>
+      api().put(`${runsBase()}/${runId}/questions/${requestId}/${path}`).set('Authorization', human(user)).send(body);
+    const consultant = (runId: string, requestId: string, index: number, body: object) =>
+      api()
+        .put(`/api/v1/workspaces/${workspaceId}/consultant-runs/${runId}/questions/${requestId}/answers/${index}`)
+        .set('Authorization', human(CONSULTANT))
+        .send(body);
+    const consultantRecord = async (runId: string) =>
+      (
+        await api()
+          .get(`/api/v1/workspaces/${workspaceId}/consultant-runs/${runId}/questions`)
+          .set('Authorization', human(CONSULTANT))
+          .expect(200)
+      ).body.records;
+    const stored = (requestId: string) => prisma.cloudAgentRunQuestion.findUniqueOrThrow({ where: { requestId } });
+
+    it('stores the asked text, gives only a question ending with the tag to the consultant, and shows it untagged', async () => {
+      const { runId, requestId } = await asked();
+
+      expect(((await stored(requestId)).questions as Array<{ question: string }>).map((q) => q.question)).toEqual([
+        LAYOUT,
+        FORMATS,
+        MIDDLE,
+      ]);
+      const open = (await detail(runId)).openQuestion;
+      expect(open.questions.map((q: { question: string; audience: string }) => [q.question, q.audience])).toEqual([
+        ['Which layout applies?', 'consultant'],
+        [FORMATS, 'team'],
+        [MIDDLE, 'team'],
+      ]);
+      expect(open.slots).toBeNull();
+      expect(await consultantRecord(runId)).toEqual([
+        expect.objectContaining({
+          questions: [expect.objectContaining({ index: 0, question: 'Which layout applies?' })],
+          otherOpen: 2,
+        }),
+      ]);
+    });
+
+    it('leaves the tag as plain text on a run that works on repositories, so the team answers it', async () => {
+      const { body: run } = await start({ workflow: 'default' }).expect(201);
+      const turn = await claimTurn();
+      const reported = await turnCall(turn, 'questions', {
+        toolUseId: 'toolu_repository_tag',
+        questions: [{ question: LAYOUT, header: 'Layout', options, multiSelect: false }],
+      }).expect(200);
+      await complete(turn).expect(200);
+
+      const open = (await detail(run.id)).openQuestion;
+      expect(open.questions[0]).toMatchObject({ question: 'Which layout applies?', audience: 'team' });
+      await act(run.id, `questions/${reported.body.requestId}/answer`, MEMBER, {
+        answers: [{ labels: ['Compact'] }],
+      }).expect(200);
+      expect((await stored(reported.body.requestId)).state).toBe('answered');
+    });
+
+    it('hands a question over and takes it back while its slot is unsaved; refuses once saved or closed', async () => {
+      const { runId, requestId } = await asked();
+
+      const handed = await team(runId, requestId, 'audience/1', { audience: 'consultant' }).expect(200);
+      expect(handed.body.openQuestion.questions[1]).toMatchObject({ question: FORMATS, audience: 'consultant' });
+      expect((await consultantRecord(runId))[0].questions.map((q: { index: number }) => q.index)).toEqual([0, 1]);
+      await team(runId, requestId, 'audience/1', { audience: null }).expect(200);
+      expect((await consultantRecord(runId))[0].questions.map((q: { index: number }) => q.index)).toEqual([0]);
+
+      await consultant(runId, requestId, 0, { labels: ['Compact'], final: false }).expect(200);
+      const saved = await team(runId, requestId, 'audience/0', { audience: null }).expect(409);
+      expect(saved.body.code).toBe('QUESTION_SLOT_SAVED');
+      await team(runId, requestId, 'audience/7', { audience: 'consultant' }).expect(400);
+      await team(runId, requestId, 'audience/1', { audience: 'everyone' }).expect(400);
+
+      await act(runId, 'cancel').expect(200);
+      const closed = await team(runId, requestId, 'audience/1', { audience: 'consultant' }).expect(409);
+      expect(closed.body.code).toBe('RUN_TERMINAL');
+    });
+
+    it('the team saves its slots, sees who saved each, and the last save resumes the run with the answers keyed as asked', async () => {
+      const { runId, requestId, turn } = await asked();
+      await consultant(runId, requestId, 0, { labels: ['Detailed'], final: false }).expect(200);
+
+      const first = await team(runId, requestId, 'answers/1', { labels: ['Compact'], final: false }).expect(200);
+      expect(first.body.openQuestion.slots).toEqual([
+        {
+          labels: ['Detailed'],
+          answeredBy: { userId: CONSULTANT.id, email: CONSULTANT.email },
+          answeredAt: expect.any(String),
+        },
+        {
+          labels: ['Compact'],
+          answeredBy: { userId: MEMBER.id, email: MEMBER.email },
+          answeredAt: expect.any(String),
+        },
+        null,
+      ]);
+      expect((await consultantRecord(runId))[0]).toMatchObject({ answers: [{ labels: ['Detailed'] }], otherOpen: 1 });
+      expect(JSON.stringify(await consultantRecord(runId))).not.toContain(MEMBER.id);
+      const mismatch = await team(runId, requestId, 'answers/2', { labels: ['Compact'], final: false }).expect(409);
+      expect(mismatch.body.code).toBe('QUESTION_SLOTS_CHANGED');
+
+      const last = await team(runId, requestId, 'answers/2', { labels: ['Compact'], final: true }).expect(200);
+      expect(last.body).toMatchObject({ status: 'running', openQuestion: null });
+      await team(runId, requestId, 'answers/2', { labels: ['Detailed'], final: true }).expect(409);
+
+      const resumed = await claimTurn();
+      expect(resumed.body.run.sessionId).toBe(turn.body.run.sessionId);
+      expect(resumed.body.answer).toEqual({
+        requestId,
+        toolUseId: 'toolu_split',
+        answers: { [LAYOUT]: 'Detailed', [FORMATS]: 'Compact', [MIDDLE]: 'Compact' },
+      });
+      expect(resumed.body.turn.inputText).toBe(
+        [
+          'A person answered your question in Coredoc:',
+          `- ${LAYOUT} Detailed`,
+          `- ${FORMATS} Compact`,
+          `- ${MIDDLE} Compact`,
+          '',
+          'Continue where you stopped.',
+        ].join('\n'),
+      );
+    });
+
+    it('refuses to change the audience of a question in a run that works on repositories', async () => {
+      const { body: run } = await start({ workflow: 'default' }).expect(201);
+      const turn = await claimTurn();
+      const reported = await turnCall(turn, 'questions', {
+        toolUseId: 'toolu_repository_run',
+        questions: [{ question: FORMATS, header: 'Formats', options, multiSelect: false }],
+      }).expect(200);
+      await complete(turn).expect(200);
+
+      for (const audience of ['consultant', null]) {
+        const refused = await team(run.id, reported.body.requestId, 'audience/0', { audience }).expect(409);
+        expect(refused.body).toMatchObject({
+          code: 'RUN_USES_REPOSITORIES',
+          message: 'Only questions of a run that works on no repository can go to a consultant.',
+        });
+      }
+      const row = await stored(reported.body.requestId);
+      expect(row.questions).toEqual([{ question: FORMATS, header: 'Formats', options, multiSelect: false }]);
+    });
+
+    describe('the whole-record answer', () => {
+      const whole = (runId: string, requestId: string, labels: string[][]) =>
+        act(runId, `questions/${requestId}/answer`, MEMBER, { answers: labels.map((chosen) => ({ labels: chosen })) });
+
+      /** A record of two team questions, asked by an X run. */
+      async function plain() {
+        const { body: run } = await start({ workflow: 'x' }).expect(201);
+        const turn = await claimTurn();
+        const reported = await turnCall(turn, 'questions', {
+          toolUseId: 'toolu_plain',
+          questions: [
+            { question: FORMATS, header: 'Formats', options, multiSelect: true },
+            { question: MIDDLE, header: 'Word', options, multiSelect: false },
+          ],
+        }).expect(200);
+        await complete(turn).expect(200);
+        return { runId: run.id as string, requestId: reported.body.requestId as string };
+      }
+
+      it('still answers a record with nothing saved and no question for the consultant', async () => {
+        const { runId, requestId } = await plain();
+
+        const answered = await whole(runId, requestId, [['Compact'], ['Detailed']]).expect(200);
+
+        expect(answered.body).toMatchObject({ status: 'running', openQuestion: null });
+        expect((await stored(requestId)).state).toBe('answered');
+      });
+
+      it('refuses a record with a saved slot, keeping the slot', async () => {
+        const { runId, requestId } = await plain();
+        await team(runId, requestId, 'answers/0', { labels: ['Compact'], final: false }).expect(200);
+
+        const refused = await whole(runId, requestId, [['Detailed'], ['Detailed']]).expect(409);
+
+        expect(refused.body).toMatchObject({
+          code: 'QUESTION_ANSWER_BY_SLOT',
+          message: 'Part of this question is answered or is for a consultant; answer it question by question.',
+        });
+        const row = await stored(requestId);
+        expect(row.state).toBe('open');
+        expect(row.answers).toEqual([expect.objectContaining({ labels: ['Compact'] }), null]);
+      });
+
+      it('refuses a record with a question for the consultant, even with nothing saved', async () => {
+        const { runId, requestId } = await asked();
+
+        const refused = await whole(runId, requestId, [['Compact'], ['Compact'], ['Compact']]).expect(409);
+
+        expect(refused.body.code).toBe('QUESTION_ANSWER_BY_SLOT');
+        expect(await stored(requestId)).toMatchObject({ state: 'open', answers: null });
+      });
+    });
+
+    it('a consultant reaches none of the team routes', async () => {
+      const { runId, requestId } = await asked();
+
+      for (const [path, body] of [
+        ['answers/0', { labels: ['Compact'], final: false }],
+        ['audience/1', { audience: 'consultant' }],
+      ] as const) {
+        await team(runId, requestId, path, body, CONSULTANT).expect(403);
+      }
+      await api().get(`${runsBase()}/${runId}`).set('Authorization', human(CONSULTANT)).expect(403);
+      expect((await stored(requestId)).answers).toBeNull();
+    });
+  });
+  describe('consultants assigned to a run', () => {
+    const consultantRuns = async (user: { id: string }) =>
+      (
+        await api().get(`/api/v1/workspaces/${workspaceId}/consultant-runs?limit=100`).set('Authorization', human(user))
+      ).body.runs.map((run: { id: string }) => run.id) as string[];
+
+    /** A run of X with one answered clarification, so the consultant list can show it. */
+    async function reviewRun() {
+      const { body: run } = await start({ workflow: 'x' }).expect(201);
+      await prisma.cloudAgentRunQuestion.create({
+        data: {
+          workspaceId,
+          runId: run.id,
+          kind: 'clarification',
+          phase: 'questions',
+          state: 'answered',
+          questions: [{ question: 'Which layout applies?', header: 'Layout', options: [], multiSelect: false }],
+          answers: [{ labels: [], other: 'Compact' }],
+          askedAt: now,
+          answeredAt: now,
+        },
+      });
+      return run.id as string;
+    }
+
+    it('an admin or owner assigns and removes consultants; the run detail lists them; assigning twice changes nothing', async () => {
+      const runId = await reviewRun();
+      expect((await detail(runId)).consultants).toEqual([]);
+      expect(await consultantRuns(CONSULTANT)).not.toContain(runId);
+
+      const first = await assignConsultant(runId, CONSULTANT.id).expect(200);
+      expect(first.body).toEqual({ consultants: [{ userId: CONSULTANT.id, email: CONSULTANT.email }] });
+      await assignConsultant(runId, CONSULTANT.id, OWNER).expect(200);
+      const both = await assignConsultant(runId, SECOND_CONSULTANT.id, OWNER).expect(200);
+      // Ordered by email.
+      expect(both.body.consultants).toEqual([
+        { userId: SECOND_CONSULTANT.id, email: SECOND_CONSULTANT.email },
+        { userId: CONSULTANT.id, email: CONSULTANT.email },
+      ]);
+      expect(
+        await prisma.accessBinding.count({
+          where: { resourceType: 'agent_run', resourceId: runId, userId: CONSULTANT.id },
+        }),
+      ).toBe(1);
+      expect((await detail(runId)).consultants).toEqual(both.body.consultants);
+      const listed = await api()
+        .get(`${runsBase()}/${runId}/consultants`)
+        .set('Authorization', human(OWNER))
+        .expect(200);
+      expect(listed.body).toEqual(both.body);
+      expect(await consultantRuns(CONSULTANT)).toContain(runId);
+
+      const removed = await unassignConsultant(runId, CONSULTANT.id).expect(200);
+      expect(removed.body.consultants).toEqual([{ userId: SECOND_CONSULTANT.id, email: SECOND_CONSULTANT.email }]);
+      await unassignConsultant(runId, CONSULTANT.id).expect(200);
+      expect(await consultantRuns(CONSULTANT)).not.toContain(runId);
+      expect(await consultantRuns(SECOND_CONSULTANT)).toContain(runId);
+    });
+
+    it('refuses a member and a consultant on every assignment route', async () => {
+      const runId = await reviewRun();
+      for (const user of [MEMBER, CONSULTANT]) {
+        await assignConsultant(runId, CONSULTANT.id, user).expect(403);
+        await unassignConsultant(runId, CONSULTANT.id, user).expect(403);
+        await api().get(`${runsBase()}/${runId}/consultants`).set('Authorization', human(user)).expect(403);
+      }
+      expect(await prisma.accessBinding.count({ where: { resourceType: 'agent_run', resourceId: runId } })).toBe(0);
+    });
+
+    it('refuses a member whose role is not consultant, a user of no member, and a run on repositories', async () => {
+      const runId = await reviewRun();
+
+      const notConsultant = await assignConsultant(runId, MEMBER.id).expect(400);
+      expect(notConsultant.body.code).toBe('NOT_A_CONSULTANT');
+      const admin = await assignConsultant(runId, ADMIN.id).expect(400);
+      expect(admin.body.code).toBe('NOT_A_CONSULTANT');
+      const stranger = await assignConsultant(runId, `${RUN}-stranger`).expect(404);
+      expect(stranger.body.code).toBe('MEMBER_NOT_FOUND');
+
+      const { body: onRepositories } = await start({ workflow: 'default' }).expect(201);
+      const refused = await assignConsultant(onRepositories.id, CONSULTANT.id).expect(409);
+      expect(refused.body.code).toBe('RUN_USES_REPOSITORIES');
+      expect((await detail(onRepositories.id)).consultants).toEqual([]);
+      expect(
+        await prisma.accessBinding.count({
+          where: { resourceType: 'agent_run', resourceId: { in: [runId, onRepositories.id] } },
+        }),
+      ).toBe(0);
+    });
+
+    it('a role change away from consultant drops its runs: made consultant again, it sees none and is not listed', async () => {
+      const runId = await reviewRun();
+      await assignConsultant(runId, CHANGING.id).expect(200);
+      expect(await consultantRuns(CHANGING)).toContain(runId);
+      const members = app.get(ControlPlaneService);
+
+      await members.updateMemberRole(workspaceId, CHANGING.id, 'member');
+      expect(await prisma.accessBinding.count({ where: { userId: CHANGING.id, resourceType: 'agent_run' } })).toBe(0);
+      expect((await detail(runId)).consultants).toEqual([]);
+      await members.updateMemberRole(workspaceId, CHANGING.id, 'consultant');
+
+      expect(await consultantRuns(CHANGING)).not.toContain(runId);
+      await api()
+        .get(`/api/v1/workspaces/${workspaceId}/consultant-runs/${runId}/questions`)
+        .set('Authorization', human(CHANGING))
+        .expect(404);
+      expect((await detail(runId)).consultants).toEqual([]);
+    });
+
+    it('a consultant unassigned through the route can neither read the run nor save in it', async () => {
+      const runId = await reviewRun();
+      const { requestId } = await prisma.cloudAgentRunQuestion.create({
+        data: {
+          workspaceId,
+          runId,
+          kind: 'clarification',
+          phase: 'questions',
+          state: 'open',
+          questions: [
+            {
+              question: 'Which layout applies? [consultant]',
+              header: 'Layout',
+              options: [
+                { label: 'Compact', description: 'One line per item' },
+                { label: 'Detailed', description: 'One section per item' },
+              ],
+              multiSelect: false,
+              audience: 'consultant',
+            },
+          ],
+          askedAt: now,
+        },
+      });
+      await assignConsultant(runId, CONSULTANT.id).expect(200);
+      const consultantBase = `/api/v1/workspaces/${workspaceId}/consultant-runs`;
+      const missing = await api()
+        .get(`${consultantBase}/00000000-0000-4000-8000-000000000000/questions`)
+        .set('Authorization', human(CONSULTANT))
+        .expect(404);
+
+      await unassignConsultant(runId, CONSULTANT.id).expect(200);
+
+      const read = await api()
+        .get(`${consultantBase}/${runId}/questions`)
+        .set('Authorization', human(CONSULTANT))
+        .expect(404);
+      const saved = await api()
+        .put(`${consultantBase}/${runId}/questions/${requestId}/answers/0`)
+        .set('Authorization', human(CONSULTANT))
+        .send({ labels: ['Compact'], final: true })
+        .expect(404);
+      expect(read.body).toEqual(missing.body);
+      expect(saved.body).toEqual(missing.body);
+      expect((await prisma.cloudAgentRunQuestion.findUniqueOrThrow({ where: { requestId } })).answers).toBeNull();
+    });
+
+    it("refuses another workspace's run and another workspace's consultant", async () => {
+      const runId = await reviewRun();
+      const other = await prisma.workspace.create({ data: { name: `carw-other-${RUN}`, slug: `carw-other-${RUN}` } });
+      try {
+        const outsider = { id: `${RUN}-outside-consultant`, email: 'outside-consultant@example.com' };
+        await seedMembers(prisma, [
+          { workspaceId: other.id, userId: outsider.id, email: outsider.email, role: 'consultant' },
+        ]);
+        const foreignRun = await prisma.cloudAgentRun.create({
+          data: {
+            ...(await prisma.cloudAgentRun.findUniqueOrThrow({
+              where: { id: runId },
+              select: {
+                trigger: true,
+                runOwnerId: true,
+                status: true,
+                phase: true,
+                scopeQuestionsPolicy: true,
+                scopeAcceptancePolicy: true,
+                workflow: true,
+                maxSpendUsd: true,
+                maxActiveSeconds: true,
+                waitingLimitSeconds: true,
+                maxTurnDurationSeconds: true,
+                maxRepositories: true,
+              },
+            })),
+            workspaceId: other.id,
+            jiraIssueId: `${RUN}-foreign`,
+            issueKey: 'ACME-1',
+            runOrdinal: 1,
+            branch: 'coredoc/ACME-1',
+            workflowShape: X as never,
+            sessionIds: {},
+          },
+        });
+
+        const member = await assignConsultant(runId, outsider.id).expect(404);
+        expect(member.body.code).toBe('MEMBER_NOT_FOUND');
+        const run = await assignConsultant(foreignRun.id, CONSULTANT.id).expect(404);
+        expect(run.body.code).toBe('RUN_NOT_FOUND');
+        await unassignConsultant(foreignRun.id, CONSULTANT.id).expect(404);
+        await api().get(`${runsBase()}/${foreignRun.id}/consultants`).set('Authorization', human(ADMIN)).expect(404);
+      } finally {
+        await prisma.workspace.delete({ where: { id: other.id } });
+      }
+    });
+  });
+
+  describe('the name a run is shown under', () => {
+    const row = (runId: string) => prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: runId } });
+
+    it('a start keeps a trimmed title, a blank or missing one is null, and the list and detail show it', async () => {
+      const { body: titled } = await start({ workflow: 'x', displayTitle: '  Acme report review  ' }).expect(201);
+      const { body: blank } = await start({ workflow: 'x', displayTitle: '   ' }).expect(201);
+      const { body: none } = await start({ workflow: 'x' }).expect(201);
+
+      expect(titled.displayTitle).toBe('Acme report review');
+      expect((await row(titled.id)).displayTitle).toBe('Acme report review');
+      expect((await row(blank.id)).displayTitle).toBeNull();
+      expect((await detail(none.id)).displayTitle).toBeNull();
+      const list = await api().get(`${runsBase()}?limit=100`).set('Authorization', human(MEMBER)).expect(200);
+      expect(list.body.runs.find((run: { id: string }) => run.id === titled.id).displayTitle).toBe(
+        'Acme report review',
+      );
+    });
+
+    it.each([
+      { name: 'longer than 255 characters', displayTitle: 'A'.repeat(256) },
+      { name: 'not a string', displayTitle: 42 },
+    ])('refuses a start whose title is $name, creating no run', async ({ displayTitle }) => {
+      const before = await prisma.cloudAgentRun.count({ where: { workspaceId } });
+      const refused = await start({ workflow: 'x', displayTitle }).expect(400);
+      expect(refused.body.message).toEqual(expect.stringContaining('displayTitle'));
+      expect(await prisma.cloudAgentRun.count({ where: { workspaceId } })).toBe(before);
+    });
+
+    it('accepts a title of exactly 255 characters', async () => {
+      const { body: run } = await start({ workflow: 'x', displayTitle: 'A'.repeat(255) }).expect(201);
+      expect((await row(run.id)).displayTitle).toHaveLength(255);
+    });
+
+    it('a re-run copies the title; a continued run keeps it', async () => {
+      const runId = await failedRun('x');
+      await rename(runId, { displayTitle: 'Acme report review' }).expect(200);
+
+      await act(runId, 'continue', MEMBER, { text: 'Again.' }).expect(200);
+      expect((await detail(runId)).displayTitle).toBe('Acme report review');
+      await act(runId, 'cancel').expect(200);
+      const rerun = await act(runId, 'rerun').expect(201);
+      expect(rerun.body.displayTitle).toBe('Acme report review');
+    });
+
+    it.each([
+      ['a NUL character', 'Report\u0000layout'],
+      ['a line break', 'Report\nlayout'],
+      ['an escape character', 'Report\u001blayout'],
+    ])('refuses a title with %s on start and on rename', async (_name, displayTitle) => {
+      const before = await prisma.cloudAgentRun.count({ where: { workspaceId } });
+      const started = await start({ workflow: 'x', displayTitle }).expect(400);
+      expect(started.body.message).toEqual(expect.stringContaining('control characters'));
+      expect(await prisma.cloudAgentRun.count({ where: { workspaceId } })).toBe(before);
+
+      const { body: run } = await start({ workflow: 'x', displayTitle: 'Report layout' }).expect(201);
+      await rename(run.id, { displayTitle }).expect(400);
+      expect((await row(run.id)).displayTitle).toBe('Report layout');
+    });
+
+    it('a rename leaves the time the run last changed as it was', async () => {
+      const { body: run } = await start({ workflow: 'x' }).expect(201);
+      const before = (await row(run.id)).updatedAt;
+
+      await rename(run.id, { displayTitle: 'Report layout' }).expect(200);
+
+      const after = await row(run.id);
+      expect(after.displayTitle).toBe('Report layout');
+      expect(after.updatedAt).toEqual(before);
+    });
+
+    it('an admin or owner renames and clears it in any state; a member and a consultant are refused', async () => {
+      const { body: run } = await start({ workflow: 'x' }).expect(201);
+
+      const renamed = await rename(run.id, { displayTitle: '  Report layout ' }).expect(200);
+      expect(renamed.body.displayTitle).toBe('Report layout');
+      await act(run.id, 'cancel').expect(200);
+      await rename(run.id, { displayTitle: 'Export schedule' }, OWNER).expect(200);
+      expect((await row(run.id)).displayTitle).toBe('Export schedule');
+
+      for (const user of [MEMBER, CONSULTANT]) {
+        await rename(run.id, { displayTitle: 'Other' }, user).expect(403);
+      }
+      for (const body of [{}, { displayTitle: 'A'.repeat(256) }, { displayTitle: 'Ok', extra: true }]) {
+        await rename(run.id, body).expect(400);
+      }
+      expect((await row(run.id)).displayTitle).toBe('Export schedule');
+
+      expect((await rename(run.id, { displayTitle: '' }).expect(200)).body.displayTitle).toBeNull();
+      await rename(run.id, { displayTitle: 'Again' }).expect(200);
+      expect((await rename(run.id, { displayTitle: null }).expect(200)).body.displayTitle).toBeNull();
+      await rename('00000000-0000-4000-8000-000000000000', { displayTitle: 'Missing' }).expect(404);
     });
   });
 });

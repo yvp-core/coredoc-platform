@@ -20,11 +20,18 @@ export interface ConsultantRunList {
   nextOffset: number | null;
 }
 
+/** A question meant for the consultant; `index` is its position in the record, which saves address. */
+export type ConsultantQuestion = AskedQuestion & { index: number };
+
 export interface ConsultantQuestionRecord {
   requestId: string;
   state: 'open' | 'answered' | 'cancelled';
-  questions: AskedQuestion[];
-  answers: QuestionAnswer[] | null;
+  /** Only the consultant's questions of the record. */
+  questions: ConsultantQuestion[];
+  /** One entry per question; on an open record null marks a question with no saved answer yet. */
+  answers: (QuestionAnswer | null)[] | null;
+  /** The record's other questions, answered by the team, that have no saved answer yet. */
+  otherOpen: number;
   askedAt: string;
   answeredAt: string | null;
 }
@@ -47,3 +54,25 @@ export const consultantRunQuestionsQueryOptions = (wsId: string, runId: string) 
     queryFn: () => request<ConsultantRunQuestions>(`${base(wsId)}/${runId}/questions`),
     refetchInterval: 10_000,
   });
+
+/**
+ * Saves one question's answer; saving the last unanswered question of a record answers the record.
+ * `final` says the page showed this save as the one that sends the group; the server refuses a mismatch.
+ */
+export function saveConsultantAnswer(params: {
+  wsId: string;
+  runId: string;
+  requestId: string;
+  index: number;
+  answer: QuestionAnswer;
+  final: boolean;
+}): Promise<ConsultantRunQuestions> {
+  return request<ConsultantRunQuestions>(
+    `${base(params.wsId)}/${params.runId}/questions/${params.requestId}/answers/${params.index}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...params.answer, final: params.final }),
+    },
+  );
+}

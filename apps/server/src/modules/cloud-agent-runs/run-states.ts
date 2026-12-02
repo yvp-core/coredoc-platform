@@ -71,6 +71,12 @@ export enum QuestionKind {
   RepositoryRequest = 'repository_request',
 }
 
+/** Who a question is for. Stored only as `consultant`; a question without it is the team's. */
+export enum QuestionAudience {
+  Team = 'team',
+  Consultant = 'consultant',
+}
+
 export enum QuestionState {
   Open = 'open',
   Answered = 'answered',
@@ -134,6 +140,10 @@ export enum CloudAgentRunErrorCode {
   SpecVersionStale = 'SPEC_VERSION_STALE',
   QuestionAlreadyAnswered = 'QUESTION_ALREADY_ANSWERED',
   QuestionNotFound = 'QUESTION_NOT_FOUND',
+  QuestionSlotsChanged = 'QUESTION_SLOTS_CHANGED',
+  QuestionSlotSaved = 'QUESTION_SLOT_SAVED',
+  RunUsesRepositories = 'RUN_USES_REPOSITORIES',
+  QuestionAnswerBySlot = 'QUESTION_ANSWER_BY_SLOT',
   ArchiveTooLarge = 'ARCHIVE_TOO_LARGE',
   ArchiveNotFound = 'ARCHIVE_NOT_FOUND',
   TranscriptNotFound = 'TRANSCRIPT_NOT_FOUND',
@@ -147,6 +157,8 @@ export enum CloudAgentRunErrorCode {
   GithubUnavailable = 'GITHUB_UNAVAILABLE',
   UnknownWorkflow = 'UNKNOWN_WORKFLOW',
   WorkflowNotAllowed = 'WORKFLOW_NOT_ALLOWED',
+  MemberNotFound = 'MEMBER_NOT_FOUND',
+  NotAConsultant = 'NOT_A_CONSULTANT',
 }
 
 const ERROR_NAMES: Partial<Record<number, string>> = {

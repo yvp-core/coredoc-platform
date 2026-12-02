@@ -1,8 +1,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 import { ApiError } from '@/api/client';
-import { answerAgentRunQuestion } from '@/api/queries/agent-runs';
+import { answerAgentRunQuestion, saveAgentRunAnswer, setAgentRunQuestionAudience } from '@/api/queries/agent-runs';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHead } from '@/components/ui/card';
@@ -11,7 +11,8 @@ import { IntentMarkdown } from '@/features/intent/intent-markdown';
 import { formatRelativeTime } from '@/lib/time';
 
 import { phaseActivity } from './agent-run-presentation';
-import type { AgentRunDetail, AgentRunQuestion, AskedQuestion, QuestionAnswer } from './types';
+import { blockingChanges, completesRecord } from './answer-slots';
+import type { AgentRunAnswerSlot, AgentRunDetail, AgentRunQuestion, AskedQuestion, QuestionAnswer } from './types';
 
 /** One question's draft: chosen labels, free text, and (single choice) whether "Other" is the choice. */
 interface Draft {
@@ -184,7 +185,331 @@ function OpenQuestion({ wsId, run, open }: { wsId: string; run: AgentRunDetail; 
   );
 }
 
-/** Exactly one answer is accepted; a reviewer who answers second is told so. */
+function draftFromSlot(question: AskedQuestion, slot: QuestionAnswer): Draft {
+  const other = slot.other ?? '';
+  return {
+    labels: slot.labels,
+    other,
+    otherChosen: !question.multiSelect && slot.labels.length === 0 && other !== '',
+  };
+}
+
+function slotLine(slot: QuestionAnswer): string {
+  return [...slot.labels, ...(slot.other ? [`Other: ${slot.other}`] : [])].join(' · ');
+}
+
+/** Marks an answer that holds free text typed instead of, or besides, a chosen option. */
+function TypedAnswerBadge({ answer }: { answer: QuestionAnswer | null | undefined }) {
+  return answer?.other ? <Badge variant="warn">Typed answer</Badge> : null;
+}
+
+const SAVED_MEANWHILE =
+  'An answer to this question was saved meanwhile. Keep the saved answer, or save yours to replace it.';
+const HANDED_MEANWHILE = 'This question was handed to the consultant meanwhile. Your typed answer was not saved.';
+
+/** Error codes after which the record is reloaded: someone else changed it, or the run ended. */
+const RELOAD_CODES = new Set([
+  'QUESTION_SLOT_SAVED',
+  'QUESTION_SLOTS_CHANGED',
+  'RUN_TERMINAL',
+  'QUESTION_ALREADY_ANSWERED',
+  'RUN_USES_REPOSITORIES',
+]);
+
+/**
+ * A clarification answered question by question. Each question's answer is saved on its own; the save
+ * that fills the last open slot sends all answers to the agent. A question can be handed to the
+ * workspace's consultant while it has no saved answer, and taken back.
+ */
+function ClarificationCard({ wsId, run, open }: { wsId: string; run: AgentRunDetail; open: AgentRunQuestion }) {
+  const queryClient = useQueryClient();
+  const detailKey = ['ws', wsId, 'agent-runs', run.id] as const;
+  const [drafts, setDrafts] = useState<Draft[]>(() => open.questions.map(() => EMPTY));
+  const [editing, setEditing] = useState<boolean[]>(() => open.questions.map(() => false));
+  const [notices, setNotices] = useState<(string | null)[]>(() => open.questions.map(() => null));
+  const setAt = <T,>(set: (update: (all: T[]) => T[]) => void, index: number, value: T) =>
+    set((all) => all.map((current, i) => (i === index ? value : current)));
+
+  const slots: (AgentRunAnswerSlot | null)[] = open.questions.map((_, i) => open.slots?.[i] ?? null);
+  const saved = slots.map((slot) => slot !== null);
+  const changing = open.questions.map((_, i) => saved[i]! && editing[i]!);
+
+  const onDone = (data: AgentRunDetail) => {
+    queryClient.setQueryData(detailKey, data);
+    void queryClient.invalidateQueries({ queryKey: ['ws', wsId, 'agent-runs', 'list'] });
+  };
+  const onFailed = (index: number, action: string) => (error: unknown) => {
+    const reason = error instanceof ApiError ? error.message : 'the connection failed. Try again.';
+    setAt(setNotices, index, `${action}: ${reason}`);
+    if (error instanceof ApiError && (error.status === 404 || (error.code && RELOAD_CODES.has(error.code)))) {
+      void queryClient.invalidateQueries({ queryKey: detailKey });
+    }
+  };
+  // Questions whose next change of state comes from this member's own save or hand-over.
+  const ours = useRef(new Set<number>());
+  const save = useMutation({
+    mutationFn: saveAgentRunAnswer,
+    onMutate: async ({ index }) => {
+      setAt(setNotices, index, null);
+      await queryClient.cancelQueries({ queryKey: detailKey });
+    },
+    onSuccess: (data, { index }) => {
+      if (!saved[index]) ours.current.add(index);
+      setAt(setEditing, index, false);
+      setAt(setDrafts, index, EMPTY);
+      onDone(data);
+    },
+    onError: (error, { index }) => onFailed(index, 'Not saved')(error),
+  });
+  const audience = useMutation({
+    mutationFn: setAgentRunQuestionAudience,
+    onMutate: async ({ index }) => {
+      setAt(setNotices, index, null);
+      await queryClient.cancelQueries({ queryKey: detailKey });
+    },
+    onSuccess: (data, { index }) => {
+      ours.current.add(index);
+      onDone(data);
+    },
+    onError: (error, { index }) => onFailed(index, 'Not changed')(error),
+  });
+  const busy = save.isPending || audience.isPending;
+  // Only a run that works on no repository has questions a consultant can answer.
+  const canHandOver = run.workflow.repositories === 'none';
+  const ids = useId();
+  const headerId = (index: number) => `${ids}-q${index}`;
+
+  // Someone else saved or handed over a question this member was typing in: say so instead of hiding the draft.
+  const stateKey = open.questions
+    .map((q, i) => `${saved[i] ? 's' : 'o'}${q.audience === 'consultant' ? 'c' : 't'}`)
+    .join(',');
+  const stateBefore = useRef(stateKey.split(','));
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reacts to the questions' saved and audience states changing.
+  useEffect(() => {
+    const now = stateKey.split(',');
+    now.forEach((cell, i) => {
+      const was = stateBefore.current[i];
+      if (!was || was === cell) return;
+      const mine = ours.current.delete(i);
+      const draft = drafts[i] ?? EMPTY;
+      const typed = draft.labels.length > 0 || draft.other.trim() !== '';
+      if (mine || !typed) return;
+      if (was[0] === 'o' && cell[0] === 's') {
+        setAt(setEditing, i, true);
+        setAt(setNotices, i, SAVED_MEANWHILE);
+      } else if (was[1] === 't' && cell[1] === 'c') {
+        setAt(setDrafts, i, EMPTY);
+        setAt(setNotices, i, HANDED_MEANWHILE);
+      }
+    });
+    stateBefore.current = now;
+  }, [stateKey]);
+
+  return (
+    <Card role="region" aria-label="Question from the agent">
+      <CardHead
+        title="The agent is waiting for an answer"
+        sub={`Asked ${formatRelativeTime(open.askedAt)}, while ${phaseActivity(open.phase)}. Each answer is saved on its own; the session resumes once every question has one.`}
+      />
+      <CardBody className="flex flex-col gap-5">
+        {open.questions.map((question, index) => {
+          const slot = slots[index];
+          const forConsultant = question.audience === 'consultant';
+          const notice = notices[index];
+          const header = (
+            <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-ink-1">
+              <Badge variant="neutral" id={headerId(index)}>
+                {question.header}
+              </Badge>
+              {canHandOver && (
+                <Badge variant={forConsultant ? 'replace' : 'info'}>{forConsultant ? 'Consultant' : 'Team'}</Badge>
+              )}
+              <IntentMarkdown inline noRemote text={question.question} />
+            </div>
+          );
+          const noticeLine = notice && (
+            <p role="alert" className="text-[13px] text-danger-text">
+              {notice}
+            </p>
+          );
+
+          if (slot && !editing[index]) {
+            return (
+              // biome-ignore lint/a11y/useSemanticElements: a labelled group of an answer and its actions, no form fields.
+              <div
+                // biome-ignore lint/suspicious/noArrayIndexKey: questions are a fixed list and their text can repeat.
+                key={index}
+                role="group"
+                aria-labelledby={headerId(index)}
+                className="flex flex-col gap-1.5"
+              >
+                {header}
+                <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-ink-1">
+                  <span>
+                    <span className="text-ink-3">Saved answer: </span>
+                    {slotLine(slot)}
+                  </span>
+                  <TypedAnswerBadge answer={slot} />
+                </p>
+                <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-4">
+                  <span>
+                    Saved
+                    {slot.answeredBy?.email ? ` by ${slot.answeredBy.email}` : ''}
+                    {slot.answeredAt ? ` ${formatRelativeTime(slot.answeredAt)}` : ''}
+                    {forConsultant ? ' · consultant question' : ''}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    aria-label={`Change: ${question.header}`}
+                    onClick={() => {
+                      setAt(setDrafts, index, draftFromSlot(question, slot));
+                      setAt(setEditing, index, true);
+                      setAt(setNotices, index, null);
+                    }}
+                  >
+                    Change
+                  </Button>
+                </div>
+                {noticeLine}
+              </div>
+            );
+          }
+
+          if (!slot && forConsultant) {
+            return (
+              // biome-ignore lint/a11y/useSemanticElements: a labelled group of an answer and its actions, no form fields.
+              <div
+                // biome-ignore lint/suspicious/noArrayIndexKey: questions are a fixed list and their text can repeat.
+                key={index}
+                role="group"
+                aria-labelledby={headerId(index)}
+                className="flex flex-col gap-1.5"
+              >
+                {header}
+                <div className="flex flex-wrap items-center gap-2 text-[13px] text-ink-3">
+                  <span>Handed to the consultant; waiting for their answer.</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    aria-label={`Take back: ${question.header}`}
+                    onClick={() =>
+                      audience.mutate({ wsId, runId: run.id, requestId: open.requestId, index, audience: null })
+                    }
+                  >
+                    Take back
+                  </Button>
+                </div>
+                {noticeLine}
+              </div>
+            );
+          }
+
+          const draft = drafts[index]!;
+          const ready = isAnswered(question, draft);
+          const isLast = !slot && completesRecord(saved, index);
+          const blockedBy = isLast ? blockingChanges(open.questions, changing, index).map((q) => q.header) : [];
+          const final = isLast && blockedBy.length === 0;
+          return (
+            // The form's own fieldset is the question's group, named by its topic and text.
+            <div
+              // biome-ignore lint/suspicious/noArrayIndexKey: questions are a fixed list and their text can repeat.
+              key={index}
+            >
+              <form
+                className="flex flex-col gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!ready || busy || blockedBy.length > 0) return;
+                  save.mutate({
+                    wsId,
+                    runId: run.id,
+                    requestId: open.requestId,
+                    index,
+                    answer: toAnswer(question, draft),
+                    final,
+                  });
+                }}
+              >
+                <QuestionFields
+                  question={question}
+                  draft={draft}
+                  onChange={(next) => setAt(setDrafts, index, next)}
+                  freeText
+                />
+                {isLast && (
+                  <p className="text-[12.5px] text-warn-text">
+                    {open.questions.length === 1
+                      ? 'Saving sends this answer to the agent. It cannot be changed afterwards.'
+                      : 'This is the last open question. Saving it sends all answers to the agent; they cannot be changed afterwards.'}
+                  </p>
+                )}
+                {blockedBy.length > 0 && (
+                  <p className="text-[12.5px] text-ink-3">
+                    {blockedBy.length === 1
+                      ? `Finish or cancel the change to “${blockedBy[0]}” first.`
+                      : 'Finish or cancel the changes to the other questions first.'}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="submit" size="sm" disabled={!ready || busy || blockedBy.length > 0}>
+                    {save.isPending && save.variables?.index === index
+                      ? 'Saving…'
+                      : final
+                        ? 'Save and send'
+                        : 'Save answer'}
+                  </Button>
+                  {slot ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={busy}
+                      aria-label={`Keep saved answer: ${question.header}`}
+                      onClick={() => {
+                        setAt(setEditing, index, false);
+                        setAt(setDrafts, index, EMPTY);
+                        setAt(setNotices, index, null);
+                      }}
+                    >
+                      Keep saved answer
+                    </Button>
+                  ) : canHandOver ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      aria-label={`Hand to consultant: ${question.header}`}
+                      onClick={() =>
+                        audience.mutate({
+                          wsId,
+                          runId: run.id,
+                          requestId: open.requestId,
+                          index,
+                          audience: 'consultant',
+                        })
+                      }
+                    >
+                      Hand to consultant
+                    </Button>
+                  ) : null}
+                </div>
+                {noticeLine}
+              </form>
+            </div>
+          );
+        })}
+      </CardBody>
+    </Card>
+  );
+}
+
+/** A repository request is decided at once; a clarification is answered question by question. */
 export function QuestionCard({
   wsId,
   run,
@@ -194,7 +519,11 @@ export function QuestionCard({
   run: AgentRunDetail;
   question: AgentRunQuestion;
 }) {
-  return <OpenQuestion key={question.requestId} wsId={wsId} run={run} open={question} />;
+  return question.kind === 'repository_request' ? (
+    <OpenQuestion key={question.requestId} wsId={wsId} run={run} open={question} />
+  ) : (
+    <ClarificationCard key={question.requestId} wsId={wsId} run={run} open={question} />
+  );
 }
 
 const RESOLUTION: Record<Exclude<AgentRunQuestion['state'], 'open'>, string> = {
@@ -203,16 +532,23 @@ const RESOLUTION: Record<Exclude<AgentRunQuestion['state'], 'open'>, string> = {
   cancelled: 'Cancelled: the run ended',
 };
 
+/** The date and time an answer was saved, in the reader's locale. */
+function answeredOn(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
 export function AnsweredQuestion({ question }: { question: AgentRunQuestion }) {
   return (
     <div className="flex flex-col gap-3">
       {question.questions.map((asked, index) => {
         const answer = question.answers?.[index];
+        const slot = question.slots?.[index];
         return (
           <div key={asked.question} className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-ink-1">
               <Badge variant="neutral">{asked.header}</Badge>
               <IntentMarkdown inline noRemote text={asked.question} />
+              <TypedAnswerBadge answer={answer} />
             </div>
             <ul aria-label={`Options: ${asked.header}`} className="flex flex-col gap-1 text-[13px]">
               {asked.options.map((option) => {
@@ -241,6 +577,13 @@ export function AnsweredQuestion({ question }: { question: AgentRunQuestion }) {
                 </li>
               )}
             </ul>
+            {slot?.answeredAt && (
+              <p className="text-[12.5px] text-ink-4">
+                Answered
+                {slot.answeredBy?.email ? ` by ${slot.answeredBy.email}` : ''}
+                {` on ${answeredOn(slot.answeredAt)}`}
+              </p>
+            )}
           </div>
         );
       })}
