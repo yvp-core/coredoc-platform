@@ -14,8 +14,10 @@ import { type StoredWorkflowTrigger, workflowTriggersOf } from './run-workflow.j
 
 /** `id` and `key` come with every search result. */
 const TRIGGER_FIELDS = ['summary', 'labels', 'issuetype', 'status', 'updated'];
-/** One bounded search per tick and trigger: at most this many 100-issue pages. */
+/** A trigger's search is read in batches of at most this many 100-issue pages. */
 const TRIGGER_MAX_PAGES = 5;
+/** Batches one tick reads for one trigger; past them the rest waits, and the log says so. */
+const TRIGGER_MAX_BATCHES = 4;
 
 /** Never issued without the project clause. */
 function inProjects(projectKeys: readonly string[]): string {
@@ -112,26 +114,38 @@ export class CloudAgentRunTrigger {
     workflowId: string,
     trigger: RunTrigger.JiraLabel | RunTrigger.JiraStatus,
   ): Promise<void> {
-    const { items } = await client.searchIssues(jql, TRIGGER_FIELDS, {
-      expandChangelog: false,
-      maxPages: TRIGGER_MAX_PAGES,
-    });
-    const issues = items.map(asTriggeredIssue).filter((issue): issue is TriggeredIssue => issue !== null);
-    if (issues.length === 0) return;
+    // A search starts at its first match on every tick, so an issue behind more matches than one
+    // tick reads would never be reached: the tick reads on, batch by batch, while Jira has more.
+    let nextPageToken: string | null = null;
+    for (let batch = 0; batch < TRIGGER_MAX_BATCHES; batch++) {
+      const found = await client.searchIssues(jql, TRIGGER_FIELDS, {
+        expandChangelog: false,
+        maxPages: TRIGGER_MAX_PAGES,
+        ...(nextPageToken ? { nextPageToken } : {}),
+      });
+      nextPageToken = found.nextPageToken;
+      const issues = found.items.map(asTriggeredIssue).filter((issue): issue is TriggeredIssue => issue !== null);
 
-    // The label or the status stays on an issue after its run, so most hits already had one;
-    // skip those before the per-issue work. Creation re-checks under the lock.
-    const known = new Set(
-      (
-        await this.prisma.cloudAgentRun.findMany({
-          where: { workspaceId, workflow: workflowId, jiraIssueId: { in: issues.map((issue) => issue.id) } },
-          select: { jiraIssueId: true },
-        })
-      ).map((run) => run.jiraIssueId),
-    );
-    for (const issue of issues) {
-      if (known.has(issue.id)) continue;
-      await this.runs.createFromJira(workspaceId, settings, connectorId, issue, workflowId, trigger);
+      // The label or the status stays on an issue after its run, so most hits already had one;
+      // skip those before the per-issue work. Creation re-checks under the lock.
+      const known = new Set(
+        issues.length === 0
+          ? []
+          : (
+              await this.prisma.cloudAgentRun.findMany({
+                where: { workspaceId, workflow: workflowId, jiraIssueId: { in: issues.map((issue) => issue.id) } },
+                select: { jiraIssueId: true },
+              })
+            ).map((run) => run.jiraIssueId),
+      );
+      for (const issue of issues) {
+        if (known.has(issue.id)) continue;
+        await this.runs.createFromJira(workspaceId, settings, connectorId, issue, workflowId, trigger);
+      }
+      if (!nextPageToken) return;
     }
+    this.logger.warn(
+      `The trigger of workflow "${workflowId}" in workspace ${workspaceId} matches more than ${TRIGGER_MAX_BATCHES * TRIGGER_MAX_PAGES * 100} issues; the ones past that were not read in this tick.`,
+    );
   }
 }
