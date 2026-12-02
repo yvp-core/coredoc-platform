@@ -183,7 +183,13 @@ export function SpecDocument({ spec }: { spec: AgentRunSpec }) {
                   </div>
                   {[subject(decision.itemId), subject(decision.replacementItemId)].map(
                     (rule) =>
-                      rule && (
+                      rule &&
+                      // Without the wording, intent is not on for this reader; the server then refuses their acceptance too.
+                      (rule.statement === undefined ? (
+                        <p key={rule.id} className="text-[12.5px] text-ink-4">
+                          Product intent is not available to you, so the wording of {rule.id} is not shown.
+                        </p>
+                      ) : (
                         <blockquote
                           key={rule.id}
                           aria-label={`Rule ${rule.id} as recorded`}
@@ -192,7 +198,7 @@ export function SpecDocument({ spec }: { spec: AgentRunSpec }) {
                           <div className="font-medium text-ink-1">{rule.title}</div>
                           <div className="whitespace-pre-wrap">{rule.statement}</div>
                         </blockquote>
-                      ),
+                      )),
                   )}
                 </li>
               );

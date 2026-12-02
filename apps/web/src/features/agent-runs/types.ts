@@ -132,8 +132,8 @@ export interface AgentRunSpec {
   intentReview?: {
     authorizingSource: { kind: string; ref: string; localId: string; revision?: string };
     decisions: Array<{ itemId: string; action: string; replacementItemId?: string; reason: string }>;
-    /** The rules the decisions name, as the server read them when the proposal was made. */
-    subjects: Array<{ id: string; version: number; title: string; statement: string }>;
+    /** The rules the decisions name, as the server read them when the proposal was made; without their wording for a reader intent is not on for. */
+    subjects: Array<{ id: string; version: number; title?: string; statement?: string }>;
   } | null;
   /** What the acceptance did to each decision. */
   intentReviewResult?: {

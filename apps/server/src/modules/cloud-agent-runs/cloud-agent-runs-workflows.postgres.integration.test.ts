@@ -829,12 +829,8 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       await complete(turn).expect(200);
       const waiting = await detail(run.id);
       expect(waiting).toMatchObject({ status: 'awaiting_scope_acceptance', phase: 'decide' });
-      // The page shows each rule's wording as the server read it, not as the agent described it.
-      expect(waiting.latestSpec.intentReview.subjects).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ id: fresh, version: 1, statement: `The rule ${fresh} states something bounded.` }),
-        ]),
-      );
+      // Intent is off for the workspace: a reader gets which rules are named, never their wording.
+      expect(waiting.latestSpec.intentReview.subjects).toEqual(expect.arrayContaining([{ id: fresh, version: 1 }]));
       // The rule changes after the proposal showed it (the run's own token can re-propose a candidate):
       // the person never saw this wording, so their acceptance does not reach it.
       await prisma.intentItem.update({
@@ -848,6 +844,14 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       expect((await detail(run.id)).status).toBe('awaiting_scope_acceptance');
 
       await prisma.workspace.update({ where: { id: workspaceId }, data: { intentEnabled: true } });
+      // With intent on, the page shows each rule's wording as the server read it when the proposal was
+      // made, not as the agent described it.
+      expect((await detail(run.id)).latestSpec.intentReview.subjects).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: fresh, version: 1, statement: `The rule ${fresh} states something bounded.` }),
+          expect.objectContaining({ id: stale, version: 1, statement: `The rule ${stale} states something bounded.` }),
+        ]),
+      );
       await act(run.id, 'specs/1/accept', MEMBER).expect(200);
 
       expect(await authorityOf(fresh)).toBe('accepted');

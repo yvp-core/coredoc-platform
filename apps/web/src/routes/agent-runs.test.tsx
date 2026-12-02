@@ -1348,7 +1348,8 @@ describe('agent runs routes', () => {
             { itemId: 'br-a', action: 'accept', reason: 'Ships.' },
             { itemId: 'br-b', action: 'reject', reason: 'Duplicate.' },
           ],
-          subjects: [],
+          // A reader intent is not on for gets the rules without their wording.
+          subjects: [{ id: 'br-a', version: 1 }],
         },
         intentReviewResult: {
           appliedBy: 'u1',
@@ -1367,7 +1368,7 @@ describe('agent runs routes', () => {
         .getAllByRole('listitem')
         .map((item) => item.textContent);
       expect(items).toEqual([
-        'Accept br-a — the run’s reason: Ships. (made)',
+        'Accept br-a — the run’s reason: Ships. (made)Product intent is not available to you, so the wording of br-a is not shown.',
         'Reject br-b — the run’s reason: Duplicate. (not made: the rule changed)',
       ]);
     });

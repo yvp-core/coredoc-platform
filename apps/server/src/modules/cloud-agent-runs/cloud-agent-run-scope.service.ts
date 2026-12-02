@@ -449,25 +449,33 @@ export class CloudAgentRunScopeService {
     });
   }
 
-  /** Drafts stay hidden. */
-  async versions(workspaceId: string, runId: string) {
+  /** Drafts stay hidden. `viewerRole` is the reader's workspace role: a rule's wording shows only to those intent is on for. */
+  async versions(workspaceId: string, runId: string, viewerRole?: string) {
     const rows = await this.prisma.cloudAgentRunSpecVersion.findMany({
       where: { workspaceId, runId, status: { not: SpecStatus.Draft } },
       orderBy: { version: 'asc' },
     });
-    return this.withReviewers(workspaceId, rows);
+    return this.withReviewers(workspaceId, rows, viewerRole);
   }
 
-  async latest(workspaceId: string, runId: string) {
+  async latest(workspaceId: string, runId: string, viewerRole?: string) {
     const row = await this.prisma.cloudAgentRunSpecVersion.findFirst({
       where: { workspaceId, runId, status: { not: SpecStatus.Draft } },
       orderBy: { version: 'desc' },
     });
-    return row ? (await this.withReviewers(workspaceId, [row]))[0]! : null;
+    return row ? (await this.withReviewers(workspaceId, [row], viewerRole))[0]! : null;
   }
 
-  /** Who accepted or sent back each version, by email; null for a member who left and for automatic acceptance. */
-  private async withReviewers(workspaceId: string, rows: CloudAgentRunSpecVersion[]) {
+  /**
+   * Who accepted or sent back each version, by email; null for a member who left and for automatic
+   * acceptance. The rules a version's decisions name keep their wording only for a reader intent is
+   * on for; anyone else, and a caller that names no reader, gets their ids and versions.
+   */
+  private async withReviewers(workspaceId: string, rows: CloudAgentRunSpecVersion[], viewerRole?: string) {
+    const readsIntent =
+      rows.some((row) => (row.content as unknown as SpecContent).intentReview) &&
+      viewerRole !== undefined &&
+      (await isIntentEnabled(this.prisma, workspaceId, viewerRole, this.intent));
     const ids = [...new Set(rows.flatMap((row) => (row.reviewedBy ? [row.reviewedBy] : [])))];
     const members = ids.length
       ? await this.prisma.workspaceMember.findMany({
@@ -476,10 +484,14 @@ export class CloudAgentRunScopeService {
         })
       : [];
     const emails = new Map(members.map((member) => [member.userId, member.email]));
-    return rows.map((row) => ({
-      ...projectSpec(row),
-      reviewedByEmail: (row.reviewedBy && emails.get(row.reviewedBy)) || null,
-    }));
+    return rows.map((row) => {
+      const spec = projectSpec(row);
+      const intentReview =
+        spec.intentReview && !readsIntent
+          ? { ...spec.intentReview, subjects: spec.intentReview.subjects.map(({ id, version }) => ({ id, version })) }
+          : spec.intentReview;
+      return { ...spec, intentReview, reviewedByEmail: (row.reviewedBy && emails.get(row.reviewedBy)) || null };
+    });
   }
 
   private async reviewable(tx: Tx, workspaceId: string, runId: string, version: number) {
