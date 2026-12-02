@@ -1216,7 +1216,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
         await api().get(`/api/v1/workspaces/${workspaceId}/consultant-runs?limit=100`).set('Authorization', human(user))
       ).body.runs.map((run: { id: string }) => run.id) as string[];
 
-    /** A run of X with one answered clarification, so the consultant list can show it. */
+    /** A run of X with one answered question for a consultant, so the consultant list can show it. */
     async function reviewRun() {
       const { body: run } = await start({ workflow: 'x' }).expect(201);
       await prisma.cloudAgentRunQuestion.create({
@@ -1226,7 +1226,15 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
           kind: 'clarification',
           phase: 'questions',
           state: 'answered',
-          questions: [{ question: 'Which layout applies?', header: 'Layout', options: [], multiSelect: false }],
+          questions: [
+            {
+              question: 'Which layout applies?',
+              header: 'Layout',
+              options: [],
+              multiSelect: false,
+              audience: 'consultant',
+            },
+          ],
           answers: [{ labels: [], other: 'Compact' }],
           askedAt: now,
           answeredAt: now,
