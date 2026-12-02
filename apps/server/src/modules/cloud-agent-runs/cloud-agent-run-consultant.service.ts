@@ -36,22 +36,16 @@ const NO_REPOSITORY: Prisma.CloudAgentRunWhereInput = {
 /** The clarification states a consultant sees; `auto_answered` ones stay hidden. */
 const VISIBLE_STATES = [QuestionState.Open, QuestionState.Answered, QuestionState.Cancelled];
 
-/** Open records the consultant answers in: clarifications holding at least one of the consultant's questions. */
+/** The consultant's records: clarifications holding at least one of the consultant's questions. */
 const CONSULTANT_RECORDS = {
   kind: QuestionKind.Clarification,
   questions: { array_contains: [{ audience: QuestionAudience.Consultant }] },
 } satisfies Prisma.CloudAgentRunQuestionWhereInput;
 
-/**
- * Records the consultant sees: every closed clarification, whole, as the run's history, and the
- * open ones that hold at least one of the consultant's questions.
- */
+/** Records the consultant sees, open or closed: never one that holds only the team's questions. */
 const VISIBLE_RECORDS = {
-  kind: QuestionKind.Clarification,
-  OR: [
-    { state: { in: [QuestionState.Answered, QuestionState.Cancelled] } },
-    { state: QuestionState.Open, questions: CONSULTANT_RECORDS.questions },
-  ],
+  ...CONSULTANT_RECORDS,
+  state: { in: VISIBLE_STATES },
 } satisfies Prisma.CloudAgentRunQuestionWhereInput;
 
 const RUN_FIELDS = { id: true, displayTitle: true, issueTitle: true, createdAt: true, updatedAt: true } as const;
@@ -80,14 +74,14 @@ function shownAnswer(answer: QuestionAnswer, toShown: Map<string, string>): Ques
 }
 
 /**
- * A record as the consultant sees it. An open one shows only the consultant's questions, each with
+ * A record as the consultant sees it, open or closed: only the consultant's questions, each with
  * its index in the record, answers aligned to them, and how many of the record's other questions
- * are still open. A closed one shows every question. Options are mixed and unmarked
+ * are still open. The team's questions and answers are never shown. Options are mixed and unmarked
  * (consultant-options.ts), answers in the same labels.
  */
 function projectRecord(row: CloudAgentRunQuestion) {
   const { requestId, state, questions, askedAt, answeredAt } = projectQuestion(row);
-  const indexes = row.state === QuestionState.Open ? consultantIndexes(row) : questions.map((_, index) => index);
+  const indexes = consultantIndexes(row);
   const answers = savedAnswers(row);
   const views = indexes.map((index) => consultantOptions(requestId, index, questions[index]!));
   return {
@@ -142,7 +136,7 @@ export class CloudAgentRunConsultantService {
       }),
       this.prisma.cloudAgentRunQuestion.groupBy({
         by: ['runId'],
-        where: { kind: QuestionKind.Clarification, workspaceId, runId: { in: runIds }, state: QuestionState.Cancelled },
+        where: { ...CONSULTANT_RECORDS, workspaceId, runId: { in: runIds }, state: QuestionState.Cancelled },
         _count: { _all: true },
       }),
     ]);

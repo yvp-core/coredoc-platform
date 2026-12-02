@@ -210,7 +210,7 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
       .get(`/api/v1/workspaces/${inWorkspace}/consultant-runs${path}`)
       .set('Authorization', `Bearer jwt:${as.id}`);
 
-  it('lists only runs on no repository with a closed question or an open one for the consultant, newest first, with their counts', async () => {
+  it('lists only runs on no repository that hold a question for the consultant, newest first, with their counts', async () => {
     const older = await createRun(NO_REPOSITORY, 'Report layout');
     const onRepository = await createRun(DEFAULT_WORKFLOW, 'Order exports');
     const teamOnly = await createRun(NO_REPOSITORY, 'Team only');
@@ -226,6 +226,8 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
     await ask(older.id, 'clarification', 'cancelled', 7, TEAM_ASKED);
     await ask(onRepository.id, 'clarification', 'open', 8);
     await ask(teamOnly.id, 'clarification', 'open', 9, TEAM_ASKED);
+    const teamClosed = await createRun(NO_REPOSITORY, 'Team closed');
+    await ask(teamClosed.id, 'clarification', 'answered', 12, TEAM_ASKED);
     await ask(newer.id, 'clarification', 'answered', 10);
     await ask(newer.id, 'repository_request', 'open', 11);
     await prisma.cloudAgentRunQuestion.create({
@@ -258,7 +260,7 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
           createdAt: older.createdAt.toISOString(),
           updatedAt: older.updatedAt.toISOString(),
           openQuestions: 1,
-          unansweredQuestions: 3,
+          unansweredQuestions: 2,
         },
       ],
       nextOffset: null,
@@ -283,14 +285,15 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
     await get('?offset=-1').expect(400);
   });
 
-  it("returns a run's records for the consultant newest first: closed ones whole, without auto-answered ones, repository requests or open team-only records", async () => {
+  it("returns a run's records for the consultant newest first, without auto-answered ones, repository requests or the team's records, open or closed", async () => {
     const run = await createRun(NO_REPOSITORY, 'Export schedule');
     const open = await ask(run.id, 'clarification', 'open', 30);
     const answered = await ask(run.id, 'clarification', 'answered', 20);
     const cancelled = await ask(run.id, 'clarification', 'cancelled', 10);
     await ask(run.id, 'clarification', 'auto_answered', 40);
     await ask(run.id, 'repository_request', 'cancelled', 50);
-    const teamAnswered = await ask(run.id, 'clarification', 'answered', 5, TEAM_ASKED);
+    await ask(run.id, 'clarification', 'answered', 5, TEAM_ASKED);
+    await ask(run.id, 'clarification', 'cancelled', 4, TEAM_ASKED);
 
     const { body } = await get(`/${run.id}/questions`).expect(200);
 
@@ -304,9 +307,7 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
       open.requestId,
       answered.requestId,
       cancelled.requestId,
-      teamAnswered.requestId,
     ]);
-    expect(body.records[3]).toMatchObject({ state: 'answered', questions: SHOWN, otherOpen: 0 });
     expect(body.records[1]).toEqual({
       requestId: answered.requestId,
       state: 'answered',
@@ -869,10 +870,10 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
           'Continue where you stopped.',
         ].join('\n'),
       );
-      // Once closed, the record shows every question, the team's too.
+      // Closed, the record still shows only the consultant's questions and answers.
       expect(await record(run.id)).toMatchObject({
         state: 'answered',
-        answers: [{ labels: ['Compact'] }, { labels: ['CSV', 'JSON'] }, { labels: ['Detailed'] }],
+        answers: [{ labels: ['Compact'] }, { labels: ['Detailed'] }],
         otherOpen: 0,
       });
     });
