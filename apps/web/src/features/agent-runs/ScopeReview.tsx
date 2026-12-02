@@ -6,6 +6,7 @@ import { acceptAgentRunScope, requestAgentRunScopeChanges } from '@/api/queries/
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import { IntentDetails } from '@/features/intent/intent-details';
 import { IntentMarkdown } from '@/features/intent/intent-markdown';
 
 import type { AgentRunSpec } from './types';
@@ -23,6 +24,14 @@ const SPEC_STATUS_TONES = {
   changes_requested: 'warn',
   superseded: 'neutral',
 } as const satisfies Record<AgentRunSpec['status'], string>;
+
+const INTENT_ACTION_LABELS: Record<string, string> = {
+  accept: 'Accept',
+  reject: 'Reject',
+  supersede: 'Replace',
+  defer: 'Defer',
+  needs_edit: 'Send back for an edit',
+};
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -123,6 +132,85 @@ export function SpecDocument({ spec }: { spec: AgentRunSpec }) {
                 <IntentMarkdown inline noRemote text={candidate.blocks} />
               </li>
             ))}
+          </ul>
+        </Section>
+      )}
+
+      {spec.intentReview && (
+        <Section
+          title={
+            spec.intentReviewResult
+              ? 'Product rule decisions made by accepting this'
+              : 'Product rule decisions you make by accepting this'
+          }
+        >
+          <p className="text-[12.5px] text-ink-4">
+            Each rule is shown as it is recorded, not as the run describes it. Recorded as authorized by{' '}
+            <span className="break-all font-mono text-[12px]">
+              {[
+                spec.intentReview.authorizingSource.kind,
+                spec.intentReview.authorizingSource.ref,
+                spec.intentReview.authorizingSource.localId,
+                spec.intentReview.authorizingSource.revision,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+            .
+          </p>
+          <ul aria-label="Product rule decisions" className="flex flex-col gap-2 text-[13.5px] text-ink-2">
+            {spec.intentReview.decisions.map((decision, index) => {
+              const result = spec.intentReviewResult?.decisions.find((made) => made.decisionIndex === index);
+              const subject = (id: string | undefined) => spec.intentReview?.subjects.find((rule) => rule.id === id);
+              return (
+                <li key={decision.itemId} className="flex flex-col gap-1">
+                  <div>
+                    <span className="font-medium">{INTENT_ACTION_LABELS[decision.action] ?? decision.action}</span>{' '}
+                    <span className="break-all font-mono text-[12.5px]">{decision.itemId}</span>
+                    {decision.replacementItemId && (
+                      <>
+                        {' with '}
+                        <span className="break-all font-mono text-[12.5px]">{decision.replacementItemId}</span>
+                      </>
+                    )}
+                    <span className="text-ink-4"> — the run’s reason: </span>
+                    <IntentMarkdown inline noRemote text={decision.reason} />
+                    {result && (
+                      <span className={result.outcome === 'refused' ? 'text-danger-text' : 'text-ink-4'}>
+                        {' '}
+                        ({result.outcome === 'refused' ? `not made: ${result.error?.message ?? 'refused'}` : 'made'})
+                      </span>
+                    )}
+                  </div>
+                  {[subject(decision.itemId), subject(decision.replacementItemId)].map(
+                    (rule) =>
+                      rule &&
+                      // Without the wording, intent or this rule's domain is withheld from the reader; the server then refuses their acceptance too.
+                      (rule.statement === undefined ? (
+                        <p key={rule.id} className="text-[12.5px] text-ink-4">
+                          Your access does not include {rule.id}, so its wording is not shown and you cannot accept this
+                          proposal.
+                        </p>
+                      ) : (
+                        <blockquote
+                          key={rule.id}
+                          aria-label={`Rule ${rule.id} as recorded`}
+                          className="rounded-lg bg-surface-2 px-3 py-2 text-[13px]"
+                        >
+                          <div className="font-medium text-ink-1">{rule.title}</div>
+                          <div className="whitespace-pre-wrap">{rule.statement}</div>
+                          {/* The decision is on the whole rule, so the rest of it is shown too. */}
+                          {rule.body?.length ? <IntentMarkdown noRemote text={rule.body.join('\n')} /> : null}
+                          {rule.rationale && <p className="text-ink-3">{rule.rationale}</p>}
+                          {(rule.payload != null || rule.appliesWhen?.length) && (
+                            <IntentDetails payload={rule.payload} appliesWhen={rule.appliesWhen ?? undefined} />
+                          )}
+                        </blockquote>
+                      )),
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </Section>
       )}

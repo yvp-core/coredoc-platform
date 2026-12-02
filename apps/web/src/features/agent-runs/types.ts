@@ -1,5 +1,7 @@
 /** Restated from apps/server cloud-agent-runs: server modules are not importable from the browser bundle. */
 
+import type { ContextCondition } from '@/features/intent/types';
+
 export type RunStatus =
   | 'queued'
   | 'running'
@@ -125,6 +127,26 @@ export interface AgentRunSpec {
   droppedSeeds: Array<{ key: string; reason: string }>;
   /** Product questions the PRD leaves open, each with what it blocks. */
   candidates: Array<{ question: string; blocks: string }>;
+  /** Review decisions on product intent that accepting this version makes, as the person who accepts it. */
+  intentReview?: {
+    authorizingSource: { kind: string; ref: string; localId: string; revision?: string };
+    decisions: Array<{ itemId: string; action: string; replacementItemId?: string; reason: string }>;
+    /** The rules the decisions name, as the server read them when the proposal was made; without their wording for a reader intent is not on for. */
+    subjects: Array<{
+      id: string;
+      version: number;
+      title?: string;
+      statement?: string;
+      body?: string[] | null;
+      rationale?: string | null;
+      payload?: unknown;
+      appliesWhen?: ContextCondition[] | null;
+    }>;
+  } | null;
+  /** What the acceptance did to each decision. */
+  intentReviewResult?: {
+    decisions: Array<{ decisionIndex: number; itemId: string; outcome: string; error?: { message: string } }>;
+  } | null;
   proposedAt: string;
   reviewedBy: string | null;
   /** Null for a member who left and for automatic acceptance. */

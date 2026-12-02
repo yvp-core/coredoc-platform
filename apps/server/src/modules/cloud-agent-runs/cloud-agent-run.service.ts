@@ -243,7 +243,8 @@ export class CloudAgentRunService {
     };
   }
 
-  async detail(workspaceId: string, runId: string) {
+  /** `viewerRole` is the reader's workspace role; without it a proposal's rules come without their wording. */
+  async detail(workspaceId: string, runId: string, viewerRole?: string) {
     const run = await this.prisma.cloudAgentRun.findFirst({
       where: { id: runId, workspaceId },
       include: { turns: { where: { state: { in: PENDING_TURN_STATES } }, take: 1 } },
@@ -260,7 +261,7 @@ export class CloudAgentRunService {
       result: run.result,
       pullRequests: run.pullRequests,
       jiraOutcome: run.jiraOutcome,
-      latestSpec: await this.scope.latest(workspaceId, run.id),
+      latestSpec: await this.scope.latest(workspaceId, run.id, viewerRole),
       consultants: await assignedConsultants(this.prisma, workspaceId, run.id),
       openQuestion: questions.find((question) => question.state === QuestionState.Open) ?? null,
       questions,
@@ -294,20 +295,20 @@ export class CloudAgentRunService {
     return this.detail(workspaceId, runId);
   }
 
-  async specs(workspaceId: string, runId: string) {
+  async specs(workspaceId: string, runId: string, viewerRole?: string) {
     const run = await this.prisma.cloudAgentRun.findFirst({ where: { id: runId, workspaceId }, select: { id: true } });
     if (!run) throw runNotFound();
-    return { versions: await this.scope.versions(workspaceId, runId) };
+    return { versions: await this.scope.versions(workspaceId, runId, viewerRole) };
   }
 
-  async acceptScope(workspaceId: string, runId: string, version: number, actorId: string) {
-    await this.scope.acceptLatest(workspaceId, runId, version, actorId);
-    return this.detail(workspaceId, runId);
+  async acceptScope(workspaceId: string, runId: string, version: number, actor: WorkflowActor) {
+    await this.scope.acceptLatest(workspaceId, runId, version, actor);
+    return this.detail(workspaceId, runId, actor.role);
   }
 
-  async requestScopeChanges(workspaceId: string, runId: string, version: number, actorId: string, text: string) {
-    await this.scope.requestChanges(workspaceId, runId, version, actorId, text);
-    return this.detail(workspaceId, runId);
+  async requestScopeChanges(workspaceId: string, runId: string, version: number, actor: WorkflowActor, text: string) {
+    await this.scope.requestChanges(workspaceId, runId, version, actor.id, text);
+    return this.detail(workspaceId, runId, actor.role);
   }
 
   /**

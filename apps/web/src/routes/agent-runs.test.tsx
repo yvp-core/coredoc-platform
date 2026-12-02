@@ -1299,6 +1299,93 @@ describe('agent runs routes', () => {
       expect(within(document).getByText('Should exports include refunds?')).toBeInTheDocument();
     });
 
+    const SOURCE = { kind: 'issue', ref: 'jira:PROJ-1', localId: 'US-1' };
+    const rule = (id: string, statement: string) => ({ id, version: 1, title: `Title of ${id}`, statement });
+
+    it('lists the product rule decisions that accepting makes, each with the rule as it is recorded', async () => {
+      const intentReview = {
+        authorizingSource: SOURCE,
+        decisions: [
+          { itemId: 'br-refund-window', action: 'accept', reason: 'Ships as the PRD says.' },
+          { itemId: 'br-old-limit', action: 'supersede', replacementItemId: 'br-new-limit', reason: 'Reworded.' },
+        ],
+        subjects: [
+          rule('br-refund-window', 'A refund is allowed for 30 days.'),
+          rule('br-old-limit', 'The limit is 5.'),
+          {
+            ...rule('br-new-limit', 'The limit is 10.'),
+            body: ['- Except on weekends.'],
+            rationale: 'Asked for by support.',
+            payload: { outcome: 'The eleventh is refused.' },
+            appliesWhen: [{ text: 'Only for trial accounts' }],
+          },
+        ],
+      };
+      specs[1] = spec(2, 'proposed', { intentReview });
+      detail = { ...detail, latestSpec: specs[1] };
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      fireEvent.click(await screen.findByRole('button', { name: 'Open spec v2' }));
+      const drawer = await screen.findByRole('dialog', { name: 'Spec' });
+
+      expect(within(drawer).getByText('Product rule decisions you make by accepting this')).toBeInTheDocument();
+      expect(within(drawer).getByText('issue · jira:PROJ-1 · US-1')).toBeInTheDocument();
+      const [accept, replace] = within(within(drawer).getByRole('list', { name: 'Product rule decisions' }))
+        .getAllByRole('listitem')
+        .map((item) => item.textContent);
+      expect(accept).toContain('Accept br-refund-window — the run’s reason: Ships as the PRD says.');
+      expect(replace).toContain('Replace br-old-limit with br-new-limit — the run’s reason: Reworded.');
+      // The wording the person decides on is the recorded rule's, for the replaced rule and its replacement.
+      expect(within(drawer).getByRole('blockquote', { name: 'Rule br-refund-window as recorded' })).toHaveTextContent(
+        'Title of br-refund-windowA refund is allowed for 30 days.',
+      );
+      expect(within(drawer).getByRole('blockquote', { name: 'Rule br-old-limit as recorded' })).toHaveTextContent(
+        'The limit is 5.',
+      );
+      // Accepting approves the whole rule, so its exceptions, conditions and outcome are on the page too.
+      const replacement = within(drawer).getByRole('blockquote', { name: 'Rule br-new-limit as recorded' });
+      for (const part of [
+        'The limit is 10.',
+        'Except on weekends.',
+        'Asked for by support.',
+        'The eleventh is refused.',
+        'Only for trial accounts',
+      ]) {
+        expect(replacement).toHaveTextContent(part);
+      }
+    });
+
+    it('shows which product rule decisions an acceptance made and which it did not', async () => {
+      specs[1] = spec(2, 'accepted', {
+        intentReview: {
+          authorizingSource: SOURCE,
+          decisions: [
+            { itemId: 'br-a', action: 'accept', reason: 'Ships.' },
+            { itemId: 'br-b', action: 'reject', reason: 'Duplicate.' },
+          ],
+          // A reader intent is not on for gets the rules without their wording.
+          subjects: [{ id: 'br-a', version: 1 }],
+        },
+        intentReviewResult: {
+          decisions: [
+            { decisionIndex: 0, itemId: 'br-a', outcome: 'accepted' },
+            { decisionIndex: 1, itemId: 'br-b', outcome: 'refused', error: { message: 'the rule changed' } },
+          ],
+        },
+      });
+      detail = { ...detail, status: 'running', latestSpec: specs[1] };
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      fireEvent.click(await screen.findByRole('button', { name: 'Open spec v2' }));
+      const drawer = await screen.findByRole('dialog', { name: 'Spec' });
+
+      const items = within(within(drawer).getByRole('list', { name: 'Product rule decisions' }))
+        .getAllByRole('listitem')
+        .map((item) => item.textContent);
+      expect(items).toEqual([
+        'Accept br-a — the run’s reason: Ships. (made)Your access does not include br-a, so its wording is not shown and you cannot accept this proposal.',
+        'Reject br-b — the run’s reason: Duplicate. (not made: the rule changed)',
+      ]);
+    });
+
     it('never renders a remote image from agent-written markdown', async () => {
       mount(`/w/acme/agent-runs/${RUN_ID}`);
       fireEvent.click(await screen.findByRole('button', { name: 'Open spec v2' }));

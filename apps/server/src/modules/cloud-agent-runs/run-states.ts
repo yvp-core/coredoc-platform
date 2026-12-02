@@ -100,6 +100,7 @@ export enum RunEventCode {
   ScopeProposed = 'scope_proposed',
   ScopeAccepted = 'scope_accepted',
   ChangesRequested = 'changes_requested',
+  IntentReviewed = 'intent_reviewed',
   BranchPushed = 'branch_pushed',
   WorkflowDiffWithheld = 'workflow_diff_withheld',
   PullRequestOpened = 'pull_request_opened',

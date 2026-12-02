@@ -351,7 +351,7 @@ export const DEFAULT_WORKFLOW = {
   title: 'Default',
   repositories: 'write',
   delivery: 'pull-request',
-  tools: { jira: [], google: [] },
+  tools: { jira: [], google: [], intent: [] },
   phases: [
     { id: 'scope', gate: 'acceptance' },
     { id: 'implement', gate: 'none' },
