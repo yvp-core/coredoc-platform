@@ -327,7 +327,7 @@ export class CloudAgentRunScopeService {
       where: { workspaceId, runId, status: { not: SpecStatus.Draft } },
       orderBy: { version: 'asc' },
     });
-    return rows.map(projectSpec);
+    return this.withReviewers(workspaceId, rows);
   }
 
   async latest(workspaceId: string, runId: string) {
@@ -335,7 +335,23 @@ export class CloudAgentRunScopeService {
       where: { workspaceId, runId, status: { not: SpecStatus.Draft } },
       orderBy: { version: 'desc' },
     });
-    return row ? projectSpec(row) : null;
+    return row ? (await this.withReviewers(workspaceId, [row]))[0]! : null;
+  }
+
+  /** Who accepted or sent back each version, by email; null for a member who left and for automatic acceptance. */
+  private async withReviewers(workspaceId: string, rows: CloudAgentRunSpecVersion[]) {
+    const ids = [...new Set(rows.flatMap((row) => (row.reviewedBy ? [row.reviewedBy] : [])))];
+    const members = ids.length
+      ? await this.prisma.workspaceMember.findMany({
+          where: { workspaceId, userId: { in: ids } },
+          select: { userId: true, email: true },
+        })
+      : [];
+    const emails = new Map(members.map((member) => [member.userId, member.email]));
+    return rows.map((row) => ({
+      ...projectSpec(row),
+      reviewedByEmail: (row.reviewedBy && emails.get(row.reviewedBy)) || null,
+    }));
   }
 
   private async reviewable(tx: Tx, workspaceId: string, runId: string, version: number) {

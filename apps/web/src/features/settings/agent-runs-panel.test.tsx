@@ -36,6 +36,7 @@ beforeEach(() => {
   members = [];
   settings = {
     workflowAccess: {},
+    workflowResponders: {},
     workflowTriggers: {},
     enabled: false,
     runOwner: null,
@@ -323,6 +324,7 @@ describe('AgentRunsPanel', () => {
     settings = { ...settings, enabled: true, runOwner: { userId: 'u1', email: 'admin@x.test', valid: true } };
     mount();
 
+    await choose('Responders of Release review', 'Product members and admins');
     await choose('Status that starts Release review', 'Done');
     const types = screen.getByRole('textbox', { name: 'Issue types that start Release review' });
     expect(types).toHaveValue('Epic');
@@ -334,6 +336,7 @@ describe('AgentRunsPanel', () => {
     await waitFor(() => expect(writes).toHaveLength(1));
     expect(writes[0]!.body).toMatchObject({
       workflowTriggers: { 'release-review': { status: 'Done', issueTypes: ['Epic', 'Story'] } },
+      workflowResponders: { 'release-review': { roles: ['product'] } },
     });
   });
 

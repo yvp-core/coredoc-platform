@@ -24,6 +24,15 @@ export function runMarker(runId: string, kind: 'done' | 'failure', continuations
   return `coredoc-agent-run:${runId}:${kind}${continuations ? `-${continuations}` : ''}`;
 }
 
+/**
+ * One per thing waited for (a question record's id, a proposal's version): waiting again for another
+ * tells again. A marker is found by containment, so no marker may sit inside another: the kind keeps
+ * a version apart from an id that starts with its digits, and the closing `;` version 1 from 10.
+ */
+export function waitingMarker(runId: string, waitsFor: 'answer' | 'acceptance', subject: string): string {
+  return `coredoc-agent-run:${runId}:waiting:${waitsFor}:${subject};`;
+}
+
 export function commentHasMarker(body: unknown, marker: string): boolean {
   return JSON.stringify(body ?? null).includes(marker);
 }
@@ -56,6 +65,30 @@ export function doneComment(input: { pullRequests: CommentPullRequest[]; runUrl:
       ),
     ),
     ...(input.pullRequests.length ? [pullRequestList(input.pullRequests)] : []),
+    paragraph(text('Run: '), link(input.runUrl, input.runUrl)),
+    markerParagraph(input.marker),
+  ]);
+}
+
+/** `person` is mentioned, so Jira notifies them; the name is Jira's own, never text a run wrote. */
+export function waitingComment(input: {
+  waitsFor: 'answer' | 'acceptance';
+  person: { accountId: string; displayName: string } | null;
+  runUrl: string;
+  marker: string;
+}): AdfNode {
+  const mention: AdfNode[] = input.person
+    ? [{ type: 'mention', attrs: { id: input.person.accountId, text: `@${input.person.displayName}` } }, text(' ')]
+    : [];
+  return doc([
+    paragraph(
+      ...mention,
+      text(
+        input.waitsFor === 'answer'
+          ? 'A Coredoc agent run on this issue has questions and waits for the answers.'
+          : 'A Coredoc agent run on this issue has a proposal and waits for it to be accepted or sent back.',
+      ),
+    ),
     paragraph(text('Run: '), link(input.runUrl, input.runUrl)),
     markerParagraph(input.marker),
   ]);

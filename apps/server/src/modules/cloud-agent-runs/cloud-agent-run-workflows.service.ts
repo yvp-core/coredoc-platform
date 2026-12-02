@@ -13,12 +13,22 @@ import { cloudAgentRunError, CloudAgentRunErrorCode } from './run-states.js';
 
 const ADMIN_ROLES = new Set(['admin', 'owner']);
 
-/** Who may start, re-run or continue a workflow's runs: a minimum role, or exactly the named members. */
+/**
+ * Who may act on a workflow's runs: a minimum role, exactly the named members, or the product
+ * members (admins and the owner too). `workflowAccess` holds who may start, re-run or continue;
+ * `workflowResponders` who of the team may answer questions, hand one to a consultant, and accept or
+ * send back proposals.
+ *
+ * `workflowResponders` does not reach a consultant: a manager assigns a consultant to one run, a
+ * responder hands them one question, and that is the whole of what they may answer.
+ */
 export const WorkflowAccessSchema = z.record(
   z.string().regex(WORKFLOW_ID_PATTERN),
   z.union([
     z.strictObject({ minRole: z.enum(['member', 'admin']) }),
     z.strictObject({ members: z.array(z.string().min(1).max(256)).min(1).max(200) }),
+    // One role today, the one the settings form offers; a list so another can join it.
+    z.strictObject({ roles: z.tuple([z.literal('product')]) }),
   ]),
 );
 export type WorkflowAccess = z.infer<typeof WorkflowAccessSchema>[string];
@@ -44,7 +54,9 @@ function accessOf(stored: unknown, workflowId: string): WorkflowAccess {
 
 function allowed(access: WorkflowAccess, actor: WorkflowActor): boolean {
   if ('members' in access) return access.members.includes(actor.id);
-  return access.minRole === 'member' || (actor.role !== undefined && ADMIN_ROLES.has(actor.role));
+  const admin = actor.role !== undefined && ADMIN_ROLES.has(actor.role);
+  if ('roles' in access) return admin || access.roles.some((role) => role === actor.role);
+  return access.minRole === 'member' || admin;
 }
 
 @Injectable()
@@ -142,6 +154,21 @@ export class CloudAgentRunWorkflows {
       throw cloudAgentRunError(
         CloudAgentRunErrorCode.WorkflowNotAllowed,
         `Your workspace access does not allow starting workflow "${workflowId}"`,
+        HttpStatus.FORBIDDEN,
+      );
+    }
+  }
+
+  /** Answering a run's questions and accepting or sending back its proposals; a run that does not exist passes to its 404. */
+  async assertResponder(workspaceId: string, runId: string, actor: WorkflowActor): Promise<void> {
+    const [run, settings] = await Promise.all([
+      this.prisma.cloudAgentRun.findFirst({ where: { id: runId, workspaceId }, select: { workflow: true } }),
+      this.prisma.agentRunSettings.findUnique({ where: { workspaceId }, select: { workflowResponders: true } }),
+    ]);
+    if (run && !allowed(accessOf(settings?.workflowResponders, run.workflow), actor)) {
+      throw cloudAgentRunError(
+        CloudAgentRunErrorCode.WorkflowNotAllowed,
+        `Your workspace access does not allow answering or approving runs of workflow "${run.workflow}"`,
         HttpStatus.FORBIDDEN,
       );
     }

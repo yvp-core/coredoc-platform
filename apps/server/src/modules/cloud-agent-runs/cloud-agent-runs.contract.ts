@@ -102,6 +102,8 @@ export const UpdateSettingsSchema = z
       .optional(),
     /** Replaces the whole map; a workflow left out is open to every member. */
     workflowAccess: WorkflowAccessSchema.optional(),
+    /** Replaces the whole map; a workflow left out is answered and approved by anyone who can open its runs. */
+    workflowResponders: WorkflowAccessSchema.optional(),
     /** Replaces the whole map; a workflow left out is not started by a status. */
     workflowTriggers: WorkflowTriggersSchema.optional(),
   })

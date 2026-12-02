@@ -1972,6 +1972,8 @@ model AgentRunSettings {
   maxAutoContinuations   Int      @default(3) @map("max_auto_continuations")
   /// Workflow id to who may start it: `{ minRole }` or `{ members }`. An absent id means any member.
   workflowAccess         Json     @default("{}") @map("workflow_access") @db.JsonB
+  /// Workflow id to who may answer its runs' questions and accept or send back their proposals, as `workflowAccess`. An absent id means anyone who can open the run.
+  workflowResponders     Json     @default("{}") @map("workflow_responders") @db.JsonB
   /// Workflow id to `{ status, issueTypes }`: an issue of those types in that Jira status starts a run of it.
   workflowTriggers       Json     @default("{}") @map("workflow_triggers") @db.JsonB
   model                  String?  @db.VarChar(128)

@@ -40,6 +40,7 @@ function defaultSettings(workspaceId: string): AgentRunSettings {
     maxAutoContinuations: 3,
     model: null,
     workflowAccess: {},
+    workflowResponders: {},
     workflowTriggers: {},
     updatedBy: null,
     updatedAt: new Date(0),
@@ -69,7 +70,8 @@ export class CloudAgentRunSettingsService {
    */
   async update(workspaceId: string, actorId: string, input: UpdateSettingsInput) {
     const { takeOverOwnership, ...values } = input;
-    await this.refuseUnknownMembers(workspaceId, values.workflowAccess);
+    await this.refuseUnknownMembers(workspaceId, 'workflowAccess', values.workflowAccess);
+    await this.refuseUnknownMembers(workspaceId, 'workflowResponders', values.workflowResponders);
     await this.prisma.$transaction(async (tx) => {
       const current = await tx.agentRunSettings.findUnique({ where: { workspaceId } });
       const at = this.now();
@@ -87,7 +89,11 @@ export class CloudAgentRunSettingsService {
     return this.view(workspaceId);
   }
 
-  private async refuseUnknownMembers(workspaceId: string, access: UpdateSettingsInput['workflowAccess']) {
+  private async refuseUnknownMembers(
+    workspaceId: string,
+    field: 'workflowAccess' | 'workflowResponders',
+    access: UpdateSettingsInput['workflowAccess'],
+  ) {
     const named = [...new Set(Object.values(access ?? {}).flatMap((rule) => ('members' in rule ? rule.members : [])))];
     if (named.length === 0) return;
     const members = await this.prisma.workspaceMember.findMany({
@@ -97,7 +103,7 @@ export class CloudAgentRunSettingsService {
     const known = new Set(members.map((member) => member.userId));
     const unknown = named.filter((id) => !known.has(id));
     if (unknown.length) {
-      throw new BadRequestException(`workflowAccess names users who are not workspace members: ${unknown.join(', ')}`);
+      throw new BadRequestException(`${field} names users who are not workspace members: ${unknown.join(', ')}`);
     }
   }
 
@@ -172,6 +178,7 @@ export class CloudAgentRunSettingsService {
       maxAutoContinuations: settings.maxAutoContinuations,
       model: settings.model,
       workflowAccess: settings.workflowAccess,
+      workflowResponders: settings.workflowResponders,
       workflowTriggers: settings.workflowTriggers,
       google: { configured: google !== null, sharedDriveId: google?.sharedDriveId ?? null },
       availability: { available: availability.available, reasons: availability.reasons },

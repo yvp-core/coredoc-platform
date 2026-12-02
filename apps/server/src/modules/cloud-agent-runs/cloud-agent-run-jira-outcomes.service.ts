@@ -12,7 +12,15 @@ import {
 import { recordedPullRequests } from './cloud-agent-run-delivery.service.js';
 import { CloudAgentRunJiraConnector } from './cloud-agent-run-jira-connector.js';
 import { FAILURE_MESSAGES } from './failure-codes.js';
-import { type CommentPullRequest, commentHasMarker, doneComment, failureComment, runMarker } from './jira-comments.js';
+import {
+  type CommentPullRequest,
+  commentHasMarker,
+  doneComment,
+  failureComment,
+  runMarker,
+  waitingComment,
+  waitingMarker,
+} from './jira-comments.js';
 import {
   type JiraCommentOutcome,
   jiraOutcomeOf,
@@ -25,7 +33,7 @@ import {
 } from './jira-outcome.js';
 import { CLOUD_AGENT_RUNS_RETRY_DELAY, withRetries } from './retry.js';
 import { runPageUrl } from './run-links.js';
-import { fromColumn, RunEventCode, RunFailureCode, RunStatus, ServerEventType } from './run-states.js';
+import { fromColumn, QuestionState, RunEventCode, RunFailureCode, RunStatus, ServerEventType } from './run-states.js';
 import {
   appendRunEvents,
   CLOUD_AGENT_RUNS_CLOCK,
@@ -92,6 +100,15 @@ function describe(error: unknown): string {
 interface IssueTarget {
   client: JiraClient;
   status: string | null;
+  /** The issue's assignee, or else its reporter: who a comment that needs a person mentions. */
+  person: { accountId: string; displayName: string } | null;
+}
+
+function issuePerson(value: unknown): IssueTarget['person'] {
+  const user = (value ?? {}) as { accountId?: unknown; displayName?: unknown };
+  return typeof user.accountId === 'string' && typeof user.displayName === 'string'
+    ? { accountId: user.accountId, displayName: user.displayName }
+    : null;
 }
 
 /**
@@ -163,6 +180,109 @@ export class CloudAgentRunJiraOutcomes {
         this.logger.error(`Could not settle the failure comment of run ${row.id}: ${(error as Error).message}`);
       }
     }
+  }
+
+  /** Runs that wait for a person and queued the comment that says so (`setRunStatus`). Never changes the run. */
+  async postWaitingComments(): Promise<void> {
+    const at = this.now();
+    const due = await this.prisma.$queryRaw<Array<{ id: string; workspace_id: string }>>`
+      WITH due AS (
+        SELECT id FROM cloud_agent_runs
+        WHERE status IN (${RunStatus.AwaitingAnswer}, ${RunStatus.AwaitingScopeAcceptance})
+          AND jira_outcome->'waiting'->>'state' = 'pending'
+          AND (jira_outcome->'waiting'->>'nextAttemptAt')::timestamptz <= ${at}
+        ORDER BY created_at, id
+        LIMIT ${BATCH}
+        FOR UPDATE SKIP LOCKED
+      )
+      UPDATE cloud_agent_runs r
+      SET jira_outcome = jsonb_set(r.jira_outcome, '{waiting,nextAttemptAt}',
+                                   to_jsonb(${new Date(at.getTime() + CLAIM_MS).toISOString()}::text))
+      FROM due WHERE r.id = due.id
+      RETURNING r.id, r.workspace_id`;
+    for (const row of due) {
+      try {
+        await this.postWaiting(row.workspace_id, row.id);
+      } catch (error) {
+        this.logger.error(`Could not settle the waiting comment of run ${row.id}: ${(error as Error).message}`);
+      }
+    }
+  }
+
+  private async postWaiting(workspaceId: string, runId: string): Promise<void> {
+    const run = await this.prisma.cloudAgentRun.findFirst({ where: { id: runId, workspaceId } });
+    if (!run?.waitingSince || jiraOutcomeOf(run).waiting?.state !== 'pending') return;
+    const waitsFor =
+      run.status === RunStatus.AwaitingAnswer
+        ? 'answer'
+        : run.status === RunStatus.AwaitingScopeAcceptance
+          ? 'acceptance'
+          : null;
+    if (!waitsFor) return;
+    const subject =
+      waitsFor === 'answer'
+        ? (
+            await this.prisma.cloudAgentRunQuestion.findFirst({
+              where: { runId: run.id, state: QuestionState.Open },
+              select: { requestId: true },
+            })
+          )?.requestId
+        : (
+            await this.prisma.cloudAgentRunSpecVersion.findFirst({
+              where: { runId: run.id },
+              orderBy: { version: 'desc' },
+              select: { version: true },
+            })
+          )?.version;
+    if (subject === undefined) return;
+    try {
+      const target = await this.issueTarget(run);
+      if (!target) return await this.settleWaiting(run, { state: 'skipped', reason: MOVED_OUT });
+      const runUrl = await runPageUrl(this.prisma, run.workspaceId, run.id);
+      const commentId = await this.postOnce(
+        target.client,
+        run,
+        waitingMarker(run.id, waitsFor, String(subject)),
+        (marker) => waitingComment({ waitsFor, person: target.person, runUrl, marker }),
+      );
+      await this.settleWaiting(
+        run,
+        commentId ? { state: 'posted', commentId } : { state: 'skipped', reason: MARKER_UNKNOWN },
+      );
+    } catch (error) {
+      const attempts = (jiraOutcomeOf(run).waiting?.attempts ?? 0) + 1;
+      const giveUp = isPermanent(error) || attempts >= MAX_ATTEMPTS;
+      await this.settleWaiting(
+        run,
+        giveUp
+          ? { state: 'not_posted', attempts, reason: describe(error) }
+          : { attempts, nextAttemptAt: this.now().toISOString(), reason: describe(error) },
+      );
+    }
+  }
+
+  /** Dropped when the run stopped waiting, or waits again, since it was read: that wait has its own comment. */
+  private async settleWaiting(run: CloudAgentRun, patch: Partial<JiraCommentOutcome>): Promise<void> {
+    const at = this.now();
+    await this.prisma.$transaction(async (tx) => {
+      const locked = await lockRun(tx, run.workspaceId, run.id);
+      const current = locked ? jiraOutcomeOf(locked) : null;
+      if (!locked || !current?.waiting || current.waiting.state !== 'pending') return;
+      if (locked.waitingSince?.getTime() !== run.waitingSince?.getTime()) return;
+      const waiting: JiraCommentOutcome = { ...current.waiting, nextAttemptAt: null, ...patch };
+      await tx.cloudAgentRun.update({
+        where: { id: locked.id },
+        data: { jiraOutcome: { ...current, waiting } as unknown as Prisma.InputJsonObject },
+      });
+      if (waiting.state === 'not_posted') {
+        await appendRunEvents(
+          tx,
+          { workspaceId: locked.workspaceId, runId: locked.id },
+          [warning(`The Jira comment that says this run waits was not posted: ${waiting.reason}`)],
+          at,
+        );
+      }
+    });
   }
 
   /** A transition never changes the run's outcome: problems end as warnings on the run. */
@@ -378,10 +498,21 @@ export class CloudAgentRunJiraOutcomes {
     } catch {
       throw new ConnectorUnavailable('The workspace’s Jira connector has unusable credentials.');
     }
-    const issue = await this.retry(() => client.getIssue(run.jiraIssueId, ['project', 'status']));
-    const fields = (issue.fields ?? {}) as { project?: { key?: unknown }; status?: { name?: unknown } };
+    const issue = await this.retry(() =>
+      client.getIssue(run.jiraIssueId, ['project', 'status', 'assignee', 'reporter']),
+    );
+    const fields = (issue.fields ?? {}) as {
+      project?: { key?: unknown };
+      status?: { name?: unknown };
+      assignee?: unknown;
+      reporter?: unknown;
+    };
     if (typeof fields.project?.key !== 'string' || !state.projectKeys.includes(fields.project.key)) return null;
-    return { client, status: typeof fields.status?.name === 'string' ? fields.status.name : null };
+    return {
+      client,
+      status: typeof fields.status?.name === 'string' ? fields.status.name : null,
+      person: issuePerson(fields.assignee) ?? issuePerson(fields.reporter),
+    };
   }
 
   /**

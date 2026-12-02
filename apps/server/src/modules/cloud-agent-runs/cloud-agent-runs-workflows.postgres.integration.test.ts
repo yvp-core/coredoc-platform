@@ -5,7 +5,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request, { type Response } from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DeliveryKind,
   PhaseGate,
@@ -57,6 +57,7 @@ const ADMIN = { id: `${RUN}-admin`, email: 'admin@example.com' };
 const MEMBER = { id: `${RUN}-member`, email: 'member@example.com' };
 const CONSULTANT = { id: `${RUN}-consultant`, email: 'consultant@example.com' };
 const OWNER = { id: `${RUN}-owner`, email: 'owner@example.com' };
+const PRODUCT = { id: `${RUN}-product`, email: 'product@example.com' };
 const SECOND_CONSULTANT = { id: `${RUN}-consultant-2`, email: 'consultant-2@example.com' };
 /** A consultant whose role the tests change. */
 const CHANGING = { id: `${RUN}-consultant-3`, email: 'consultant-3@example.com' };
@@ -147,6 +148,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       { workspaceId, userId: MEMBER.id, email: MEMBER.email, role: 'member' },
       { workspaceId, userId: CONSULTANT.id, email: CONSULTANT.email, role: 'consultant' },
       { workspaceId, userId: OWNER.id, email: OWNER.email, role: 'owner' },
+      { workspaceId, userId: PRODUCT.id, email: PRODUCT.email, role: 'product' },
       { workspaceId, userId: SECOND_CONSULTANT.id, email: SECOND_CONSULTANT.email, role: 'consultant' },
       { workspaceId, userId: CHANGING.id, email: CHANGING.email, role: 'consultant' },
     ]);
@@ -187,7 +189,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
     });
 
     const users = new Map(
-      [ADMIN, MEMBER, CONSULTANT, OWNER, SECOND_CONSULTANT, CHANGING].map((user) => [user.id, user]),
+      [ADMIN, MEMBER, CONSULTANT, OWNER, PRODUCT, SECOND_CONSULTANT, CHANGING].map((user) => [user.id, user]),
     );
     const storage = configFromEnv().storage;
     const moduleRef = await Test.createTestingModule({
@@ -254,7 +256,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       data: { status: 'cancelled' },
     });
     await sweep.tick();
-    await saveSettings({ workflowAccess: {} }).expect(200);
+    await saveSettings({ workflowAccess: {}, workflowResponders: {} }).expect(200);
   });
 
   const api = () => request(app.getHttpServer());
@@ -560,6 +562,66 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       expect(await turnsOf(runId, 'delivery')).toBe(0);
     });
 
+    it('a run a status started tells the issue’s assignee in Jira each time it waits for a person, once per wait; a run a person started does not', async () => {
+      const assignee = { accountId: 'acc-pm', displayName: 'Pat Manager' };
+      const waiting = async (trigger: string) => {
+        const issue = jira.issues.get(newIssue())!;
+        issue.assignee = assignee;
+        const { body: run } = await start({ workflow: 'x', issueKey: issue.key }).expect(201);
+        await prisma.cloudAgentRun.update({ where: { id: run.id }, data: { trigger } });
+        const turn = await claimTurn();
+        const asked = await turnCall(turn, 'questions', {
+          toolUseId: `toolu_${trigger}`,
+          questions: [
+            {
+              question: 'Which layout?',
+              header: 'Layout',
+              options: [
+                { label: 'A', description: 'a' },
+                { label: 'B', description: 'b' },
+              ],
+              multiSelect: false,
+            },
+          ],
+        }).expect(200);
+        await complete(turn).expect(200);
+        return { runId: run.id as string, issueId: issue.id, requestId: asked.body.requestId as string };
+      };
+      const bodies = (issueId: string) =>
+        (jira.comments.get(issueId) ?? []).map((comment) => JSON.stringify(comment.body));
+
+      const manual = await waiting('manual');
+      const triggered = await waiting('jira_status');
+      /** Sweeps until the issue has this many comments, then once more: a later sweep adds none. */
+      const swept = async (comments: number) => {
+        await vi.waitFor(async () => {
+          await sweep.tick();
+          expect(bodies(triggered.issueId)).toHaveLength(comments);
+        });
+        await sweep.tick();
+      };
+      await swept(1);
+
+      expect(bodies(manual.issueId)).toEqual([]);
+      const [question, ...more] = bodies(triggered.issueId);
+      expect(more).toEqual([]);
+      expect(question).toContain('"type":"mention","attrs":{"id":"acc-pm","text":"@Pat Manager"}');
+      expect(question).toContain('has questions and waits for the answers');
+      expect(question).toContain(`/agent-runs/${triggered.runId}`);
+
+      await act(triggered.runId, `questions/${triggered.requestId}/answer`, MEMBER, {
+        answers: [{ labels: ['A'] }],
+      }).expect(200);
+      const resumed = await claimTurn();
+      await turnCall(resumed, 'propose-scope', { ...proposal, repositories: [] }).expect(200);
+      await complete(resumed).expect(200);
+      await swept(2);
+
+      const [, acceptance, ...rest] = bodies(triggered.issueId);
+      expect(rest).toEqual([]);
+      expect(acceptance).toContain('has a proposal and waits for it to be accepted or sent back');
+    });
+
     it('continuing a run that failed after its result goes back to the final phase, never to a delivery turn', async () => {
       const { runId, report } = await reporting();
       await turnCall(report, 'submit-result', { summary: 'Reviewed.' }).expect(200);
@@ -604,10 +666,73 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       await start({ workflow: 'default' }, MEMBER).expect(201);
     });
 
+    it('responders limited to the product role: a member neither answers nor approves, a product member and an admin do, and anyone still starts', async () => {
+      await saveSettings({ workflowResponders: { x: { roles: ['product'] } } }).expect(200);
+      const { body: run } = await start({ workflow: 'x' }, MEMBER).expect(201);
+      const turn = await claimTurn();
+      const asked = await turnCall(turn, 'questions', {
+        toolUseId: 'toolu_responders',
+        questions: [
+          {
+            question: 'Which one?',
+            header: 'Pick',
+            options: [
+              { label: 'A', description: 'a' },
+              { label: 'B', description: 'b' },
+            ],
+            multiSelect: false,
+          },
+        ],
+      }).expect(200);
+      await complete(turn).expect(200);
+      const answer = (user: { id: string }) =>
+        act(run.id, `questions/${asked.body.requestId}/answer`, user, { answers: [{ labels: ['A'] }] });
+
+      expect((await answer(MEMBER).expect(403)).body.code).toBe('WORKFLOW_NOT_ALLOWED');
+      await api()
+        .put(`${runsBase()}/${run.id}/questions/${asked.body.requestId}/answers/0`)
+        .set('Authorization', human(MEMBER))
+        .send({ labels: ['A'], final: true })
+        .expect(403);
+      // Handing the question to a consultant decides who answers it: not this member's call either.
+      await api()
+        .put(`${runsBase()}/${run.id}/questions/${asked.body.requestId}/audience/0`)
+        .set('Authorization', human(MEMBER))
+        .send({ audience: 'consultant' })
+        .expect(403);
+      expect((await detail(run.id)).status).toBe('awaiting_answer');
+      await answer(PRODUCT).expect(200);
+
+      const resumed = await claimTurn();
+      await turnCall(resumed, 'propose-scope', { ...proposal, repositories: [] }).expect(200);
+      await complete(resumed).expect(200);
+      await act(run.id, 'specs/1/accept', MEMBER).expect(403);
+      await act(run.id, 'specs/1/request-changes', MEMBER, { text: 'No.' }).expect(403);
+      expect((await detail(run.id)).status).toBe('awaiting_scope_acceptance');
+      await act(run.id, 'specs/1/request-changes', PRODUCT, { text: 'Name the columns.' }).expect(200);
+
+      const again = await claimTurn();
+      await turnCall(again, 'propose-scope', { ...proposal, repositories: [] }).expect(200);
+      await complete(again).expect(200);
+      await act(run.id, 'specs/2/accept', ADMIN).expect(200);
+
+      // The run page names who sent back and who accepted each version.
+      const specs = await api().get(`${runsBase()}/${run.id}/specs`).set('Authorization', human(MEMBER)).expect(200);
+      expect(specs.body.versions.map((spec: { reviewedByEmail: string }) => spec.reviewedByEmail)).toEqual([
+        PRODUCT.email,
+        ADMIN.email,
+      ]);
+    });
+
     it('refuses to name a user who is not a member of the workspace', async () => {
       await saveSettings({ workflowAccess: { x: { members: [MEMBER.id, `${RUN}-outsider`] } } }).expect(400);
       const settings = await api().get(`${runsBase()}/settings`).set('Authorization', human(ADMIN)).expect(200);
       expect(settings.body.workflowAccess).toEqual({});
+    });
+
+    it('takes only the role rule the settings form can show', async () => {
+      await saveSettings({ workflowResponders: { x: { roles: ['member'] } } }).expect(400);
+      await saveSettings({ workflowResponders: { x: { roles: ['product', 'member'] } } }).expect(400);
     });
   });
 
@@ -653,6 +778,17 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
           .expect(200)
       ).body.records;
     const stored = (requestId: string) => prisma.cloudAgentRunQuestion.findUniqueOrThrow({ where: { requestId } });
+
+    it('a responders rule limits the team, not the consultant a manager assigned: they still answer the question handed to them', async () => {
+      await saveSettings({ workflowResponders: { x: { roles: ['product'] } } }).expect(200);
+      const { runId, requestId } = await asked();
+
+      await team(runId, requestId, 'answers/1', { labels: ['Compact'], final: false }, MEMBER).expect(403);
+      await consultant(runId, requestId, 0, { labels: ['Compact'], final: false }).expect(200);
+      expect(((await stored(requestId)).answers as Array<{ answeredBy?: string } | null>)[0]).toMatchObject({
+        answeredBy: CONSULTANT.id,
+      });
+    });
 
     it('stores the asked text, gives only a question ending with the tag to the consultant, and shows it untagged', async () => {
       const { runId, requestId } = await asked();

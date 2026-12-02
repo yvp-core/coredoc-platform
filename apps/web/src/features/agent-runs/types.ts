@@ -30,7 +30,7 @@ export interface RunWorkflow {
   phases: WorkflowPhase[];
 }
 
-export type WorkflowAccess = { minRole: 'member' | 'admin' } | { members: string[] };
+export type WorkflowAccess = { minRole: 'member' | 'admin' } | { members: string[] } | { roles: ['product'] };
 
 /** An issue of one of these types in this Jira status starts a run of the workflow. */
 export interface WorkflowTrigger {
@@ -127,6 +127,8 @@ export interface AgentRunSpec {
   candidates: Array<{ question: string; blocks: string }>;
   proposedAt: string;
   reviewedBy: string | null;
+  /** Null for a member who left and for automatic acceptance. */
+  reviewedByEmail?: string | null;
   reviewedAt: string | null;
   reviewText: string | null;
   autoAccepted: boolean;
@@ -380,6 +382,8 @@ export interface AgentRunSettings {
   google: { configured: boolean; sharedDriveId: string | null };
   /** A workflow left out is open to every member. */
   workflowAccess: Record<string, WorkflowAccess>;
+  /** Who may answer and approve; a workflow left out is open to everyone who can open its runs. */
+  workflowResponders: Record<string, WorkflowAccess>;
   /** A workflow left out is not started by a status. */
   workflowTriggers: Record<string, WorkflowTrigger>;
   /** Start, re-run and promotion need this. */
@@ -412,6 +416,7 @@ export type AgentRunSettingsUpdate = Partial<
     | 'maxAutoContinuations'
     | 'model'
     | 'workflowAccess'
+    | 'workflowResponders'
     | 'workflowTriggers'
   >
 > & { takeOverOwnership?: true };
