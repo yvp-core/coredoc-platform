@@ -13,8 +13,7 @@ export type Action =
   | 'workspace.own'
   | 'graph.read'
   | 'intent.read'
-  | 'consultant-runs.read'
-  | 'consultant-runs.answer';
+  | 'consultant-runs.read';
 
 /** Roles that may be bound on a single repo. Managing roles exist on the workspace only. */
 export const REPO_ROLES = ['member'] as const;
@@ -23,8 +22,8 @@ export const REPO_ROLES = ['member'] as const;
 const READ: readonly Action[] = ['workspace.read', 'graph.read', 'intent.read'];
 
 export const ROLE_ACTIONS: Record<string, readonly Action[]> = {
-  owner: [...READ, 'workspace.manage', 'workspace.own', 'consultant-runs.read', 'consultant-runs.answer'],
-  admin: [...READ, 'workspace.manage', 'consultant-runs.read', 'consultant-runs.answer'],
+  owner: [...READ, 'workspace.manage', 'workspace.own', 'consultant-runs.read'],
+  admin: [...READ, 'workspace.manage', 'consultant-runs.read'],
   member: READ,
   // Same actions as member: the role differs only in what the intent UI offers it.
   product: READ,
@@ -32,7 +31,7 @@ export const ROLE_ACTIONS: Record<string, readonly Action[]> = {
   // A binding with another role on a repo still opens that repo to the person.
   support: ['workspace.read', 'intent.read'],
   // An external person: the question threads of runs that work on no repository, nothing else.
-  consultant: ['consultant-runs.read', 'consultant-runs.answer'],
+  consultant: ['consultant-runs.read'],
 };
 
 /** An unknown role allows nothing, so a role added to the data but not here fails closed. */

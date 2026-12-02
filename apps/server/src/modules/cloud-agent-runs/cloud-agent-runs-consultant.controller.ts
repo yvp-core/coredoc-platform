@@ -47,7 +47,7 @@ export class CloudAgentRunsConsultantController {
   }
 
   @Put(':runId/questions/:requestId/answers/:index')
-  @WorkspaceRole('consultant-answer')
+  @WorkspaceRole('consultant')
   saveAnswer(
     @Param('workspaceId') workspaceId: string,
     @Param('runId', ParseUUIDPipe) runId: string,

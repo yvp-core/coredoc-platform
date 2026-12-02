@@ -69,11 +69,8 @@ describe('WorkspaceRoleGuard', () => {
     await expect(guard.canActivate(createMockContext())).rejects.toThrow(ForbiddenException);
   });
 
-  it.each([
-    'consultant',
-    'consultant-answer',
-  ])('admits %s routes to consultant, admin and owner only', async (level) => {
-    vi.spyOn(reflector, 'getAllAndOverride').mockReturnValue(level);
+  it('admits consultant routes to consultant, admin and owner only', async () => {
+    vi.spyOn(reflector, 'getAllAndOverride').mockReturnValue('consultant');
     for (const role of ['consultant', 'admin', 'owner']) {
       await expect(
         new WorkspaceRoleGuard(reflector, createMockControlPlane(role)).canActivate(createMockContext()),
