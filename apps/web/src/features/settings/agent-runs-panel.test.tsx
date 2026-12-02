@@ -337,6 +337,23 @@ describe('AgentRunsPanel', () => {
     });
   });
 
+  it('a saved trigger of a workflow no runner advertises any more stays listed, so an admin can turn it off', async () => {
+    workflows = [];
+    settings = {
+      ...settings,
+      enabled: true,
+      runOwner: { userId: 'u1', email: 'admin@x.test', valid: true },
+      workflowTriggers: { retired: { status: 'Done', issueTypes: ['Epic'] } },
+    };
+    mount();
+
+    await choose('Status that starts retired (no runner advertises it)', 'Not started by a status');
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]!.body).toMatchObject({ workflowTriggers: {} });
+  });
+
   it('offers the Jira connector’s known statuses for each event and saves the chosen ones', async () => {
     settings = { ...settings, enabled: true, runOwner: { userId: 'u1', email: 'admin@x.test', valid: true } };
     mount();

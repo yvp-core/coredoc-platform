@@ -22,12 +22,42 @@ export const WorkflowTriggersSchema = z.record(
 );
 export type WorkflowTrigger = z.infer<typeof WorkflowTriggersSchema>[string];
 
+/** `since` is when the trigger was saved as it is now; the server sets it, and looks no further back. */
+export type StoredWorkflowTrigger = WorkflowTrigger & { since?: string };
+
+const StoredWorkflowTriggersSchema = z.record(
+  z.string().regex(WORKFLOW_ID_PATTERN),
+  z.object({
+    status: z.string().min(1).max(255),
+    issueTypes: z.array(z.string().min(1).max(255)).min(1).max(10),
+    since: z.iso.datetime().optional(),
+  }),
+);
+
 type TriggerSettings = Pick<AgentRunSettings, 'workflowTriggers'> | null | undefined;
 
 /** Stored triggers that do not parse start nothing. */
-export function workflowTriggersOf(settings: TriggerSettings): Record<string, WorkflowTrigger> {
-  const parsed = WorkflowTriggersSchema.safeParse(settings?.workflowTriggers);
+export function workflowTriggersOf(settings: TriggerSettings): Record<string, StoredWorkflowTrigger> {
+  const parsed = StoredWorkflowTriggersSchema.safeParse(settings?.workflowTriggers);
   return parsed.success ? parsed.data : {};
+}
+
+/** A trigger saved unchanged keeps its `since`; a new or changed one starts looking from `at`. */
+export function storedWorkflowTriggers(
+  saved: Record<string, WorkflowTrigger>,
+  current: Record<string, StoredWorkflowTrigger>,
+  at: Date,
+): Record<string, StoredWorkflowTrigger> {
+  return Object.fromEntries(
+    Object.entries(saved).map(([id, { status, issueTypes }]) => {
+      const before = current[id];
+      const unchanged =
+        before?.since !== undefined &&
+        before.status === status &&
+        JSON.stringify(before.issueTypes) === JSON.stringify(issueTypes);
+      return [id, { status, issueTypes, since: unchanged ? before.since : at.toISOString() }];
+    }),
+  );
 }
 
 /**

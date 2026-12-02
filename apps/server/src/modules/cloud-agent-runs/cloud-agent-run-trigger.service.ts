@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { DEFAULT_WORKFLOW_ID } from '@coredoc/core/agent-runner';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { AgentRunSettings } from '../../generated/prisma/client.js';
@@ -9,7 +9,8 @@ import { CloudAgentRunJiraConnector } from './cloud-agent-run-jira-connector.js'
 import { CloudAgentRunSettingsService } from './cloud-agent-run-settings.service.js';
 import { CloudAgentRunService, type TriggeredIssue } from './cloud-agent-run.service.js';
 import { RunTrigger } from './run-states.js';
-import { type WorkflowTrigger, workflowTriggersOf } from './run-workflow.js';
+import { CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock } from './run-store.js';
+import { type StoredWorkflowTrigger, workflowTriggersOf } from './run-workflow.js';
 
 /** `id` and `key` come with every search result. */
 const TRIGGER_FIELDS = ['summary', 'labels', 'issuetype', 'status', 'updated'];
@@ -26,9 +27,27 @@ export function triggerJql(projectKeys: readonly string[], label: string): strin
   return `${inProjects(projectKeys)} AND labels = ${jqlString(label)} AND updated >= "-1d" ORDER BY created ASC`;
 }
 
-export function statusTriggerJql(projectKeys: readonly string[], { status, issueTypes }: WorkflowTrigger): string {
-  const types = issueTypes.map(jqlString).join(', ');
-  return `${inProjects(projectKeys)} AND issuetype in (${types}) AND status = ${jqlString(status)} AND updated >= "-1d" ORDER BY created ASC`;
+const MINUTES_PER_DAY = 24 * 60;
+/**
+ * How far back a status trigger looks for issues that entered its status. Longer than a run stays
+ * open under the default limits: an issue whose run could not be created (another workflow's run
+ * was open on it) is still found when that run has ended.
+ */
+const STATUS_TRIGGER_MAX_DAYS = 30;
+
+/**
+ * Issues that entered the status since the trigger was saved, newest first, so the page cap never
+ * hides one that just arrived. Never further back than that: saving a trigger starts no runs for
+ * issues already sitting in the status.
+ */
+export function statusTriggerJql(projectKeys: readonly string[], trigger: StoredWorkflowTrigger, now: Date): string {
+  const types = trigger.issueTypes.map(jqlString).join(', ');
+  const status = jqlString(trigger.status);
+  const saved = trigger.since ? Date.parse(trigger.since) : Number.NaN;
+  const minutes = Number.isFinite(saved)
+    ? Math.min(STATUS_TRIGGER_MAX_DAYS * MINUTES_PER_DAY, Math.max(1, Math.ceil((now.getTime() - saved) / 60_000)))
+    : MINUTES_PER_DAY;
+  return `${inProjects(projectKeys)} AND issuetype in (${types}) AND status = ${status} AND status CHANGED TO ${status} AFTER "-${minutes}m" ORDER BY updated DESC`;
 }
 
 function asTriggeredIssue(item: Record<string, unknown>): TriggeredIssue | null {
@@ -41,12 +60,15 @@ function asTriggeredIssue(item: Record<string, unknown>): TriggeredIssue | null 
 
 @Injectable()
 export class CloudAgentRunTrigger {
+  private readonly logger = new Logger(CloudAgentRunTrigger.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly settings: CloudAgentRunSettingsService,
     private readonly availability: CloudAgentRunAvailability,
     private readonly jira: CloudAgentRunJiraConnector,
     private readonly runs: CloudAgentRunService,
+    @Optional() @Inject(CLOUD_AGENT_RUNS_CLOCK) private readonly now: Clock = systemClock,
   ) {}
 
   async tick(workspaceId: string): Promise<void> {
@@ -69,7 +91,15 @@ export class CloudAgentRunTrigger {
 
     await start(triggerJql(jira.projectKeys, settings.triggerLabel), DEFAULT_WORKFLOW_ID, RunTrigger.JiraLabel);
     for (const [workflowId, trigger] of Object.entries(workflowTriggersOf(settings))) {
-      await start(statusTriggerJql(jira.projectKeys, trigger), workflowId, RunTrigger.JiraStatus);
+      // A status or issue type Jira does not know fails this trigger's search on every tick; the
+      // other workflows' triggers still run.
+      try {
+        await start(statusTriggerJql(jira.projectKeys, trigger, this.now()), workflowId, RunTrigger.JiraStatus);
+      } catch (error) {
+        this.logger.error(
+          `The status trigger of workflow "${workflowId}" failed in workspace ${workspaceId}: ${(error as Error).message}`,
+        );
+      }
     }
   }
 

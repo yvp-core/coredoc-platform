@@ -437,8 +437,16 @@ Then, under **Settings → Agent runs** (workspace admins):
 4. Optional: **start a workflow when an issue reaches a Jira status**. For a
    workflow, choose the status and name the issue types (for example
    `Epic`). Every minute the server searches the connector's projects for
-   issues of those types in that status that changed in the last day, and
-   starts one run of the workflow per issue, as the run owner. An issue gets
+   issues of those types that entered that status since you saved the
+   trigger, at most thirty days back, and starts one run of the workflow per
+   issue, as the run owner. Saving a trigger starts nothing for issues that
+   already sit in the status; changing its status or issue types counts as
+   saving it anew. An issue that has another workflow's run open gets its run
+   when that one has ended. A status or issue type Jira does not know fails
+   that trigger's search every minute (the worker log names the workflow);
+   the other triggers keep working. A trigger of a workflow no runner
+   advertises any more stays listed on the settings page so it can be turned
+   off. An issue gets
    one such run ever: to run the workflow on it again, re-run it from the
    run page. Such a run always waits for a person to accept its proposal,
    whatever the scope acceptance setting says, and the statuses for started,
