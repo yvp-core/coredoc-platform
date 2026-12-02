@@ -295,7 +295,7 @@ manifest declares the workflows itself, and a person starting a run picks one:
 | `plugins`, `tools` | As in §3.1, for this workflow's sessions only. |
 | `allowTools` | Optional, version 2 only. Claude Code's web tools are refused in every session unless the workflow names them here: `"allowTools": ["WebFetch"]`, `["WebSearch"]` or both. `WebFetch` reads a page from the runner pod, so the hosts it may reach are the runner's egress (§7); `WebSearch` runs at the model provider. No other tool can be named, and a workflow without the key keeps both refused. A page is text nobody in your deployment wrote: allow these only in a workflow whose skills treat it as data, and weigh it against what the same workflow may write (§11). |
 | `mcpServers` | Optional. MCP servers you run yourself, given to this workflow's sessions beside the platform's: up to ten, as `"<name>": { "url": "https://…", "headers": { … } }` over HTTP. This is how a workflow gets tools the platform does not ship, without a platform change: the server holds the credentials of the system behind it and decides what a run may do there. A header value is literal, or `env:<VARIABLE>` for a key of the runner Secret, which is read at start-up and masked in what the runner reports; an unset variable is a start-up problem. The runner adds `X-Coredoc-Run-Id`, `X-Coredoc-Workflow`, `X-Coredoc-Phase` and `X-Coredoc-Issue` to every request, so the server knows which run is calling; a manifest cannot set `X-Coredoc-*` headers itself. A name is lowercase letters, digits, `-` and `_`, cannot contain `coredoc` or be `agent_run`, and can be `jira` or `google` only in a workflow that does not grant that tool family. Add the server's host to the runner's egress (§7). A server can instead be a program in the runner image, which Claude Code starts for each session and speaks to over stdio: `"<name>": { "command": "…", "args": [ … ], "env": { … } }`, with `env:<VARIABLE>` values read and masked like header values. Install it at build time (§3) and name it by absolute path: a launcher such as `npx` is refused, and the program is started from `/`, not from the repository checkout. It gets no `X-Coredoc-*` values, its credentials sit in the runner pod beside the agent, and the hosts it calls belong in the runner's egress. |
-| `phases` | One to eight, run in order, each in its own Claude Code session. Every phase needs an `entrySkill`; `model` and `effort` are optional, as in §3.1. A phase with gate `acceptance` ends with `propose_scope` and waits for a person to accept or send it back (or is accepted automatically under that policy). The last phase has gate `none` and ends with `submit_result`; every earlier phase has gate `acceptance`. Phase ids are at most 16 characters; `delivery` is reserved. |
+| `phases` | One to eight, run in order, each in its own Claude Code session. Every phase needs an `entrySkill`; `model` and `effort` are optional, as in §3.1. A phase with gate `acceptance` ends with `propose_scope` and waits for a person to accept or send it back (or is accepted automatically under that policy). The last phase has gate `none` and ends with `submit_result`; every earlier phase has gate `acceptance`. Phase ids are at most 16 characters; `delivery` is reserved. A phase may limit what it calls on the workflow's own servers with `mcpTools`: `"mcpTools": { "<server>": ["<tool>", …] }` names the only tools of that `mcpServers` entry the phase's session, and its subagents, may call; every other tool of that server is refused there, an empty list refuses them all, and a server the phase does not name is not limited. Use it on every phase before the last when a server can write: such a phase reads text people wrote, and without the list only the entry skill's wording keeps it from writing before a person accepted the proposal. It is a list of what is allowed, so a tool the server adds later is refused until you name it. It limits tool calls, not the pod: a stdio server's credentials stay within reach of the agent's shell. |
 
 The server learns a workspace's workflows from what its runner tokens report,
 so a new workflow appears after the first claim of a runner whose image has it.
@@ -438,8 +438,16 @@ Then, under **Settings → Agent runs** (workspace admins):
 4. Optional: **start a workflow when an issue reaches a Jira status**. For a
    workflow, choose the status and name the issue types (for example
    `Epic`). Every minute the server searches the connector's projects for
-   issues of those types in that status that changed in the last day, and
-   starts one run of the workflow per issue, as the run owner. An issue gets
+   issues of those types that entered that status since you saved the
+   trigger, at most thirty days back, and starts one run of the workflow per
+   issue, as the run owner. Saving a trigger starts nothing for issues that
+   already sit in the status; changing its status or issue types counts as
+   saving it anew. An issue that has another workflow's run open gets its run
+   when that one has ended. A status or issue type Jira does not know fails
+   that trigger's search every minute (the worker log names the workflow);
+   the other triggers keep working. A trigger of a workflow no runner
+   advertises any more stays listed on the settings page so it can be turned
+   off. An issue gets
    one such run ever: to run the workflow on it again, re-run it from the
    run page. Such a run always waits for a person to accept its proposal,
    whatever the scope acceptance setting says, and the statuses for started,
@@ -455,8 +463,11 @@ Then, under **Settings → Agent runs** (workspace admins):
    everyone who can open a run answers its questions and accepts or sends
    back its proposals. Per workflow you can limit that to product members
    and admins, to admins, or to named members; who may *start* the workflow
-   is the separate rule above it. The run page shows who answered each
-   question and who accepted or sent back each proposal.
+   is the separate rule above it. The rule also covers handing a question to
+   a consultant. It does not limit the consultant: a consultant answers only
+   a question a responder handed to them, on a run an admin assigned them to,
+   and that assignment is their whole grant. The run page shows who answered
+   each question and who accepted or sent back each proposal.
 
 Each runner token shows its runner's last report, on the settings page and on
 the **Agent runs** page:
@@ -778,7 +789,9 @@ spec:
   instructions aimed at the agent, which then acts with that workflow's
   repository, Jira and document tools. Allow the web tools only where the
   workflow needs them, keep its write grants narrow, and leave them refused in
-  a workflow that pushes code.
+  a workflow that pushes code. Where the workflow has its own servers, name
+  the tools each phase may call on them with `mcpTools` (§3.2), so a phase
+  that only reads cannot write through them.
 - **CI on agent branches.** CI runs agent-written code with the secrets the
   repositories' workflows receive, unless you follow §2.8.
 - **Archives are unredacted.** State archives hold full transcripts, meaning

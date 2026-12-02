@@ -623,6 +623,47 @@ describe('Claude executor in the runner loop', () => {
       expect(seen[0]!.options.disallowedTools).toEqual(expect.arrayContaining(['WebSearch', 'RemoteTrigger']));
     });
 
+    it('a phase limited to some tools of a workflow’s server refuses the rest, in a subagent too', async () => {
+      const manifest = resolveManifest(
+        JSON.stringify({
+          version: 2,
+          workflows: {
+            default: {
+              title: 'Story to pull request',
+              repositories: 'write',
+              delivery: 'pull-request',
+              plugins: [{ path: PLUGIN }, { path: ACME_PLUGIN }],
+              mcpServers: { slack: { url: 'https://tools.acme.example/mcp' } },
+              phases: [
+                {
+                  id: 'scope',
+                  gate: 'acceptance',
+                  entrySkill: 'acme-agent-run:scope',
+                  mcpTools: { slack: ['read_channel'] },
+                },
+                { id: 'implement', gate: 'none', entrySkill: 'acme-agent-run:scope' },
+              ],
+            },
+          },
+        }),
+        PLUGIN,
+      );
+      const { done, seen } = runTurn(
+        assignment(),
+        {
+          ...acmeInit,
+          skills: ['acme-agent-run:scope'],
+          subagentCalls: ['mcp__slack__post_message', 'mcp__slack__read_channel'],
+          propose: [proposal],
+        },
+        { manifest },
+      );
+      await expect(done).resolves.toBe('completed');
+      const [post, read] = seen[0]!.subagentDenials;
+      expect(post).toMatch(/not available in this phase/);
+      expect(read).toBeUndefined();
+    });
+
     it('a resumed session is not asked for the entry skill again', async () => {
       const first = assignment();
       await runTurn(

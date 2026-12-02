@@ -259,7 +259,11 @@ export class CloudAgentRunsController {
     @Param('requestId', ParseUUIDPipe) requestId: string,
     @Param('index', ParseIntPipe) index: number,
     @Body(new ZodValidationPipe(SetAudienceSchema)) body: SetAudienceInput,
+    @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
   ) {
+    // Handing a question to a consultant decides who answers it: a responder's call, like answering.
+    await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
     await this.questions.setAudience(workspaceId, runId, requestId, index, body.audience);
     return this.runs.detail(workspaceId, runId);
   }

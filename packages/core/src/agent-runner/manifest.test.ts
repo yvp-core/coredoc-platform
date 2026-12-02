@@ -139,6 +139,10 @@ describe('resolveManifest', () => {
         },
       }),
     ],
+    [
+      'a phase limiting the tools of a server the workflow does not have',
+      v2({ x: { ...review, phases: [{ ...review.phases[0], mcpTools: { slack: ['read'] } }, review.phases[1]] } }),
+    ],
     ['an unknown effort', v2({ x: { ...review, phases: [{ ...review.phases[1], effort: 'extreme' }] } })],
   ])('rejects %s', (_case, text) => {
     expect(() => resolveManifest(text, DEFAULT_PLUGIN)).toThrow(/manifest/i);

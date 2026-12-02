@@ -18,6 +18,7 @@ import { JIRA_CLIENT_FACTORY, type JiraClientFactory } from '../delivery/jira-im
 import { LicenseService } from '../license/license.service.js';
 import { graphRepoHashOf } from '../repos/repo-intent-identity.js';
 import { CloudAgentRunTriggerCron } from './cloud-agent-run-trigger.cron.js';
+import { statusTriggerJql } from './cloud-agent-run-trigger.service.js';
 import { CloudAgentRunsController } from './cloud-agent-runs.controller.js';
 import { CLOUD_AGENT_RUN_ARCHIVE_STORE } from './cloud-agent-run-archive.store.js';
 import { cloudAgentRunsCoreProviders, CLOUD_AGENT_RUNS_CLOCK } from './cloud-agent-runs.module.js';
@@ -48,6 +49,8 @@ interface FakeIssue {
 
 class FakeJira {
   issues: FakeIssue[] = [];
+  /** A search for this status fails, as Jira refuses a status it does not know. */
+  refusedStatus: string | null = null;
   searches: Array<{ jql: string; fields: string[]; options: JiraSearchOptions }> = [];
 
   client(): JiraClient {
@@ -80,6 +83,8 @@ class FakeJira {
           ?.map((p) => p.slice(1, -1));
         const label = /labels = "([^"]+)"/.exec(jql)?.[1];
         const status = /status = "([^"]+)"/.exec(jql)?.[1];
+        if (status && status === this.refusedStatus)
+          throw new Error(`Jira API 400: the status "${status}" does not exist`);
         const types = /issuetype in \(([^)]*)\)/
           .exec(jql)?.[1]
           ?.match(/"([^"]+)"/g)
@@ -354,8 +359,9 @@ describe.skipIf(!TEST_DATABASE_URL)('starting cloud agent runs: Jira trigger and
       ['ORD-1', 'release-review', 'jira_status'],
       ['ORD-4', 'default', 'jira_label'],
     ]);
+    // Only issues that entered the status since the trigger was saved, a moment ago here; newest first.
     expect(jira.searches.map((search) => search.jql)).toContain(
-      'project in ("ORD") AND issuetype in ("Epic") AND status = "Ready for Production" AND updated >= "-1d" ORDER BY created ASC',
+      'project in ("ORD") AND issuetype in ("Epic") AND status = "Ready for Production" AND status CHANGED TO "Ready for Production" AFTER "-1m" ORDER BY updated DESC',
     );
     const reviewRun = created.find((run) => run.issueKey === 'ORD-1')!;
     const labelRun = created.find((run) => run.issueKey === 'ORD-4')!;
@@ -373,6 +379,74 @@ describe.skipIf(!TEST_DATABASE_URL)('starting cloud agent runs: Jira trigger and
     expect((await stored(reviewRun.id)).jiraOutcome).not.toHaveProperty('transitions');
     await trigger();
     expect((await runs(id)).filter((run) => run.issueKey === 'ORD-1')).toHaveLength(1);
+  });
+
+  it('a status trigger looks back to when it was saved, at most thirty days, and a day when that is unknown', () => {
+    const now = new Date('2026-12-02T12:00:00.000Z');
+    const trigger = { status: 'Done', issueTypes: ['Epic', 'Story'] };
+    const window = (since?: string) =>
+      /AFTER "(-\d+m)"/.exec(statusTriggerJql(['ORD'], { ...trigger, since }, now))?.[1];
+
+    expect(window('2026-12-02T11:58:30.000Z')).toBe('-2m');
+    // An issue whose run could not be created while another workflow's run was open is still found days later.
+    expect(window('2026-11-27T12:00:00.000Z')).toBe(`-${5 * 24 * 60}m`);
+    expect(window('2026-01-01T00:00:00.000Z')).toBe(`-${30 * 24 * 60}m`);
+    expect(window()).toBe(`-${24 * 60}m`);
+    expect(statusTriggerJql(['ORD'], trigger, now)).toContain('issuetype in ("Epic", "Story")');
+  });
+
+  it('saving a trigger unchanged keeps the moment it looks back to; changing it starts from now', async () => {
+    const trigger = { status: 'Ready for Production', issueTypes: ['Epic'] };
+    const { id } = await workspace({ settings: { workflowTriggers: { review: trigger } } });
+    const since = async () =>
+      (await prisma.agentRunSettings.findUniqueOrThrow({ where: { workspaceId: id } })).workflowTriggers as Record<
+        string,
+        { since: string }
+      >;
+    const save = (workflowTriggers: object) =>
+      api()
+        .put(`${runsBase(id)}/settings`)
+        .set('Authorization', human(ADMIN))
+        .send({ workflowTriggers })
+        .expect(200);
+    const first = (await since()).review!.since;
+
+    await save({ review: trigger });
+    expect((await since()).review!.since).toBe(first);
+    await save({ review: { ...trigger, issueTypes: ['Epic', 'Story'] } });
+    expect(Date.parse((await since()).review!.since)).toBeGreaterThan(Date.parse(first));
+  });
+
+  it('a trigger whose search Jira refuses does not stop the triggers after it', async () => {
+    const review = {
+      id: 'release-review',
+      title: 'Release review',
+      repositories: 'none',
+      delivery: 'none',
+      tools: { jira: [], google: [] },
+      phases: [
+        { id: 'review', gate: 'acceptance' },
+        { id: 'write', gate: 'none' },
+      ],
+    } as typeof DEFAULT_WORKFLOW;
+    const { id, jira } = await workspace({
+      settings: {
+        workflowTriggers: {
+          broken: { status: 'Renamed away', issueTypes: ['Epic'] },
+          'release-review': { status: 'Ready for Production', issueTypes: ['Epic'] },
+        },
+      },
+    });
+    await advertiseWorkflows(prisma, id, [DEFAULT_WORKFLOW, review]);
+    jira.refusedStatus = 'Renamed away';
+    jira.issues = [{ id: '10001', key: 'ORD-1', labels: [], type: 'Epic', status: 'Ready for Production' }];
+
+    await trigger();
+
+    expect(jira.searches.map((search) => search.jql).join('\n')).toContain('status = "Renamed away"');
+    expect((await runs(id)).map((run) => [run.issueKey, (run.workflow as { id: string }).id])).toEqual([
+      ['ORD-1', 'release-review'],
+    ]);
   });
 
   it('no project keys means no search, the reason is in settings, and every manual start is refused', async () => {
