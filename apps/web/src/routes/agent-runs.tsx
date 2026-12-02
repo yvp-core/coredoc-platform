@@ -36,7 +36,12 @@ import { findWorkspace } from './workspace';
 
 const ERROR_CLASS = 'text-[13px] text-danger-text';
 
-const TRIGGER_LABELS: Record<string, string> = { jira_label: 'Jira label', manual: 'Manual', rerun: 'Re-run' };
+const TRIGGER_LABELS: Record<string, string> = {
+  jira_label: 'Jira label',
+  jira_status: 'Jira status',
+  manual: 'Manual',
+  rerun: 'Re-run',
+};
 
 function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
   const queryClient = useQueryClient();

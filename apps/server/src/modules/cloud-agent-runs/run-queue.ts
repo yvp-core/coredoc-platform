@@ -17,7 +17,7 @@ import {
   TERMINAL_RUN_STATUSES,
 } from './run-states.js';
 import { appendRunEvents, type Tx } from './run-store.js';
-import { firstPhase, newSessionIds } from './run-workflow.js';
+import { firstPhase, issueStatusFor, newSessionIds } from './run-workflow.js';
 
 export interface NewRun {
   jiraIssueId: string;
@@ -134,9 +134,9 @@ export async function promoteQueuedRuns(
     where: { workspaceId, status: RunStatus.Queued },
     orderBy: [{ queuedAt: 'asc' }, { id: 'asc' }],
     take: free,
-    select: { id: true, jiraOutcome: true, phase: true, continuations: true, startedAt: true },
+    select: { id: true, jiraOutcome: true, phase: true, continuations: true, startedAt: true, workflow: true },
   });
-  for (const { id, jiraOutcome, phase, continuations, startedAt } of queued) {
+  for (const { id, jiraOutcome, phase, continuations, startedAt, workflow } of queued) {
     const status = activeStatusOf(phase);
     await tx.cloudAgentRun.update({
       where: { id },
@@ -147,7 +147,7 @@ export async function promoteQueuedRuns(
         jiraOutcome: queueStatusTransition(
           jiraOutcomeOf({ jiraOutcome }),
           StatusEvent.Started,
-          settings.startedStatus,
+          issueStatusFor(settings, workflow, settings.startedStatus),
           at,
         ) as unknown as Prisma.InputJsonObject,
       },

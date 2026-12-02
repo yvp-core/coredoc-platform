@@ -63,6 +63,9 @@ import {
  */
 @Controller('workspaces/:workspaceId/cloud-agent-runs')
 @UseGuards(AuthGuard, WorkspaceRoleGuard, PermissionsGuard, UserSessionGuard)
+// A run shows product intent (what it read and proposed, the rules a proposal decides) and its
+// acceptance can decide rules: every route carries the reader's withheld intent domains.
+@UseInterceptors(IntentAccessInterceptor)
 export class CloudAgentRunsController {
   constructor(
     private readonly runs: CloudAgentRunService,
@@ -129,8 +132,12 @@ export class CloudAgentRunsController {
 
   @Get(':runId')
   @WorkspaceRole('code')
-  detail(@Param('workspaceId') workspaceId: string, @Param('runId', ParseUUIDPipe) runId: string) {
-    return this.runs.detail(workspaceId, runId);
+  detail(
+    @Param('workspaceId') workspaceId: string,
+    @Param('runId', ParseUUIDPipe) runId: string,
+    @WorkspaceRoleValue() role: string | undefined,
+  ) {
+    return this.runs.detail(workspaceId, runId, role);
   }
 
   /** Sets or clears the name the run is shown under; any state. */
@@ -176,34 +183,42 @@ export class CloudAgentRunsController {
 
   @Get(':runId/specs')
   @WorkspaceRole('code')
-  specs(@Param('workspaceId') workspaceId: string, @Param('runId', ParseUUIDPipe) runId: string) {
-    return this.runs.specs(workspaceId, runId);
+  specs(
+    @Param('workspaceId') workspaceId: string,
+    @Param('runId', ParseUUIDPipe) runId: string,
+    @WorkspaceRoleValue() role: string | undefined,
+  ) {
+    return this.runs.specs(workspaceId, runId, role);
   }
 
   /** Only the latest proposed version; the web app sends the version it displayed. */
   @Post(':runId/specs/:version/accept')
   @HttpCode(200)
   @WorkspaceRole('code')
-  acceptScope(
+  async acceptScope(
     @Param('workspaceId') workspaceId: string,
     @Param('runId', ParseUUIDPipe) runId: string,
     @Param('version', ParseIntPipe) version: number,
     @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
   ) {
-    return this.runs.acceptScope(workspaceId, runId, version, user.id);
+    await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
+    return this.runs.acceptScope(workspaceId, runId, version, { id: user.id, role });
   }
 
   @Post(':runId/specs/:version/request-changes')
   @HttpCode(200)
   @WorkspaceRole('code')
-  requestScopeChanges(
+  async requestScopeChanges(
     @Param('workspaceId') workspaceId: string,
     @Param('runId', ParseUUIDPipe) runId: string,
     @Param('version', ParseIntPipe) version: number,
     @Body(new ZodValidationPipe(RequestScopeChangesSchema)) body: RequestScopeChangesInput,
     @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
   ) {
-    return this.runs.requestScopeChanges(workspaceId, runId, version, user.id, body.text);
+    await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
+    return this.runs.requestScopeChanges(workspaceId, runId, version, { id: user.id, role }, body.text);
   }
 
   @Post(':runId/questions/:requestId/answer')
@@ -215,9 +230,11 @@ export class CloudAgentRunsController {
     @Param('requestId', ParseUUIDPipe) requestId: string,
     @Body(new ZodValidationPipe(AnswerQuestionSchema)) body: AnswerQuestionInput,
     @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
   ) {
+    await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
     await this.questions.answer(workspaceId, runId, requestId, user.id, body.answers);
-    return this.runs.detail(workspaceId, runId);
+    return this.runs.detail(workspaceId, runId, role);
   }
 
   /** Saves one question's answer; `final` says the caller expects it to complete the record. */
@@ -230,9 +247,11 @@ export class CloudAgentRunsController {
     @Param('index', ParseIntPipe) index: number,
     @Body(new ZodValidationPipe(SaveAnswerSchema)) { final, ...answer }: SaveAnswerInput,
     @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
   ) {
+    await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
     await this.questions.saveAnswer(workspaceId, runId, requestId, index, user.id, answer, final);
-    return this.runs.detail(workspaceId, runId);
+    return this.runs.detail(workspaceId, runId, role);
   }
 
   @Put(':runId/questions/:requestId/audience/:index')
@@ -243,7 +262,11 @@ export class CloudAgentRunsController {
     @Param('requestId', ParseUUIDPipe) requestId: string,
     @Param('index', ParseIntPipe) index: number,
     @Body(new ZodValidationPipe(SetAudienceSchema)) body: SetAudienceInput,
+    @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
   ) {
+    // Handing a question to a consultant decides who answers it: a responder's call, like answering.
+    await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
     await this.questions.setAudience(workspaceId, runId, requestId, index, body.audience);
     return this.runs.detail(workspaceId, runId);
   }
@@ -280,7 +303,6 @@ export class CloudAgentRunsController {
   }
 
   @Get(':runId/activity')
-  @UseInterceptors(IntentAccessInterceptor)
   @WorkspaceRole('code')
   runActivity(
     @Param('workspaceId') workspaceId: string,

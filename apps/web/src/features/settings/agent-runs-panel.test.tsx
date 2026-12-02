@@ -36,6 +36,8 @@ beforeEach(() => {
   members = [];
   settings = {
     workflowAccess: {},
+    workflowResponders: {},
+    workflowTriggers: {},
     enabled: false,
     runOwner: null,
     triggerLabel: 'coredoc-agent',
@@ -304,6 +306,55 @@ describe('AgentRunsPanel', () => {
     expect(writes[0]!.body).toMatchObject({
       workflowAccess: { default: { minRole: 'admin' }, translations: { members: ['u2'] } },
     });
+  });
+
+  it('an admin sets the status and issue types that start a workflow; no issue type blocks the save', async () => {
+    const workflow = (id: string, title: string) => ({
+      id,
+      title,
+      repositories: 'none' as const,
+      delivery: 'none' as const,
+      tools: { jira: [], google: [] },
+      phases: [],
+      access: { minRole: 'member' as const },
+      startable: true,
+      reason: null,
+    });
+    workflows = [workflow('release-review', 'Release review')];
+    settings = { ...settings, enabled: true, runOwner: { userId: 'u1', email: 'admin@x.test', valid: true } };
+    mount();
+
+    await choose('Responders of Release review', 'Product members and admins');
+    await choose('Status that starts Release review', 'Done');
+    const types = screen.getByRole('textbox', { name: 'Issue types that start Release review' });
+    expect(types).toHaveValue('Epic');
+    fireEvent.change(types, { target: { value: ' ' } });
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled();
+    fireEvent.change(types, { target: { value: 'Epic, Story ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]!.body).toMatchObject({
+      workflowTriggers: { 'release-review': { status: 'Done', issueTypes: ['Epic', 'Story'] } },
+      workflowResponders: { 'release-review': { roles: ['product'] } },
+    });
+  });
+
+  it('a saved trigger of a workflow no runner advertises any more stays listed, so an admin can turn it off', async () => {
+    workflows = [];
+    settings = {
+      ...settings,
+      enabled: true,
+      runOwner: { userId: 'u1', email: 'admin@x.test', valid: true },
+      workflowTriggers: { retired: { status: 'Done', issueTypes: ['Epic'] } },
+    };
+    mount();
+
+    await choose('Status that starts retired (no runner advertises it)', 'Not started by a status');
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]!.body).toMatchObject({ workflowTriggers: {} });
   });
 
   it('offers the Jira connector’s known statuses for each event and saves the chosen ones', async () => {

@@ -243,6 +243,7 @@ With one, its keys override the defaults:
 | `phases.<scope\|implement>.effort` | The reasoning effort for that phase's session: `low`, `medium`, `high`, `xhigh` or `max`. Without it the session uses Claude Code's default for the model; a level the model does not support is lowered by Claude Code. Subagents keep the effort their own definition names. |
 | `phases.<scope\|implement>.entrySkill` | `<plugin>:<skill>`. The agent is told to start with it, and `propose_scope` / `submit_result` are refused until the session has invoked it. The skill owns the phase's method: the prompt then carries only the run's facts, the fixed rules, the questions policy and the run-control tools, without the default `coredoc-workflows` steps and without the default intent read (`get_intent_context` for `jira:<KEY>`), which the scope skill then makes itself. Ship a server that supports this before a runner image whose manifest leaves `coredoc-workflows` out. Whether and what the agent asks people is the skill's to decide; where questions go is the workspace's questions policy for that phase. |
 | `tools.jira` | `["read"]` gives the agent `jira_get_issue` and `jira_search` over the workspace Jira connector, confined to its projects. Leaving it out hides the tools from the agent but is not an access boundary: every scope and implement turn token may read those projects, the same issues the run already reads as its PRD. With `["read", "write"]` the final phase of a workflow also gets `jira_update_issue`, which updates the description and adds labels on the issue the run started from or on one of its direct child issues, and `jira_create_child_issue`, which creates an issue under it (a story under an epic). No other issue is written. `write` is granted only together with `read`. |
+| `tools.intent` | Every run reads product intent and may propose candidates in its last phase; this key adds to that. `["read", "write"]` is for a workflow that keeps product rules in line with a document (a PRD writer, a release review): its sessions may propose candidates in every phase, and a proposal may list **review decisions** on product intent (`intentReview` of `propose_scope`: the authorizing source and the accept, reject and replace decisions, each with the version it was formed against). No run makes those decisions and no turn token can: they are made by the person who accepts the proposal, in their own session and under their name, at that moment. The person approves what the proposal page shows, and the run wrote the rest of that page, so the server does not take the rules' wording from the run: when the proposal is made it reads each named rule itself, refuses a decision on a rule that does not exist or is at another version, and the page shows each rule as recorded (its statement, the lines under it, its rationale, its details and the conditions it applies under) beside the run's reason and the authorizing source. After the acceptance the page marks each decision as made or not made; a rule that changed after the proposal showed it has moved, so its decision is refused alone, and the others are made. A proposal that lists decisions is never accepted automatically, and a member whose access does not allow reviewing intent cannot accept it. A rule of a restricted intent domain is treated as on every intent page: a member the domain is withheld from sees its id and version without the wording, and cannot accept a proposal that decides it. The decisions and the acceptance are made under the run's lock, so the proposal cannot be sent back or the run cancelled between them. |
 | `tools.google` | `["read"]` or `["read", "write"]` gives the workflow's sessions the Google Docs, Drive and Sheets tools (`read_doc`, `update_doc`, `search_files`, `get_file_metadata`, `read_file_content`, `create_file`, `trash_file`, `get_spreadsheet`, `get_values`, `append_values`, `update_values`) over one shared drive and the files people share with the service account. Documents are changed only through suggestions. Needs the server variables in §3.3. |
 
 A manifest that does not parse, a plugin that does not load, or an entry skill
@@ -434,6 +435,39 @@ Then, under **Settings → Agent runs** (workspace admins):
    the agent lists its assumptions), scope acceptance, spend per run, turn and run time
    limits, started runs per workspace, repositories per run, and the model
    (Claude Code's default when unset).
+4. Optional: **start a workflow when an issue reaches a Jira status**. For a
+   workflow, choose the status and name the issue types (for example
+   `Epic`). Every minute the server searches the connector's projects for
+   issues of those types that entered that status since you saved the
+   trigger, at most thirty days back, and starts one run of the workflow per
+   issue, as the run owner. Saving a trigger starts nothing for issues that
+   already sit in the status; changing its status or issue types counts as
+   saving it anew. An issue that has another workflow's run open gets its run
+   when that one has ended. A status or issue type Jira does not know fails
+   that trigger's search every minute (the worker log names the workflow);
+   the other triggers keep working. A trigger of a workflow no runner
+   advertises any more stays listed on the settings page so it can be turned
+   off. An issue gets
+   one such run ever: to run the workflow on it again, re-run it from the
+   run page. Such a run always waits for a person to accept its proposal,
+   whatever the scope acceptance setting says, and the statuses for started,
+   done, failed and cancelled runs never move the issue of a workflow that
+   starts from a status, however its run was started: there the status is
+   how people tell the workflow to start. Nobody started such a run, so
+   nobody watches it: each time it waits for a person (for answers to its
+   questions, or for its proposal to be accepted or sent back) the server
+   posts one comment on the issue that mentions its assignee, or else its
+   reporter, with the link to the run. The connector's Jira user needs the
+   permission to add comments.
+5. Optional: **who may answer and approve** each workflow's runs. By default
+   everyone who can open a run answers its questions and accepts or sends
+   back its proposals. Per workflow you can limit that to product members
+   and admins, to admins, or to named members; who may *start* the workflow
+   is the separate rule above it. The rule also covers handing a question to
+   a consultant. It does not limit the consultant: a consultant answers only
+   a question a responder handed to them, on a run an admin assigned them to,
+   and that assignment is their whole grant. The run page shows who answered
+   each question and who accepted or sent back each proposal.
 
 Each runner token shows its runner's last report, on the settings page and on
 the **Agent runs** page:

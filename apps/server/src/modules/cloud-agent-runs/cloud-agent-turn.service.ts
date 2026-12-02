@@ -366,7 +366,8 @@ export class CloudAgentTurnService {
   /**
    * The turn's MCP-only credential, acting as the run owner: intent read in
    * a phase that ends with a proposal (proposing intent could overwrite the PRD tooling's
-   * candidates), read and propose in the final phase. Google and Jira-write permissions only as the
+   * candidates), read and propose in the final phase; a workflow that grants `intent: write` is
+   * that PRD tooling and proposes in every phase. No phase accepts, rejects or supersedes intent. Google and Jira-write permissions only as the
    * run's workflow grants them: Google in every phase, Jira write in the final one. Hash-only; returned once.
    */
   private async mintMcpToken(tx: Tx, run: CloudAgentRun, turnId: string, kind: string, at: Date): Promise<string> {
@@ -386,7 +387,7 @@ export class CloudAgentTurnService {
         permissions: [
           TokenPermission.IntentRead,
           TokenPermission.JiraRead,
-          ...(final ? [TokenPermission.IntentPropose] : []),
+          ...(final || tools.intent.includes(ToolAccess.Write) ? [TokenPermission.IntentPropose] : []),
           ...(final && tools.jira.includes(ToolAccess.Write) ? [TokenPermission.JiraWrite] : []),
           ...(tools.google.includes(ToolAccess.Read) ? [TokenPermission.GoogleRead] : []),
           ...(tools.google.includes(ToolAccess.Write) ? [TokenPermission.GoogleWrite] : []),
@@ -469,11 +470,14 @@ export class CloudAgentTurnService {
             maxRepositories: run.maxRepositories,
             branch: run.branch,
             usesRepositories: usesRepositories(run),
+            intentWrite: workflowOf(run).tools.intent.includes(ToolAccess.Write),
           }),
           ...baseErrors,
         ];
         if (errors.length) return { accepted: false, errors, stop: false };
-        const version = await this.scope.saveDraft(tx, run, turn.id, proposal, this.now());
+        const intent = await this.scope.intentReviewSubjects(tx, run.workspaceId, proposal);
+        if (intent.errors.length) return { accepted: false, errors: intent.errors, stop: false };
+        const version = await this.scope.saveDraft(tx, run, turn.id, proposal, this.now(), intent.subjects);
         return { accepted: true, version, stop: false };
       },
     );

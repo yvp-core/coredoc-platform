@@ -39,6 +39,7 @@ export function activeStatusOf(phase: string): RunStatus {
 
 export enum RunTrigger {
   JiraLabel = 'jira_label',
+  JiraStatus = 'jira_status',
   Manual = 'manual',
   Rerun = 'rerun',
 }
@@ -99,6 +100,7 @@ export enum RunEventCode {
   ScopeProposed = 'scope_proposed',
   ScopeAccepted = 'scope_accepted',
   ChangesRequested = 'changes_requested',
+  IntentReviewed = 'intent_reviewed',
   BranchPushed = 'branch_pushed',
   WorkflowDiffWithheld = 'workflow_diff_withheld',
   PullRequestOpened = 'pull_request_opened',

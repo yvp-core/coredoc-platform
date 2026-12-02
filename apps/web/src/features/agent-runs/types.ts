@@ -1,5 +1,7 @@
 /** Restated from apps/server cloud-agent-runs: server modules are not importable from the browser bundle. */
 
+import type { ContextCondition } from '@/features/intent/types';
+
 export type RunStatus =
   | 'queued'
   | 'running'
@@ -32,7 +34,13 @@ export interface RunWorkflow {
   labels?: { proposal?: string; candidates?: string };
 }
 
-export type WorkflowAccess = { minRole: 'member' | 'admin' } | { members: string[] };
+export type WorkflowAccess = { minRole: 'member' | 'admin' } | { members: string[] } | { roles: ['product'] };
+
+/** An issue of one of these types in this Jira status starts a run of the workflow. */
+export interface WorkflowTrigger {
+  status: string;
+  issueTypes: string[];
+}
 
 /** A workflow the workspace's runners advertise; `startable` and `reason` are for the calling member. */
 export interface AgentRunWorkflow extends RunWorkflow {
@@ -74,7 +82,7 @@ export interface AgentRun {
   workflow: RunWorkflow;
   status: RunStatus;
   phase: TurnKind;
-  trigger: 'jira_label' | 'manual' | 'rerun';
+  trigger: 'jira_label' | 'jira_status' | 'manual' | 'rerun';
   startedBy: string | null;
   previousRunId: string | null;
   runOwner: { userId: string; email: string | null };
@@ -121,8 +129,30 @@ export interface AgentRunSpec {
   droppedSeeds: Array<{ key: string; reason: string }>;
   /** Product questions the PRD leaves open, each with what it blocks. */
   candidates: Array<{ question: string; blocks: string }>;
+  /** Review decisions on product intent that accepting this version makes, as the person who accepts it. */
+  intentReview?: {
+    authorizingSource: { kind: string; ref: string; localId: string; revision?: string };
+    decisions: Array<{ itemId: string; action: string; replacementItemId?: string; reason: string }>;
+    /** The rules the decisions name, as the server read them when the proposal was made; without their wording for a reader intent is not on for. */
+    subjects: Array<{
+      id: string;
+      version: number;
+      title?: string;
+      statement?: string;
+      body?: string[] | null;
+      rationale?: string | null;
+      payload?: unknown;
+      appliesWhen?: ContextCondition[] | null;
+    }>;
+  } | null;
+  /** What the acceptance did to each decision. */
+  intentReviewResult?: {
+    decisions: Array<{ decisionIndex: number; itemId: string; outcome: string; error?: { message: string } }>;
+  } | null;
   proposedAt: string;
   reviewedBy: string | null;
+  /** Null for a member who left and for automatic acceptance. */
+  reviewedByEmail?: string | null;
   reviewedAt: string | null;
   reviewText: string | null;
   autoAccepted: boolean;
@@ -376,6 +406,10 @@ export interface AgentRunSettings {
   google: { configured: boolean; sharedDriveId: string | null };
   /** A workflow left out is open to every member. */
   workflowAccess: Record<string, WorkflowAccess>;
+  /** Who may answer and approve; a workflow left out is open to everyone who can open its runs. */
+  workflowResponders: Record<string, WorkflowAccess>;
+  /** A workflow left out is not started by a status. */
+  workflowTriggers: Record<string, WorkflowTrigger>;
   /** Start, re-run and promotion need this. */
   availability: { available: boolean; reasons: AvailabilityReason[] };
   /** The Jira trigger additionally needs a valid run owner and a project key. */
@@ -406,6 +440,8 @@ export type AgentRunSettingsUpdate = Partial<
     | 'maxAutoContinuations'
     | 'model'
     | 'workflowAccess'
+    | 'workflowResponders'
+    | 'workflowTriggers'
   >
 > & { takeOverOwnership?: true };
 

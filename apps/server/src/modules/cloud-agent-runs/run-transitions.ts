@@ -1,9 +1,10 @@
 /** Each write runs inside the caller's transaction, after the caller locked the run row. */
-import type { CloudAgentRun } from '../../generated/prisma/client.js';
+import type { CloudAgentRun, Prisma } from '../../generated/prisma/client.js';
 import { FAILURE_MESSAGES } from './failure-codes.js';
 import {
   jiraOutcomeOf,
   queueStatusTransition,
+  queueWaitingComment,
   type RunJiraOutcome,
   StatusEvent,
   supersedeStartedTransition,
@@ -13,10 +14,12 @@ import {
   QuestionState,
   type RunFailureCode,
   RunStatus,
+  RunTrigger,
   ServerEventType,
   TurnState,
 } from './run-states.js';
 import { appendRunEvents, type NewRunEvent, type Tx } from './run-store.js';
+import { issueStatusFor } from './run-workflow.js';
 
 const WAITING_STATUSES: readonly string[] = [RunStatus.AwaitingAnswer, RunStatus.AwaitingScopeAcceptance];
 
@@ -47,6 +50,10 @@ export async function setRunStatus(
       activeSeconds: run.activeSeconds + (wasActive && !nowActive ? elapsed : 0),
       activeSince: nowActive ? (wasActive ? run.activeSince : at) : null,
       waitingSince: WAITING_STATUSES.includes(to) ? at : null,
+      // Nobody started a run a status started, so nobody watches it: Jira tells the issue's people it waits.
+      ...(WAITING_STATUSES.includes(to) && run.trigger === RunTrigger.JiraStatus
+        ? { jiraOutcome: queueWaitingComment(jiraOutcomeOf(run), at) as unknown as Prisma.InputJsonObject }
+        : {}),
       ...(isTerminalRunStatus(to) ? { finishedAt: at } : {}),
       ...data,
     },
@@ -81,9 +88,10 @@ export async function failRun(
 export async function cancelRun(tx: Tx, run: CloudAgentRun, at: Date): Promise<void> {
   const settings = await tx.agentRunSettings.findUnique({
     where: { workspaceId: run.workspaceId },
-    select: { cancelledStatus: true },
+    select: { cancelledStatus: true, workflowTriggers: true },
   });
-  const jiraOutcome = queueStatusTransition(jiraOutcomeOf(run), StatusEvent.Cancelled, settings?.cancelledStatus, at);
+  const status = issueStatusFor(settings, run.workflow, settings?.cancelledStatus);
+  const jiraOutcome = queueStatusTransition(jiraOutcomeOf(run), StatusEvent.Cancelled, status, at);
   await endRun(tx, run, RunStatus.Cancelled, at, { jiraOutcome });
 }
 

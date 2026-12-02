@@ -224,7 +224,10 @@ function Item({
     case 'review':
       return (
         <Message id={item.id} tone="you" avatar="YOU">
-          <Who label={`Changes requested on v${item.spec.version}`} at={item.at} />
+          <Who
+            label={`Changes requested on v${item.spec.version}${item.spec.reviewedByEmail ? ` by ${item.spec.reviewedByEmail}` : ''}`}
+            at={item.at}
+          />
           <IntentMarkdown noRemote text={item.spec.reviewText ?? ''} />
         </Message>
       );
@@ -233,6 +236,7 @@ function Item({
         <Event id={item.id} at={item.at} tone="ok">
           {workflowLabels(run.workflow).proposal ?? 'Spec'} v{item.spec.version}{' '}
           {item.spec.autoAccepted ? 'accepted automatically' : 'accepted'}
+          {item.spec.reviewedByEmail ? ` by ${item.spec.reviewedByEmail}` : ''}
         </Event>
       );
     case 'question':

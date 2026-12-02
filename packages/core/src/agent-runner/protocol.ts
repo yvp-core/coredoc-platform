@@ -60,8 +60,17 @@ export const ToolAccessListSchema = z
   })
   .default([]);
 
-/** The tool families a workflow grants beyond the Coredoc graph; an absent one grants nothing. */
-export const WorkflowToolsSchema = z.object({ jira: ToolAccessListSchema, google: ToolAccessListSchema });
+/**
+ * The tool families a workflow grants beyond the Coredoc graph; an absent one grants nothing.
+ * Every run reads product intent and may propose candidates in its final phase. `intent: write`
+ * adds candidates in every phase, and a proposal that lists review decisions on them: the person
+ * who accepts the proposal makes those decisions, in their own session. No run ever makes one.
+ */
+export const WorkflowToolsSchema = z.object({
+  jira: ToolAccessListSchema,
+  google: ToolAccessListSchema,
+  intent: ToolAccessListSchema,
+});
 export type WorkflowTools = z.infer<typeof WorkflowToolsSchema>;
 
 /** How much reasoning a phase's session spends; absent means Claude Code's default for the model. */
@@ -113,7 +122,7 @@ export const WorkflowShapeSchema = z.object({
   repositories: z.enum(RepositoryMode),
   delivery: z.enum(DeliveryKind),
   /** The server gives a turn's token the matching permissions; absent from runners before tool grants. */
-  tools: WorkflowToolsSchema.default({ jira: [], google: [] }),
+  tools: WorkflowToolsSchema.default({ jira: [], google: [], intent: [] }),
   phases: z
     .array(
       z.object({
@@ -136,7 +145,7 @@ export const DEFAULT_WORKFLOW_SHAPE: WorkflowShape = {
   title: 'Story to pull request',
   repositories: RepositoryMode.Write,
   delivery: DeliveryKind.PullRequest,
-  tools: { jira: [], google: [] },
+  tools: { jira: [], google: [], intent: [] },
   phases: [
     { id: TurnKind.Scope, gate: PhaseGate.Acceptance },
     { id: TurnKind.Implement, gate: PhaseGate.None },
@@ -569,6 +578,17 @@ export const ProposeScopeRequestSchema = z.object({
     .array(z.object({ question: shortText, blocks: shortText }))
     .max(50)
     .default([]),
+  /**
+   * Review decisions on product intent that accepting this proposal makes, as the person who accepts
+   * it: the `authorizingSource` and `decisions` of an intent review. The server checks their shape;
+   * only a workflow that grants `intent: write` may send them.
+   */
+  intentReview: z
+    .object({
+      authorizingSource: z.record(z.string(), z.unknown()),
+      decisions: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
+    })
+    .optional(),
 });
 export type ProposeScopeRequest = z.input<typeof ProposeScopeRequestSchema>;
 export type ProposeScope = z.output<typeof ProposeScopeRequestSchema>;

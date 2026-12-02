@@ -11,6 +11,7 @@ import type { UpdateSettingsInput } from './cloud-agent-runs.contract.js';
 import { canActAsRunOwner } from './run-checks.js';
 import { QuestionsPolicy, RunnerRefusal, RunnerSeenAction, ScopeAcceptancePolicy } from './run-states.js';
 import { CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock } from './run-store.js';
+import { storedWorkflowTriggers, workflowTriggersOf } from './run-workflow.js';
 
 const ADMIN_ROLES = new Set(['admin', 'owner']);
 
@@ -39,6 +40,8 @@ function defaultSettings(workspaceId: string): AgentRunSettings {
     maxAutoContinuations: 3,
     model: null,
     workflowAccess: {},
+    workflowResponders: {},
+    workflowTriggers: {},
     updatedBy: null,
     updatedAt: new Date(0),
   };
@@ -67,21 +70,30 @@ export class CloudAgentRunSettingsService {
    */
   async update(workspaceId: string, actorId: string, input: UpdateSettingsInput) {
     const { takeOverOwnership, ...values } = input;
-    await this.refuseUnknownMembers(workspaceId, values.workflowAccess);
+    await this.refuseUnknownMembers(workspaceId, 'workflowAccess', values.workflowAccess);
+    await this.refuseUnknownMembers(workspaceId, 'workflowResponders', values.workflowResponders);
     await this.prisma.$transaction(async (tx) => {
       const current = await tx.agentRunSettings.findUnique({ where: { workspaceId } });
+      const at = this.now();
       const data = {
         ...values,
+        ...(values.workflowTriggers
+          ? { workflowTriggers: storedWorkflowTriggers(values.workflowTriggers, workflowTriggersOf(current), at) }
+          : {}),
         runOwnerId: takeOverOwnership ? actorId : (current?.runOwnerId ?? null),
         updatedBy: actorId,
-        updatedAt: this.now(),
+        updatedAt: at,
       };
       await tx.agentRunSettings.upsert({ where: { workspaceId }, create: { workspaceId, ...data }, update: data });
     });
     return this.view(workspaceId);
   }
 
-  private async refuseUnknownMembers(workspaceId: string, access: UpdateSettingsInput['workflowAccess']) {
+  private async refuseUnknownMembers(
+    workspaceId: string,
+    field: 'workflowAccess' | 'workflowResponders',
+    access: UpdateSettingsInput['workflowAccess'],
+  ) {
     const named = [...new Set(Object.values(access ?? {}).flatMap((rule) => ('members' in rule ? rule.members : [])))];
     if (named.length === 0) return;
     const members = await this.prisma.workspaceMember.findMany({
@@ -91,7 +103,7 @@ export class CloudAgentRunSettingsService {
     const known = new Set(members.map((member) => member.userId));
     const unknown = named.filter((id) => !known.has(id));
     if (unknown.length) {
-      throw new BadRequestException(`workflowAccess names users who are not workspace members: ${unknown.join(', ')}`);
+      throw new BadRequestException(`${field} names users who are not workspace members: ${unknown.join(', ')}`);
     }
   }
 
@@ -166,6 +178,8 @@ export class CloudAgentRunSettingsService {
       maxAutoContinuations: settings.maxAutoContinuations,
       model: settings.model,
       workflowAccess: settings.workflowAccess,
+      workflowResponders: settings.workflowResponders,
+      workflowTriggers: settings.workflowTriggers,
       google: { configured: google !== null, sharedDriveId: google?.sharedDriveId ?? null },
       availability: { available: availability.available, reasons: availability.reasons },
       trigger: availability.trigger,

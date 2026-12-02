@@ -17,6 +17,7 @@ export interface FakeJiraIssue {
   labels?: string[];
   description?: unknown;
   statusId?: string;
+  assignee?: { accountId: string; displayName: string };
 }
 
 /** The statuses the fake's workflow knows; a new issue is in To Do. */
@@ -110,6 +111,7 @@ export class FakeJira {
         status: { ...(Object.values(STATUSES).find((status) => status.id === issue.statusId) ?? STATUSES.toDo) },
         issuetype: { name: issue.issueType ?? 'Story', hierarchyLevel: issue.issueType === 'Epic' ? 1 : 0 },
         project: { key: issue.project },
+        assignee: issue.assignee ?? null,
         parent: parent
           ? {
               id: parent.id,
@@ -349,7 +351,7 @@ export const DEFAULT_WORKFLOW = {
   title: 'Default',
   repositories: 'write',
   delivery: 'pull-request',
-  tools: { jira: [], google: [] },
+  tools: { jira: [], google: [], intent: [] },
   phases: [
     { id: 'scope', gate: 'acceptance' },
     { id: 'implement', gate: 'none' },

@@ -7,6 +7,7 @@ import {
 import { z } from 'zod';
 import { WorkflowAccessSchema } from './cloud-agent-run-workflows.service.js';
 import { QuestionAudience } from './run-states.js';
+import { WorkflowTriggersSchema } from './run-workflow.js';
 
 /** Upper-cased before matching. */
 export const ISSUE_KEY_RE = /^[A-Z][A-Z0-9_]{0,63}-[1-9][0-9]{0,17}$/;
@@ -101,6 +102,10 @@ export const UpdateSettingsSchema = z
       .optional(),
     /** Replaces the whole map; a workflow left out is open to every member. */
     workflowAccess: WorkflowAccessSchema.optional(),
+    /** Replaces the whole map; a workflow left out is answered and approved by anyone who can open its runs. */
+    workflowResponders: WorkflowAccessSchema.optional(),
+    /** Replaces the whole map; a workflow left out is not started by a status. */
+    workflowTriggers: WorkflowTriggersSchema.optional(),
   })
   .strict();
 export type UpdateSettingsInput = z.infer<typeof UpdateSettingsSchema>;

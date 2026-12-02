@@ -9,7 +9,7 @@ const defaultWorkflow = (overrides: Record<string, unknown> = {}) => ({
   repositories: 'write',
   delivery: 'pull-request',
   plugins: [{ path: '/opt/coredoc-workflows' }],
-  tools: { jira: [], google: [] },
+  tools: { jira: [], google: [], intent: [] },
   allowTools: [],
   mcpServers: {},
   phases: [
@@ -49,7 +49,7 @@ describe('resolveManifest', () => {
       workflows: [
         defaultWorkflow({
           plugins: [{ path: '/opt/acme/plugins/acme-agent-run' }],
-          tools: { jira: ['read'], google: [] },
+          tools: { jira: ['read'], google: [], intent: [] },
           phases: [
             {
               id: 'scope',
@@ -71,7 +71,7 @@ describe('resolveManifest', () => {
         {
           id: 'doc-review',
           ...review,
-          tools: { jira: [], google: ['read', 'write'] },
+          tools: { jira: [], google: ['read', 'write'], intent: [] },
           allowTools: [],
           mcpServers: {},
         },

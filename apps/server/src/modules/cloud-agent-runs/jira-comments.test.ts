@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { commentHasMarker, doneComment, failureComment, runMarker } from './jira-comments.js';
+import {
+  commentHasMarker,
+  doneComment,
+  failureComment,
+  runMarker,
+  waitingComment,
+  waitingMarker,
+} from './jira-comments.js';
 
 const RUN_URL = 'https://coredoc.example/w/acme/agent-runs/run-1';
 const PULLS = [
@@ -64,5 +71,19 @@ describe('Jira comment bodies', () => {
     const body = doneComment({ pullRequests: [], runUrl: RUN_URL, marker: runMarker('run-1', 'done') });
     expect(commentHasMarker(body, runMarker('run-1', 'failure'))).toBe(false);
     expect(commentHasMarker(body, runMarker('run-2', 'done'))).toBe(false);
+  });
+
+  it('a waiting comment is found only by its own marker: not by a proposal version its question id starts with, nor by a version it is a prefix of', () => {
+    const comment = (waitsFor: 'answer' | 'acceptance', subject: string) =>
+      waitingComment({ waitsFor, person: null, runUrl: RUN_URL, marker: waitingMarker('run-1', waitsFor, subject) });
+    const question = comment('answer', '1f0e8c2a-7b1d-4c9e-9a51-2f6d3b8e4a10');
+    const tenth = comment('acceptance', '10');
+
+    expect(commentHasMarker(question, waitingMarker('run-1', 'acceptance', '1'))).toBe(false);
+    expect(commentHasMarker(tenth, waitingMarker('run-1', 'acceptance', '1'))).toBe(false);
+    expect(commentHasMarker(tenth, waitingMarker('run-1', 'acceptance', '10'))).toBe(true);
+    expect(commentHasMarker(question, waitingMarker('run-1', 'answer', '1f0e8c2a-7b1d-4c9e-9a51-2f6d3b8e4a10'))).toBe(
+      true,
+    );
   });
 });

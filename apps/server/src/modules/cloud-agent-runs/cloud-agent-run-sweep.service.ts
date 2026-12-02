@@ -50,6 +50,7 @@ export class CloudAgentRunSweep {
     await this.jiraOutcomes.postFailureComments();
     // After the failure comments, which queue the failed transition.
     await this.jiraOutcomes.applyStatusTransitions();
+    await this.jiraOutcomes.postWaitingComments();
     if (parseRetentionFlag(this.workers.retention.agentRunsEnabled, { defaultEnabled: true })) {
       await pruneEndedRuns(this.deps);
     }

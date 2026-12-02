@@ -5,7 +5,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request, { type Response } from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DeliveryKind,
   PhaseGate,
@@ -14,6 +14,7 @@ import {
   type RepositoryReport,
   RUNNER_LEASE_HEADER,
   RUNNER_PROTOCOL_VERSION,
+  ToolAccess,
   type WorkflowShape,
 } from '@coredoc/core/agent-runner';
 import { AuthService } from '../../auth/auth.service.js';
@@ -29,7 +30,9 @@ import { graphRepoHashOf } from '../repos/repo-intent-identity.js';
 import { TokensController } from '../tokens/tokens.controller.js';
 import { TokensService } from '../tokens/tokens.service.js';
 import { CLOUD_AGENT_RUN_ARCHIVE_STORE } from './cloud-agent-run-archive.store.js';
+import { IntentReviewService } from '../intent/intent-review.service.js';
 import { CloudAgentRunSweep } from './cloud-agent-run-sweep.service.js';
+import { intentReviewInput } from './run-intent-review.js';
 import { CloudAgentRunWorkflows } from './cloud-agent-run-workflows.service.js';
 import { CloudAgentRunnerController } from './cloud-agent-runner.controller.js';
 import { CloudAgentRunsController } from './cloud-agent-runs.controller.js';
@@ -57,6 +60,7 @@ const ADMIN = { id: `${RUN}-admin`, email: 'admin@example.com' };
 const MEMBER = { id: `${RUN}-member`, email: 'member@example.com' };
 const CONSULTANT = { id: `${RUN}-consultant`, email: 'consultant@example.com' };
 const OWNER = { id: `${RUN}-owner`, email: 'owner@example.com' };
+const PRODUCT = { id: `${RUN}-product`, email: 'product@example.com' };
 const SECOND_CONSULTANT = { id: `${RUN}-consultant-2`, email: 'consultant-2@example.com' };
 /** A consultant whose role the tests change. */
 const CHANGING = { id: `${RUN}-consultant-3`, email: 'consultant-3@example.com' };
@@ -80,6 +84,17 @@ const X = workflow('x', {
   phases: [
     { id: 'questions', gate: PhaseGate.Acceptance },
     { id: 'report', gate: PhaseGate.None },
+  ],
+});
+
+/** No repositories, and the grant to propose product intent and list review decisions on it. */
+const RULES = workflow('rules', {
+  repositories: RepositoryMode.None,
+  delivery: DeliveryKind.None,
+  tools: { jira: [], google: [], intent: [ToolAccess.Read, ToolAccess.Write] },
+  phases: [
+    { id: 'decide', gate: PhaseGate.Acceptance },
+    { id: 'record', gate: PhaseGate.None },
   ],
 });
 
@@ -147,6 +162,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       { workspaceId, userId: MEMBER.id, email: MEMBER.email, role: 'member' },
       { workspaceId, userId: CONSULTANT.id, email: CONSULTANT.email, role: 'consultant' },
       { workspaceId, userId: OWNER.id, email: OWNER.email, role: 'owner' },
+      { workspaceId, userId: PRODUCT.id, email: PRODUCT.email, role: 'product' },
       { workspaceId, userId: SECOND_CONSULTANT.id, email: SECOND_CONSULTANT.email, role: 'consultant' },
       { workspaceId, userId: CHANGING.id, email: CHANGING.email, role: 'consultant' },
     ]);
@@ -187,7 +203,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
     });
 
     const users = new Map(
-      [ADMIN, MEMBER, CONSULTANT, OWNER, SECOND_CONSULTANT, CHANGING].map((user) => [user.id, user]),
+      [ADMIN, MEMBER, CONSULTANT, OWNER, PRODUCT, SECOND_CONSULTANT, CHANGING].map((user) => [user.id, user]),
     );
     const storage = configFromEnv().storage;
     const moduleRef = await Test.createTestingModule({
@@ -254,7 +270,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       data: { status: 'cancelled' },
     });
     await sweep.tick();
-    await saveSettings({ workflowAccess: {} }).expect(200);
+    await saveSettings({ workflowAccess: {}, workflowResponders: {} }).expect(200);
   });
 
   const api = () => request(app.getHttpServer());
@@ -560,6 +576,66 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       expect(await turnsOf(runId, 'delivery')).toBe(0);
     });
 
+    it('a run a status started tells the issue’s assignee in Jira each time it waits for a person, once per wait; a run a person started does not', async () => {
+      const assignee = { accountId: 'acc-pm', displayName: 'Pat Manager' };
+      const waiting = async (trigger: string) => {
+        const issue = jira.issues.get(newIssue())!;
+        issue.assignee = assignee;
+        const { body: run } = await start({ workflow: 'x', issueKey: issue.key }).expect(201);
+        await prisma.cloudAgentRun.update({ where: { id: run.id }, data: { trigger } });
+        const turn = await claimTurn();
+        const asked = await turnCall(turn, 'questions', {
+          toolUseId: `toolu_${trigger}`,
+          questions: [
+            {
+              question: 'Which layout?',
+              header: 'Layout',
+              options: [
+                { label: 'A', description: 'a' },
+                { label: 'B', description: 'b' },
+              ],
+              multiSelect: false,
+            },
+          ],
+        }).expect(200);
+        await complete(turn).expect(200);
+        return { runId: run.id as string, issueId: issue.id, requestId: asked.body.requestId as string };
+      };
+      const bodies = (issueId: string) =>
+        (jira.comments.get(issueId) ?? []).map((comment) => JSON.stringify(comment.body));
+
+      const manual = await waiting('manual');
+      const triggered = await waiting('jira_status');
+      /** Sweeps until the issue has this many comments, then once more: a later sweep adds none. */
+      const swept = async (comments: number) => {
+        await vi.waitFor(async () => {
+          await sweep.tick();
+          expect(bodies(triggered.issueId)).toHaveLength(comments);
+        });
+        await sweep.tick();
+      };
+      await swept(1);
+
+      expect(bodies(manual.issueId)).toEqual([]);
+      const [question, ...more] = bodies(triggered.issueId);
+      expect(more).toEqual([]);
+      expect(question).toContain('"type":"mention","attrs":{"id":"acc-pm","text":"@Pat Manager"}');
+      expect(question).toContain('has questions and waits for the answers');
+      expect(question).toContain(`/agent-runs/${triggered.runId}`);
+
+      await act(triggered.runId, `questions/${triggered.requestId}/answer`, MEMBER, {
+        answers: [{ labels: ['A'] }],
+      }).expect(200);
+      const resumed = await claimTurn();
+      await turnCall(resumed, 'propose-scope', { ...proposal, repositories: [] }).expect(200);
+      await complete(resumed).expect(200);
+      await swept(2);
+
+      const [, acceptance, ...rest] = bodies(triggered.issueId);
+      expect(rest).toEqual([]);
+      expect(acceptance).toContain('has a proposal and waits for it to be accepted or sent back');
+    });
+
     it('continuing a run that failed after its result goes back to the final phase, never to a delivery turn', async () => {
       const { runId, report } = await reporting();
       await turnCall(report, 'submit-result', { summary: 'Reviewed.' }).expect(200);
@@ -604,10 +680,287 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       await start({ workflow: 'default' }, MEMBER).expect(201);
     });
 
+    it('responders limited to the product role: a member neither answers nor approves, a product member and an admin do, and anyone still starts', async () => {
+      await saveSettings({ workflowResponders: { x: { roles: ['product'] } } }).expect(200);
+      const { body: run } = await start({ workflow: 'x' }, MEMBER).expect(201);
+      const turn = await claimTurn();
+      const asked = await turnCall(turn, 'questions', {
+        toolUseId: 'toolu_responders',
+        questions: [
+          {
+            question: 'Which one?',
+            header: 'Pick',
+            options: [
+              { label: 'A', description: 'a' },
+              { label: 'B', description: 'b' },
+            ],
+            multiSelect: false,
+          },
+        ],
+      }).expect(200);
+      await complete(turn).expect(200);
+      const answer = (user: { id: string }) =>
+        act(run.id, `questions/${asked.body.requestId}/answer`, user, { answers: [{ labels: ['A'] }] });
+
+      expect((await answer(MEMBER).expect(403)).body.code).toBe('WORKFLOW_NOT_ALLOWED');
+      await api()
+        .put(`${runsBase()}/${run.id}/questions/${asked.body.requestId}/answers/0`)
+        .set('Authorization', human(MEMBER))
+        .send({ labels: ['A'], final: true })
+        .expect(403);
+      // Handing the question to a consultant decides who answers it: not this member's call either.
+      await api()
+        .put(`${runsBase()}/${run.id}/questions/${asked.body.requestId}/audience/0`)
+        .set('Authorization', human(MEMBER))
+        .send({ audience: 'consultant' })
+        .expect(403);
+      expect((await detail(run.id)).status).toBe('awaiting_answer');
+      await answer(PRODUCT).expect(200);
+
+      const resumed = await claimTurn();
+      await turnCall(resumed, 'propose-scope', { ...proposal, repositories: [] }).expect(200);
+      await complete(resumed).expect(200);
+      await act(run.id, 'specs/1/accept', MEMBER).expect(403);
+      await act(run.id, 'specs/1/request-changes', MEMBER, { text: 'No.' }).expect(403);
+      expect((await detail(run.id)).status).toBe('awaiting_scope_acceptance');
+      await act(run.id, 'specs/1/request-changes', PRODUCT, { text: 'Name the columns.' }).expect(200);
+
+      const again = await claimTurn();
+      await turnCall(again, 'propose-scope', { ...proposal, repositories: [] }).expect(200);
+      await complete(again).expect(200);
+      await act(run.id, 'specs/2/accept', ADMIN).expect(200);
+
+      // The run page names who sent back and who accepted each version.
+      const specs = await api().get(`${runsBase()}/${run.id}/specs`).set('Authorization', human(MEMBER)).expect(200);
+      expect(specs.body.versions.map((spec: { reviewedByEmail: string }) => spec.reviewedByEmail)).toEqual([
+        PRODUCT.email,
+        ADMIN.email,
+      ]);
+    });
+
     it('refuses to name a user who is not a member of the workspace', async () => {
       await saveSettings({ workflowAccess: { x: { members: [MEMBER.id, `${RUN}-outsider`] } } }).expect(400);
       const settings = await api().get(`${runsBase()}/settings`).set('Authorization', human(ADMIN)).expect(200);
       expect(settings.body.workflowAccess).toEqual({});
+    });
+
+    it('takes only the role rule the settings form can show', async () => {
+      await saveSettings({ workflowResponders: { x: { roles: ['member'] } } }).expect(400);
+      await saveSettings({ workflowResponders: { x: { roles: ['product', 'member'] } } }).expect(400);
+    });
+  });
+
+  describe('a proposal that lists review decisions on product intent', () => {
+    const source = { kind: 'issue', ref: 'jira:PROJ-1', localId: 'US-1' };
+    const candidate = async (id: string) => {
+      await prisma.intentItem.create({
+        data: {
+          workspaceId,
+          id,
+          kind: 'business_rule',
+          title: `Rule ${id}`,
+          statement: `The rule ${id} states something bounded.`,
+          body: ['- Except on weekends.'],
+          appliesWhen: [{ text: 'Only for trial accounts' }],
+          createdBy: OWNER.id,
+          updatedBy: OWNER.id,
+        },
+      });
+      return id;
+    };
+    const authorityOf = async (id: string) =>
+      (await prisma.intentItem.findUniqueOrThrow({ where: { workspaceId_id: { workspaceId, id } } })).authority;
+    const decision = (itemId: string, action: string, expectedVersion = 1) => ({
+      itemId,
+      expectedVersion,
+      action,
+      reason: 'As the release review found.',
+    });
+
+    afterAll(async () => {
+      await prisma.intentAuthorityTransition.deleteMany({ where: { workspaceId } });
+      await prisma.intentItem.deleteMany({ where: { workspaceId } });
+      await prisma.intentDomain.deleteMany({ where: { workspaceId } });
+      await prisma.intentAuditEvent.deleteMany({ where: { workspaceId } });
+      await prisma.intentMutationRequest.deleteMany({ where: { workspaceId } });
+      await prisma.workspace.update({ where: { id: workspaceId }, data: { intentEnabled: false } });
+    });
+
+    it('is refused for a workflow that does not grant intent write, and for decisions an intent review would not take', async () => {
+      const rules = await advertise([DEFAULT_WORKFLOW, X, THREE, RULES]);
+      const intentReview = { authorizingSource: source, decisions: [decision('br-x', 'accept')] };
+
+      const { body: ungranted } = await start({ workflow: 'x' }).expect(201);
+      const plain = await claimTurn(rules);
+      const refused = await turnCall(plain, 'propose-scope', { ...proposal, repositories: [], intentReview }).expect(
+        200,
+      );
+      expect(refused.body).toMatchObject({ accepted: false, errors: [expect.stringContaining('intent write')] });
+      // Ended here, so the next claim is the next run's turn and not this one's again.
+      await act(ungranted.id, 'cancel').expect(200);
+
+      await start({ workflow: 'rules' }).expect(201);
+      const turn = await claimTurn(rules);
+      const malformed = await turnCall(turn, 'propose-scope', {
+        ...proposal,
+        repositories: [],
+        intentReview: { authorizingSource: source, decisions: [{ itemId: 'br-x', action: 'supersede' }] },
+      }).expect(200);
+      expect(malformed.body.accepted).toBe(false);
+      expect(malformed.body.errors.join(' ')).toContain('intentReview.decisions.0');
+
+      // A decision is held to the rule as the server has it: an unknown rule and another version are refused.
+      const known = await candidate(`br-known-${RUN}`);
+      const unread = await turnCall(turn, 'propose-scope', {
+        ...proposal,
+        repositories: [],
+        intentReview: {
+          authorizingSource: source,
+          decisions: [decision(`br-none-${RUN}`, 'accept'), decision(known, 'accept', 4)],
+        },
+      }).expect(200);
+      expect(unread.body.accepted).toBe(false);
+      expect(unread.body.errors).toEqual([
+        expect.stringContaining(`no intent item "br-none-${RUN}"`),
+        expect.stringContaining(`"${known}" is at version 1, not 4`),
+      ]);
+    });
+
+    it('the person who accepts it makes the decisions, in their own name; no token of the run can, and nothing accepts it automatically', async () => {
+      const rules = await advertise([DEFAULT_WORKFLOW, X, THREE, RULES]);
+      const [fresh, stale] = [await candidate(`br-fresh-${RUN}`), await candidate(`br-stale-${RUN}`)];
+      const { body: run } = await start({ workflow: 'rules', scopeAcceptancePolicy: 'automatic' }).expect(201);
+      const turn = await claimTurn(rules);
+      // The gated phase of a workflow that grants intent write proposes candidates, and holds nothing more.
+      const token = await prisma.serviceToken.findFirstOrThrow({ where: { owningTurnId: turn.body.turn.id } });
+      expect([...token.permissions].sort()).toEqual(['intent:propose', 'intent:read', 'jira:read']);
+      await turnCall(turn, 'propose-scope', {
+        ...proposal,
+        repositories: [],
+        intentReview: {
+          authorizingSource: source,
+          decisions: [decision(fresh, 'accept'), decision(stale, 'accept')],
+        },
+      }).expect(200);
+      await complete(turn).expect(200);
+      const waiting = await detail(run.id);
+      expect(waiting).toMatchObject({ status: 'awaiting_scope_acceptance', phase: 'decide' });
+      // Intent is off for the workspace: a reader gets which rules are named, never their wording.
+      expect(waiting.latestSpec.intentReview.subjects).toEqual(expect.arrayContaining([{ id: fresh, version: 1 }]));
+      // The rule changes after the proposal showed it (the run's own token can re-propose a candidate):
+      // the person never saw this wording, so their acceptance does not reach it.
+      await prisma.intentItem.update({
+        where: { workspaceId_id: { workspaceId, id: stale } },
+        data: { statement: 'Something nobody was shown.', version: 2 },
+      });
+
+      // Intent is off for the workspace: the acceptance is refused whole and the proposal still waits.
+      await act(run.id, 'specs/1/accept', MEMBER).expect(403);
+      expect(await authorityOf(fresh)).toBe('candidate');
+      expect((await detail(run.id)).status).toBe('awaiting_scope_acceptance');
+
+      await prisma.workspace.update({ where: { id: workspaceId }, data: { intentEnabled: true } });
+      // With intent on, the page shows each rule's wording as the server read it when the proposal was
+      // made, not as the agent described it.
+      expect((await detail(run.id)).latestSpec.intentReview.subjects).toEqual(
+        expect.arrayContaining([
+          // The whole rule, not its first line: an acceptance approves its exceptions and conditions too.
+          expect.objectContaining({
+            id: fresh,
+            version: 1,
+            statement: `The rule ${fresh} states something bounded.`,
+            body: ['- Except on weekends.'],
+            appliesWhen: [{ text: 'Only for trial accounts' }],
+          }),
+          expect.objectContaining({ id: stale, version: 1, statement: `The rule ${stale} states something bounded.` }),
+        ]),
+      );
+      await act(run.id, 'specs/1/accept', MEMBER).expect(200);
+
+      expect(await authorityOf(fresh)).toBe('accepted');
+      expect(await authorityOf(stale)).toBe('candidate');
+      const [made] = await prisma.intentAuthorityTransition.findMany({ where: { workspaceId, itemId: fresh } });
+      expect(made).toMatchObject({ actorId: MEMBER.id });
+      const { latestSpec, status, phase } = await detail(run.id);
+      expect({ status, phase }).toEqual({ status: 'running', phase: 'record' });
+      expect(latestSpec.intentReviewResult).toMatchObject({
+        decisions: [
+          { itemId: fresh, outcome: 'accepted' },
+          { itemId: stale, outcome: 'refused' },
+        ],
+      });
+    });
+
+    it('an acceptance lost after its review was made is finished by the next one: nothing is decided twice, and the rule keeps who decided it', async () => {
+      const rules = await advertise([DEFAULT_WORKFLOW, X, THREE, RULES]);
+      await prisma.cloudAgentRun.updateMany({
+        where: { workspaceId, status: { notIn: ['done', 'failed', 'cancelled'] } },
+        data: { status: 'cancelled' },
+      });
+      const rule = await candidate(`br-replayed-${RUN}`);
+      const intentReview = { authorizingSource: source, decisions: [decision(rule, 'accept')] };
+      const { body: run } = await start({ workflow: 'rules' }).expect(201);
+      const turn = await claimTurn(rules);
+      await turnCall(turn, 'propose-scope', { ...proposal, repositories: [], intentReview }).expect(200);
+      await complete(turn).expect(200);
+
+      // A member's acceptance made the review and was lost before the run moved on.
+      const waiting = await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: run.id } });
+      await app
+        .get(IntentReviewService)
+        .review(workspaceId, { id: MEMBER.id, role: 'member' }, intentReviewInput(waiting, 1, intentReview as never));
+      expect(await authorityOf(rule)).toBe('accepted');
+
+      await act(run.id, 'specs/1/accept', ADMIN).expect(200);
+
+      const made = await prisma.intentAuthorityTransition.findMany({ where: { workspaceId, itemId: rule } });
+      expect(made.map((transition) => transition.actorId)).toEqual([MEMBER.id]);
+      const { latestSpec, status } = await detail(run.id);
+      expect(status).toBe('running');
+      expect(latestSpec.intentReviewResult).toEqual({
+        decisions: [expect.objectContaining({ itemId: rule, outcome: 'accepted' })],
+      });
+    });
+
+    it('a rule of a restricted domain is neither shown to nor decided by a member the domain is withheld from', async () => {
+      const rules = await advertise([DEFAULT_WORKFLOW, X, THREE, RULES]);
+      const audit = { createdBy: OWNER.id, updatedBy: OWNER.id };
+      const domain = `payouts-${RUN}`;
+      await prisma.intentDomain.create({
+        data: { workspaceId, id: domain, title: 'Payouts', statement: 'Payouts', restricted: true, ...audit },
+      });
+      const guarded = await candidate(`br-guarded-${RUN}`);
+      await prisma.intentItem.update({
+        where: { workspaceId_id: { workspaceId, id: guarded } },
+        data: { domainId: domain },
+      });
+      await prisma.cloudAgentRun.updateMany({
+        where: { workspaceId, status: { notIn: ['done', 'failed', 'cancelled'] } },
+        data: { status: 'cancelled' },
+      });
+      const { body: run } = await start({ workflow: 'rules' }).expect(201);
+      const turn = await claimTurn(rules);
+      await turnCall(turn, 'propose-scope', {
+        ...proposal,
+        repositories: [],
+        intentReview: { authorizingSource: source, decisions: [decision(guarded, 'accept')] },
+      }).expect(200);
+      await complete(turn).expect(200);
+      const subjectsFor = async (user: { id: string }) =>
+        (await api().get(`${runsBase()}/${run.id}`).set('Authorization', human(user)).expect(200)).body.latestSpec
+          .intentReview.subjects;
+
+      expect(await subjectsFor(MEMBER)).toEqual([{ id: guarded, version: 1 }]);
+      expect(await subjectsFor(ADMIN)).toEqual([
+        expect.objectContaining({ id: guarded, statement: `The rule ${guarded} states something bounded.` }),
+      ]);
+
+      await act(run.id, 'specs/1/accept', MEMBER).expect(403);
+      expect(await authorityOf(guarded)).toBe('candidate');
+      expect((await detail(run.id)).status).toBe('awaiting_scope_acceptance');
+
+      await act(run.id, 'specs/1/accept', ADMIN).expect(200);
+      expect(await authorityOf(guarded)).toBe('accepted');
     });
   });
 
@@ -653,6 +1006,17 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
           .expect(200)
       ).body.records;
     const stored = (requestId: string) => prisma.cloudAgentRunQuestion.findUniqueOrThrow({ where: { requestId } });
+
+    it('a responders rule limits the team, not the consultant a manager assigned: they still answer the question handed to them', async () => {
+      await saveSettings({ workflowResponders: { x: { roles: ['product'] } } }).expect(200);
+      const { runId, requestId } = await asked();
+
+      await team(runId, requestId, 'answers/1', { labels: ['Compact'], final: false }, MEMBER).expect(403);
+      await consultant(runId, requestId, 0, { labels: ['Compact'], final: false }).expect(200);
+      expect(((await stored(requestId)).answers as Array<{ answeredBy?: string } | null>)[0]).toMatchObject({
+        answeredBy: CONSULTANT.id,
+      });
+    });
 
     it('stores the asked text, gives only a question ending with the tag to the consultant, and shows it untagged', async () => {
       const { runId, requestId } = await asked();
