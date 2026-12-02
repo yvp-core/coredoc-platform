@@ -156,7 +156,10 @@ export async function recordQuestion(
     kind: QuestionKind.Clarification,
     phase: run.phase,
     toolUseId: report.toolUseId,
-    questions: report.questions.map(withAudience) as unknown as Prisma.InputJsonArray,
+    // Only a run on no repository has consultants; elsewhere the tag is plain text and the team answers.
+    questions: (usesRepositories(run)
+      ? report.questions
+      : report.questions.map(withAudience)) as unknown as Prisma.InputJsonArray,
     askedInTurnId: turnId,
     askedAt: at,
   };

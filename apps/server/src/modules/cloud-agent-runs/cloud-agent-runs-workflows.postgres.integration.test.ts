@@ -677,6 +677,23 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       ]);
     });
 
+    it('leaves the tag as plain text on a run that works on repositories, so the team answers it', async () => {
+      const { body: run } = await start({ workflow: 'default' }).expect(201);
+      const turn = await claimTurn();
+      const reported = await turnCall(turn, 'questions', {
+        toolUseId: 'toolu_repository_tag',
+        questions: [{ question: LAYOUT, header: 'Layout', options, multiSelect: false }],
+      }).expect(200);
+      await complete(turn).expect(200);
+
+      const open = (await detail(run.id)).openQuestion;
+      expect(open.questions[0]).toMatchObject({ question: 'Which layout applies?', audience: 'team' });
+      await act(run.id, `questions/${reported.body.requestId}/answer`, MEMBER, {
+        answers: [{ labels: ['Compact'] }],
+      }).expect(200);
+      expect((await stored(reported.body.requestId)).state).toBe('answered');
+    });
+
     it('hands a question over and takes it back while its slot is unsaved; refuses once saved or closed', async () => {
       const { runId, requestId } = await asked();
 
