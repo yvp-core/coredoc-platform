@@ -30,10 +30,7 @@ export interface RunWorkflow {
   phases: WorkflowPhase[];
 }
 
-export type WorkflowAccess =
-  | { minRole: 'member' | 'admin' }
-  | { members: string[] }
-  | { roles: Array<'member' | 'product'> };
+export type WorkflowAccess = { minRole: 'member' | 'admin' } | { members: string[] } | { roles: ['product'] };
 
 /** An issue of one of these types in this Jira status starts a run of the workflow. */
 export interface WorkflowTrigger {

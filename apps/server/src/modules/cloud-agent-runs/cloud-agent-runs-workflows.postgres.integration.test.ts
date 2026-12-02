@@ -694,6 +694,12 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
         .set('Authorization', human(MEMBER))
         .send({ labels: ['A'], final: true })
         .expect(403);
+      // Handing the question to a consultant decides who answers it: not this member's call either.
+      await api()
+        .put(`${runsBase()}/${run.id}/questions/${asked.body.requestId}/audience/0`)
+        .set('Authorization', human(MEMBER))
+        .send({ audience: 'consultant' })
+        .expect(403);
       expect((await detail(run.id)).status).toBe('awaiting_answer');
       await answer(PRODUCT).expect(200);
 
@@ -722,6 +728,11 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       await saveSettings({ workflowAccess: { x: { members: [MEMBER.id, `${RUN}-outsider`] } } }).expect(400);
       const settings = await api().get(`${runsBase()}/settings`).set('Authorization', human(ADMIN)).expect(200);
       expect(settings.body.workflowAccess).toEqual({});
+    });
+
+    it('takes only the role rule the settings form can show', async () => {
+      await saveSettings({ workflowResponders: { x: { roles: ['member'] } } }).expect(400);
+      await saveSettings({ workflowResponders: { x: { roles: ['product', 'member'] } } }).expect(400);
     });
   });
 
@@ -767,6 +778,17 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
           .expect(200)
       ).body.records;
     const stored = (requestId: string) => prisma.cloudAgentRunQuestion.findUniqueOrThrow({ where: { requestId } });
+
+    it('a responders rule limits the team, not the consultant a manager assigned: they still answer the question handed to them', async () => {
+      await saveSettings({ workflowResponders: { x: { roles: ['product'] } } }).expect(200);
+      const { runId, requestId } = await asked();
+
+      await team(runId, requestId, 'answers/1', { labels: ['Compact'], final: false }, MEMBER).expect(403);
+      await consultant(runId, requestId, 0, { labels: ['Compact'], final: false }).expect(200);
+      expect(((await stored(requestId)).answers as Array<{ answeredBy?: string } | null>)[0]).toMatchObject({
+        answeredBy: CONSULTANT.id,
+      });
+    });
 
     it('stores the asked text, gives only a question ending with the tag to the consultant, and shows it untagged', async () => {
       const { runId, requestId } = await asked();

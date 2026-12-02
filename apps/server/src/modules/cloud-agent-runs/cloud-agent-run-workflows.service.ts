@@ -14,21 +14,21 @@ import { cloudAgentRunError, CloudAgentRunErrorCode } from './run-states.js';
 const ADMIN_ROLES = new Set(['admin', 'owner']);
 
 /**
- * Who may act on a workflow's runs: a minimum role, exactly the named members, or the members with
- * one of the named roles (admins and the owner too). `workflowAccess` holds who may start, re-run or
- * continue; `workflowResponders` who may answer questions and accept or send back proposals.
+ * Who may act on a workflow's runs: a minimum role, exactly the named members, or the product
+ * members (admins and the owner too). `workflowAccess` holds who may start, re-run or continue;
+ * `workflowResponders` who of the team may answer questions, hand one to a consultant, and accept or
+ * send back proposals.
+ *
+ * `workflowResponders` does not reach a consultant: a manager assigns a consultant to one run, a
+ * responder hands them one question, and that is the whole of what they may answer.
  */
 export const WorkflowAccessSchema = z.record(
   z.string().regex(WORKFLOW_ID_PATTERN),
   z.union([
     z.strictObject({ minRole: z.enum(['member', 'admin']) }),
     z.strictObject({ members: z.array(z.string().min(1).max(256)).min(1).max(200) }),
-    z.strictObject({
-      roles: z
-        .array(z.enum(['member', 'product']))
-        .min(1)
-        .max(2),
-    }),
+    // One role today, the one the settings form offers; a list so another can join it.
+    z.strictObject({ roles: z.tuple([z.literal('product')]) }),
   ]),
 );
 export type WorkflowAccess = z.infer<typeof WorkflowAccessSchema>[string];

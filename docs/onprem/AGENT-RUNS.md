@@ -462,8 +462,11 @@ Then, under **Settings → Agent runs** (workspace admins):
    everyone who can open a run answers its questions and accepts or sends
    back its proposals. Per workflow you can limit that to product members
    and admins, to admins, or to named members; who may *start* the workflow
-   is the separate rule above it. The run page shows who answered each
-   question and who accepted or sent back each proposal.
+   is the separate rule above it. The rule also covers handing a question to
+   a consultant. It does not limit the consultant: a consultant answers only
+   a question a responder handed to them, on a run an admin assigned them to,
+   and that assignment is their whole grant. The run page shows who answered
+   each question and who accepted or sent back each proposal.
 
 Each runner token shows its runner's last report, on the settings page and on
 the **Agent runs** page:
