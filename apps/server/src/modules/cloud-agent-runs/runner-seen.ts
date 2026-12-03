@@ -1,4 +1,4 @@
-import type { RunnerStartupProblem, RunnerVersions } from '@coredoc/core/agent-runner';
+import type { RunnerStartupProblem, RunnerVersions, SubscriptionKeyStatus } from '@coredoc/core/agent-runner';
 import { redactSecrets } from '@coredoc/core/utils';
 import type { PrismaService } from '../../database/prisma.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
@@ -19,10 +19,26 @@ export async function recordRunnerSeen(
   report: { protocolVersion: number | null; versions: RunnerVersions; refusedReason: string | null },
   at: Date,
 ): Promise<void> {
+  const stored = report.versions.subscriptionKeys
+    ? await prisma.agentRunnerSeen.findUnique({
+        where: { serviceTokenId: runner.tokenId },
+        select: { versions: true },
+      })
+    : null;
+  const versions = report.versions.subscriptionKeys
+    ? {
+        ...report.versions,
+        subscriptionKeys: mergeKeyStatuses(
+          (stored?.versions as RunnerVersions | undefined)?.subscriptionKeys ?? [],
+          report.versions.subscriptionKeys,
+          at,
+        ),
+      }
+    : report.versions;
   const data = {
     lastSeenAt: at,
     lastAction: action,
-    versions: report.versions as Prisma.InputJsonObject,
+    versions: versions as Prisma.InputJsonObject,
     refusedReason: report.refusedReason,
   };
   if (report.protocolVersion === null) {
@@ -38,6 +54,38 @@ export async function recordRunnerSeen(
     where: { serviceTokenId: runner.tokenId },
     create: { serviceTokenId: runner.tokenId, workspaceId: runner.workspaceId, ...seen },
     update: seen,
+  });
+}
+
+/**
+ * A key's status as the token's runners know it together. Each runner process keeps what it learned
+ * of a key in memory, and several report under one token: one that has just started knows nothing,
+ * and its claim would otherwise wipe the usage and the limit another read. Per key, the usage read
+ * last wins, and a limit still ahead stands until a report that read the key later lifts it.
+ */
+export function mergeKeyStatuses(
+  stored: SubscriptionKeyStatus[],
+  reported: SubscriptionKeyStatus[],
+  at: Date,
+): SubscriptionKeyStatus[] {
+  const readAt = (key: SubscriptionKeyStatus) => (key.checkedAt ? Date.parse(key.checkedAt) : 0);
+  const limitAt = (key: SubscriptionKeyStatus) => (key.exhaustedUntil ? Date.parse(key.exhaustedUntil) : 0);
+  return reported.map((key) => {
+    const known = stored.find((candidate) => candidate.label === key.label);
+    if (!known) return key;
+    const newer = readAt(known) > readAt(key) ? known : key;
+    // The reporter cleared the limit only if it read the key after the limit was recorded.
+    const limit = [key, known]
+      .filter((status) => status === key || readAt(key) <= readAt(known))
+      .map(limitAt)
+      .filter((until) => until > at.getTime());
+    return {
+      ...key,
+      fiveHour: newer.fiveHour,
+      sevenDay: newer.sevenDay,
+      checkedAt: newer.checkedAt,
+      exhaustedUntil: limit.length > 0 ? new Date(Math.max(...limit)).toISOString() : null,
+    };
   });
 }
 
