@@ -33,6 +33,8 @@ import { CLOUD_AGENT_RUN_ARCHIVE_STORE } from './cloud-agent-run-archive.store.j
 import { IntentReviewService } from '../intent/intent-review.service.js';
 import { CloudAgentRunSweep } from './cloud-agent-run-sweep.service.js';
 import { intentReviewInput } from './run-intent-review.js';
+import { RunnerSeenAction } from './run-states.js';
+import { recordRunnerSeen } from './runner-seen.js';
 import { CloudAgentRunWorkflows } from './cloud-agent-run-workflows.service.js';
 import { CloudAgentRunnerController } from './cloud-agent-runner.controller.js';
 import { CloudAgentRunsController } from './cloud-agent-runs.controller.js';
@@ -1515,5 +1517,40 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       expect((await rename(run.id, { displayTitle: null }).expect(200)).body.displayTitle).toBeNull();
       await rename('00000000-0000-4000-8000-000000000000', { displayTitle: 'Missing' }).expect(404);
     });
+  });
+
+  it('keeps what one runner process read of a key when others report at the same moment', async () => {
+    const token = await prisma.serviceToken.create({
+      data: {
+        workspaceId,
+        name: `keys-${randomBytes(4).toString('hex')}`,
+        tokenHash: randomBytes(32).toString('hex'),
+        permissions: [],
+        createdBy: 'test',
+      },
+    });
+    const key = { label: 'alpha', active: true, exhaustedUntil: null, fiveHour: null, sevenDay: null, checkedAt: null };
+    const read = {
+      ...key,
+      exhaustedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+      fiveHour: { utilization: 100, resetsAt: null },
+      checkedAt: new Date().toISOString(),
+    };
+    // One process that read the key, among processes that have just started; the row does not exist yet.
+    await Promise.all(
+      [key, key, key, read, key, key, key].map((status) =>
+        recordRunnerSeen(
+          app.get(PrismaService),
+          { workspaceId, tokenId: token.id },
+          RunnerSeenAction.Claim,
+          { protocolVersion: 1, versions: { runner: '0.0.1-test', subscriptionKeys: [status] }, refusedReason: null },
+          new Date(),
+        ),
+      ),
+    );
+    const seen = await prisma.agentRunnerSeen.findUniqueOrThrow({ where: { serviceTokenId: token.id } });
+    expect((seen.versions as { subscriptionKeys: unknown[] }).subscriptionKeys).toEqual([
+      { ...read, limitSeenAt: read.checkedAt },
+    ]);
   });
 });

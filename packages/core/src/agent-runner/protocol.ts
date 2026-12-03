@@ -243,6 +243,11 @@ export const SubscriptionKeyStatusSchema = z.object({
   active: z.boolean(),
   /** Set while the key is at a limit: the runner uses another key until then. */
   exhaustedUntil: z.iso.datetime().nullable(),
+  /**
+   * When this process learned of that limit. Several processes report under one token, and the
+   * server orders a limit against their readings by it. Absent from runners before it.
+   */
+  exhaustedSince: z.iso.datetime().nullable().optional(),
   fiveHour: UsageWindowSchema,
   sevenDay: UsageWindowSchema,
   checkedAt: z.iso.datetime().nullable(),
