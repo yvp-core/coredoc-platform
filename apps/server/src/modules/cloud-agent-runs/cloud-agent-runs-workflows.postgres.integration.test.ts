@@ -1549,6 +1549,8 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       ),
     );
     const seen = await prisma.agentRunnerSeen.findUniqueOrThrow({ where: { serviceTokenId: token.id } });
-    expect((seen.versions as { subscriptionKeys: unknown[] }).subscriptionKeys).toEqual([read]);
+    expect((seen.versions as { subscriptionKeys: unknown[] }).subscriptionKeys).toEqual([
+      { ...read, limitSeenAt: read.checkedAt },
+    ]);
   });
 });

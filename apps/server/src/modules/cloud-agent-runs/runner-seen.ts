@@ -68,39 +68,57 @@ async function writeRunnerSeen(
 /**
  * A key's status as the token's runners know it together. Each runner process keeps what it learned
  * of a key in memory, and several report under one token: one that has just started knows nothing,
- * and its claim would otherwise wipe the usage and the limit another read. Per key, the side that
- * read the key last is believed, in either order of arrival: its limit, and its usage windows, where
- * a window it has not read keeps the other side's reading (the session stream reports one window at
- * a time). A process refused a session before it read anything reports a limit with no reading:
- * the server dates it on arrival, and it holds while that process keeps reporting it.
+ * and its claim would otherwise wipe the usage and the limit another read. Usage and the limit are
+ * each merged by their own time, in either order of arrival:
+ *
+ * - Usage: the side that read the key last gives the windows and `checkedAt`; a window it has not
+ *   read keeps the other side's reading (the session stream reports one window at a time).
+ * - The limit: a reading says whether the key is at a limit as of that reading. A limit that comes
+ *   with no reading is a refused session: dated when it first arrives, and the same news while it
+ *   repeats. The later of the two decides, and a refusal never makes old usage look newly read.
  */
 export function mergeKeyStatuses(
-  stored: SubscriptionKeyStatus[],
+  stored: StoredKeyStatus[],
   reported: SubscriptionKeyStatus[],
   at: Date,
-): SubscriptionKeyStatus[] {
-  const readAt = (key: SubscriptionKeyStatus) => (key.checkedAt ? Date.parse(key.checkedAt) : 0);
-  const limitAt = (key: SubscriptionKeyStatus) => (key.exhaustedUntil ? Date.parse(key.exhaustedUntil) : 0);
-  return reported.map((report) => {
-    // A limit with no reading is a session refused just now: dated by its arrival, so that it is
-    // ordered against the readings of other processes like any other news.
-    const key =
-      report.checkedAt === null && limitAt(report) > at.getTime() ? { ...report, checkedAt: at.toISOString() } : report;
+): StoredKeyStatus[] {
+  const time = (iso: string | null | undefined) => (iso ? Date.parse(iso) : 0);
+  const ahead = (key: SubscriptionKeyStatus | undefined) =>
+    key && time(key.exhaustedUntil) > at.getTime() ? key.exhaustedUntil : null;
+  return reported.map((key) => {
     const known = stored.find((candidate) => candidate.label === key.label);
-    if (!known) return key;
-    const [newer, older] = readAt(known) > readAt(key) ? [known, key] : [key, known];
-    const limit = [newer, ...(readAt(key) === readAt(known) ? [older] : [])]
-      .map(limitAt)
-      .filter((until) => until > at.getTime());
+    const [newer, older] = known && time(known.checkedAt) > time(key.checkedAt) ? [known, key] : [key, known];
+
+    const [reportedLimit, knownLimit] = [ahead(key), ahead(known)];
+    const knownSeen = time(known?.limitSeenAt ?? known?.checkedAt);
+    const reportedSeen = key.checkedAt
+      ? time(key.checkedAt)
+      : reportedLimit === null
+        ? 0
+        : reportedLimit === knownLimit
+          ? knownSeen
+          : at.getTime();
+    const seen = Math.max(reportedSeen, knownSeen);
     return {
       ...key,
-      fiveHour: newer.fiveHour ?? older.fiveHour,
-      sevenDay: newer.sevenDay ?? older.sevenDay,
+      fiveHour: newer.fiveHour ?? older?.fiveHour ?? null,
+      sevenDay: newer.sevenDay ?? older?.sevenDay ?? null,
       checkedAt: newer.checkedAt,
-      exhaustedUntil: limit.length > 0 ? new Date(Math.max(...limit)).toISOString() : null,
+      exhaustedUntil:
+        reportedSeen > knownSeen
+          ? reportedLimit
+          : reportedSeen < knownSeen
+            ? knownLimit
+            : time(reportedLimit) > time(knownLimit)
+              ? reportedLimit
+              : knownLimit,
+      limitSeenAt: seen > 0 ? new Date(seen).toISOString() : null,
     };
   });
 }
+
+/** As the server keeps it: also when the limit, or its absence, was learned, which a runner does not report. */
+export type StoredKeyStatus = SubscriptionKeyStatus & { limitSeenAt?: string | null };
 
 /**
  * The server's wording for the code, then the runner's detail with common
