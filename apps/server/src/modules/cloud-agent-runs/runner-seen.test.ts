@@ -46,7 +46,11 @@ describe('mergeKeyStatuses', () => {
   });
 
   describe('a process refused a session before it read anything', () => {
-    const refused = { ...fresh('alpha'), exhaustedUntil: '2026-12-03T13:00:00.000Z' };
+    const refused = {
+      ...fresh('alpha'),
+      exhaustedUntil: '2026-12-03T13:00:00.000Z',
+      exhaustedSince: NOW.toISOString(),
+    };
     const kept = { ...later, exhaustedUntil: refused.exhaustedUntil, limitSeenAt: NOW.toISOString() };
     const next = new Date(NOW.getTime() + 60_000);
 
@@ -61,10 +65,18 @@ describe('mergeKeyStatuses', () => {
       expect(merged).toMatchObject({ fiveHour: window(3), checkedAt: later.checkedAt });
     });
 
-    it('is the same news while it repeats: a reading taken after it lifts the limit for good', () => {
+    it('does not bring back, by repeating itself, a limit that a reading taken after it lifted', () => {
       const read = { ...later, checkedAt: next.toISOString() };
-      const afterRead = mergeKeyStatuses(mergeKeyStatuses([], [refused], NOW), [read], next);
-      expect(afterRead[0]?.exhaustedUntil).toBeNull();
+      const lifted = mergeKeyStatuses(mergeKeyStatuses([], [refused], NOW), [read], next);
+      expect(lifted[0]?.exhaustedUntil).toBeNull();
+      const repeated = mergeKeyStatuses(lifted, [refused], new Date(next.getTime() + 60_000));
+      expect(repeated[0]).toMatchObject({ exhaustedUntil: null, checkedAt: read.checkedAt });
+    });
+
+    it('from a runner that does not date its limit, stands only while nothing else is known', () => {
+      const { exhaustedSince: _since, ...undated } = refused;
+      expect(mergeKeyStatuses([], [undated], NOW)[0]?.exhaustedUntil).toBe(refused.exhaustedUntil);
+      expect(mergeKeyStatuses([later], [undated], NOW)[0]?.exhaustedUntil).toBeNull();
     });
   });
 });

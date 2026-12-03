@@ -63,6 +63,7 @@ export function parseSubscriptionKeys(value: string): SubscriptionKey[] {
 
 interface KeyState {
   exhaustedUntil: number | null;
+  exhaustedSince: number | null;
   fiveHour: UsageWindow | null;
   sevenDay: UsageWindow | null;
   checkedAt: number | null;
@@ -78,7 +79,13 @@ export class SubscriptionKeys {
     private readonly now: () => number = Date.now,
   ) {
     for (const key of keys) {
-      this.states.set(key.label, { exhaustedUntil: null, fiveHour: null, sevenDay: null, checkedAt: null });
+      this.states.set(key.label, {
+        exhaustedUntil: null,
+        exhaustedSince: null,
+        fiveHour: null,
+        sevenDay: null,
+        checkedAt: null,
+      });
     }
   }
 
@@ -98,6 +105,7 @@ export class SubscriptionKeys {
     if (!state) return;
     const known = [...windowsAtLimit(state), ...(resetsAt === null ? [] : [resetsAt])].filter((at) => at > this.now());
     state.exhaustedUntil = known.length > 0 ? Math.max(...known) : this.now() + UNKNOWN_RESET_MS;
+    state.exhaustedSince = this.now();
   }
 
   recordUsage(label: string, usage: PlanUsage): void {
@@ -128,6 +136,8 @@ export class SubscriptionKeys {
         label,
         active: label === active,
         exhaustedUntil: exhausted ? new Date(state.exhaustedUntil!).toISOString() : null,
+        exhaustedSince:
+          exhausted && state.exhaustedSince !== null ? new Date(state.exhaustedSince).toISOString() : null,
         fiveHour: state.fiveHour,
         sevenDay: state.sevenDay,
         checkedAt: state.checkedAt === null ? null : new Date(state.checkedAt).toISOString(),

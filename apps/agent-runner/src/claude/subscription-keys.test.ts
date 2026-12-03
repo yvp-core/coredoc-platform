@@ -75,7 +75,12 @@ describe('SubscriptionKeys', () => {
     });
     pool.markExhausted('a', now + HOUR);
 
-    expect(pool.report()[0]).toMatchObject({ label: 'a', exhaustedUntil: new Date(now + HOUR).toISOString() });
+    // With the moment it learned of the limit: the server orders it against other processes' readings by that.
+    expect(pool.report()[0]).toMatchObject({
+      label: 'a',
+      exhaustedUntil: new Date(now + HOUR).toISOString(),
+      exhaustedSince: new Date(now).toISOString(),
+    });
   });
 
   it('takes the reset time from the full window when the stream gave none, else waits an hour', () => {

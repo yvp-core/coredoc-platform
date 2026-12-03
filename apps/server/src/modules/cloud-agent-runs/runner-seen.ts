@@ -73,9 +73,13 @@ async function writeRunnerSeen(
  *
  * - Usage: the side that read the key last gives the windows and `checkedAt`; a window it has not
  *   read keeps the other side's reading (the session stream reports one window at a time).
- * - The limit: a reading says whether the key is at a limit as of that reading. A limit that comes
- *   with no reading is a refused session: dated when it first arrives, and the same news while it
- *   repeats. The later of the two decides, and a refusal never makes old usage look newly read.
+ * - The limit: a status says whether the key is at a limit as of its reading, or as of the moment
+ *   its process learned of the limit (`exhaustedSince`), whichever is later. The later of the two
+ *   sides decides, so a process that repeats an old refusal does not bring back a limit a later
+ *   reading lifted, and a refusal never makes old usage look newly read.
+ *
+ * Nothing here depends on when a report arrives. A runner from before `exhaustedSince` that was
+ * refused without a reading gives its limit no time: it stands only while nothing else is known.
  */
 export function mergeKeyStatuses(
   stored: StoredKeyStatus[],
@@ -85,19 +89,13 @@ export function mergeKeyStatuses(
   const time = (iso: string | null | undefined) => (iso ? Date.parse(iso) : 0);
   const ahead = (key: SubscriptionKeyStatus | undefined) =>
     key && time(key.exhaustedUntil) > at.getTime() ? key.exhaustedUntil : null;
-  return reported.map((key) => {
+  return reported.map(({ exhaustedSince, ...key }) => {
     const known = stored.find((candidate) => candidate.label === key.label);
     const [newer, older] = known && time(known.checkedAt) > time(key.checkedAt) ? [known, key] : [key, known];
 
     const [reportedLimit, knownLimit] = [ahead(key), ahead(known)];
     const knownSeen = time(known?.limitSeenAt ?? known?.checkedAt);
-    const reportedSeen = key.checkedAt
-      ? time(key.checkedAt)
-      : reportedLimit === null
-        ? 0
-        : reportedLimit === knownLimit
-          ? knownSeen
-          : at.getTime();
+    const reportedSeen = Math.max(time(key.checkedAt), reportedLimit ? time(exhaustedSince) : 0);
     const seen = Math.max(reportedSeen, knownSeen);
     return {
       ...key,
@@ -117,8 +115,8 @@ export function mergeKeyStatuses(
   });
 }
 
-/** As the server keeps it: also when the limit, or its absence, was learned, which a runner does not report. */
-export type StoredKeyStatus = SubscriptionKeyStatus & { limitSeenAt?: string | null };
+/** As the server keeps it: one time for when the limit, or its absence, was learned, from whichever process knew last. */
+export type StoredKeyStatus = Omit<SubscriptionKeyStatus, 'exhaustedSince'> & { limitSeenAt?: string | null };
 
 /**
  * The server's wording for the code, then the runner's detail with common
