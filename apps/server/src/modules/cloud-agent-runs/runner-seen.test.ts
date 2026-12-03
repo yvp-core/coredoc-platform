@@ -36,9 +36,13 @@ describe('mergeKeyStatuses', () => {
     expect(mergeKeyStatuses([later], [atLimit], NOW)).toEqual([{ ...later, sevenDay: window(40) }]);
   });
 
-  it('keeps the limit of a process that was refused before it read anything', () => {
+  it('keeps the limit of a process refused before it read anything, whichever report arrives first', () => {
     const refused = { ...fresh('alpha'), exhaustedUntil: '2026-12-03T13:00:00.000Z' };
-    expect(mergeKeyStatuses([later], [refused], NOW)).toEqual([{ ...later, exhaustedUntil: refused.exhaustedUntil }]);
+    const kept = { ...later, exhaustedUntil: refused.exhaustedUntil, checkedAt: NOW.toISOString() };
+    expect(mergeKeyStatuses([later], [refused], NOW)).toEqual([kept]);
+
+    const [first] = mergeKeyStatuses([], [refused], NOW);
+    expect(mergeKeyStatuses([first!], [later], new Date(NOW.getTime() + 1000))).toEqual([kept]);
   });
 
   it('drops a limit that has passed, and a key the runner no longer has', () => {

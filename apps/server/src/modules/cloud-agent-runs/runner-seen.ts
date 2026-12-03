@@ -71,8 +71,8 @@ async function writeRunnerSeen(
  * and its claim would otherwise wipe the usage and the limit another read. Per key, the side that
  * read the key last is believed, in either order of arrival: its limit, and its usage windows, where
  * a window it has not read keeps the other side's reading (the session stream reports one window at
- * a time). A process that has read nothing but was refused a session still reports its limit: that
- * is its own news, not an old copy.
+ * a time). A process refused a session before it read anything reports a limit with no reading:
+ * the server dates it on arrival, and it holds while that process keeps reporting it.
  */
 export function mergeKeyStatuses(
   stored: SubscriptionKeyStatus[],
@@ -81,11 +81,15 @@ export function mergeKeyStatuses(
 ): SubscriptionKeyStatus[] {
   const readAt = (key: SubscriptionKeyStatus) => (key.checkedAt ? Date.parse(key.checkedAt) : 0);
   const limitAt = (key: SubscriptionKeyStatus) => (key.exhaustedUntil ? Date.parse(key.exhaustedUntil) : 0);
-  return reported.map((key) => {
+  return reported.map((report) => {
+    // A limit with no reading is a session refused just now: dated by its arrival, so that it is
+    // ordered against the readings of other processes like any other news.
+    const key =
+      report.checkedAt === null && limitAt(report) > at.getTime() ? { ...report, checkedAt: at.toISOString() } : report;
     const known = stored.find((candidate) => candidate.label === key.label);
     if (!known) return key;
     const [newer, older] = readAt(known) > readAt(key) ? [known, key] : [key, known];
-    const limit = [newer, ...(readAt(key) === readAt(known) || readAt(key) === 0 ? [older, key] : [])]
+    const limit = [newer, ...(readAt(key) === readAt(known) ? [older] : [])]
       .map(limitAt)
       .filter((until) => until > at.getTime());
     return {
