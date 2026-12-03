@@ -19,26 +19,34 @@ export async function recordRunnerSeen(
   report: { protocolVersion: number | null; versions: RunnerVersions; refusedReason: string | null },
   at: Date,
 ): Promise<void> {
-  const stored = report.versions.subscriptionKeys
-    ? await prisma.agentRunnerSeen.findUnique({
-        where: { serviceTokenId: runner.tokenId },
-        select: { versions: true },
-      })
-    : null;
-  const versions = report.versions.subscriptionKeys
-    ? {
-        ...report.versions,
-        subscriptionKeys: mergeKeyStatuses(
-          (stored?.versions as RunnerVersions | undefined)?.subscriptionKeys ?? [],
-          report.versions.subscriptionKeys,
-          at,
-        ),
-      }
-    : report.versions;
+  const reported = report.versions.subscriptionKeys;
+  if (!reported) return writeRunnerSeen(prisma, runner, action, report, at);
+  // Several runner processes report under one token. A report's keys are merged into the stored
+  // ones, so the read and the write are one step per token: the lock also covers the first report,
+  // when there is no row to lock.
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`agent_runner_seen:${runner.tokenId}`}, 0))`;
+    const stored = await tx.agentRunnerSeen.findUnique({
+      where: { serviceTokenId: runner.tokenId },
+      select: { versions: true },
+    });
+    const known = (stored?.versions as RunnerVersions | undefined)?.subscriptionKeys ?? [];
+    const versions = { ...report.versions, subscriptionKeys: mergeKeyStatuses(known, reported, at) };
+    await writeRunnerSeen(tx, runner, action, { ...report, versions }, at);
+  });
+}
+
+async function writeRunnerSeen(
+  prisma: Pick<PrismaService, 'agentRunnerSeen'>,
+  runner: RunnerPrincipal,
+  action: RunnerSeenAction,
+  report: { protocolVersion: number | null; versions: RunnerVersions; refusedReason: string | null },
+  at: Date,
+): Promise<void> {
   const data = {
     lastSeenAt: at,
     lastAction: action,
-    versions: versions as Prisma.InputJsonObject,
+    versions: report.versions as Prisma.InputJsonObject,
     refusedReason: report.refusedReason,
   };
   if (report.protocolVersion === null) {
@@ -60,8 +68,11 @@ export async function recordRunnerSeen(
 /**
  * A key's status as the token's runners know it together. Each runner process keeps what it learned
  * of a key in memory, and several report under one token: one that has just started knows nothing,
- * and its claim would otherwise wipe the usage and the limit another read. Per key, the usage read
- * last wins, and a limit still ahead stands until a report that read the key later lifts it.
+ * and its claim would otherwise wipe the usage and the limit another read. Per key, the side that
+ * read the key last is believed, in either order of arrival: its limit, and its usage windows, where
+ * a window it has not read keeps the other side's reading (the session stream reports one window at
+ * a time). A process that has read nothing but was refused a session still reports its limit: that
+ * is its own news, not an old copy.
  */
 export function mergeKeyStatuses(
   stored: SubscriptionKeyStatus[],
@@ -73,16 +84,14 @@ export function mergeKeyStatuses(
   return reported.map((key) => {
     const known = stored.find((candidate) => candidate.label === key.label);
     if (!known) return key;
-    const newer = readAt(known) > readAt(key) ? known : key;
-    // The reporter cleared the limit only if it read the key after the limit was recorded.
-    const limit = [key, known]
-      .filter((status) => status === key || readAt(key) <= readAt(known))
+    const [newer, older] = readAt(known) > readAt(key) ? [known, key] : [key, known];
+    const limit = [newer, ...(readAt(key) === readAt(known) || readAt(key) === 0 ? [older, key] : [])]
       .map(limitAt)
       .filter((until) => until > at.getTime());
     return {
       ...key,
-      fiveHour: newer.fiveHour,
-      sevenDay: newer.sevenDay,
+      fiveHour: newer.fiveHour ?? older.fiveHour,
+      sevenDay: newer.sevenDay ?? older.sevenDay,
       checkedAt: newer.checkedAt,
       exhaustedUntil: limit.length > 0 ? new Date(Math.max(...limit)).toISOString() : null,
     };

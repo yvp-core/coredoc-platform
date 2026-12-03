@@ -26,9 +26,19 @@ describe('mergeKeyStatuses', () => {
     expect(mergeKeyStatuses([atLimit], [fresh('alpha')], NOW)).toEqual([atLimit]);
   });
 
-  it('takes a later read, and lets it lift the limit', () => {
-    const later = { ...fresh('alpha'), fiveHour: window(3), checkedAt: '2026-12-03T11:45:00.000Z' };
-    expect(mergeKeyStatuses([atLimit], [later], NOW)).toEqual([later]);
+  const later = { ...fresh('alpha'), fiveHour: window(3), checkedAt: '2026-12-03T11:45:00.000Z' };
+
+  it('takes a later read, which lifts the limit, and keeps the window that read did not cover', () => {
+    expect(mergeKeyStatuses([atLimit], [later], NOW)).toEqual([{ ...later, sevenDay: window(40) }]);
+  });
+
+  it('does not let an older report bring back a limit a later read lifted', () => {
+    expect(mergeKeyStatuses([later], [atLimit], NOW)).toEqual([{ ...later, sevenDay: window(40) }]);
+  });
+
+  it('keeps the limit of a process that was refused before it read anything', () => {
+    const refused = { ...fresh('alpha'), exhaustedUntil: '2026-12-03T13:00:00.000Z' };
+    expect(mergeKeyStatuses([later], [refused], NOW)).toEqual([{ ...later, exhaustedUntil: refused.exhaustedUntil }]);
   });
 
   it('drops a limit that has passed, and a key the runner no longer has', () => {
