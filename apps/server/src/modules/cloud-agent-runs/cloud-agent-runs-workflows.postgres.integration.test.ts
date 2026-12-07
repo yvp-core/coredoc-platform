@@ -24,6 +24,7 @@ import { buildPrismaAdapter } from '../../database/create-prisma-client.js';
 import { encrypt } from '../../database/encryption.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { PrismaClient } from '../../generated/prisma/client.js';
+import { DEFAULT_BODY_LIMIT } from '../../libs/body-limits.js';
 import { GITHUB_CLIENT_FACTORY } from '../delivery/github-importer.service.js';
 import { JIRA_CLIENT_FACTORY } from '../delivery/jira-importer.service.js';
 import { graphRepoHashOf } from '../repos/repo-intent-identity.js';
@@ -241,6 +242,8 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
     }).compile();
 
     app = moduleRef.createNestApplication<NestExpressApplication>({ rawBody: true });
+    // The server's limit for these routes, so a document over the size cap reaches the check that names it.
+    (app as NestExpressApplication).useBodyParser('json', { limit: DEFAULT_BODY_LIMIT });
     app.setGlobalPrefix('api/v1');
     await app.init();
     await app.listen(0, '127.0.0.1');
@@ -652,6 +655,80 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
 
       expect(await detail(runId)).toMatchObject({ phase: 'report', currentTurn: { kind: 'report' } });
       expect(await turnsOf(runId, 'delivery')).toBe(0);
+    });
+
+    it('keeps the document a result hands in as a version that is no proposal, and one more for each later result that has one', async () => {
+      const { runId, report } = await reporting();
+      const result = { summary: 'Reviewed.' };
+      const submit = async (turn: Turn, body: Record<string, unknown>) =>
+        (await turnCall(turn, 'submit-result', { ...result, ...body }).expect(200)).body;
+      const documents = async () =>
+        prisma.cloudAgentRunSpecVersion.findMany({
+          where: { runId, status: 'result' },
+          orderBy: { version: 'asc' },
+          select: { version: true, phase: true, markdown: true },
+        });
+      const continued = async () => {
+        await vi.waitFor(async () => {
+          await sweep.tick();
+          expect((await detail(runId)).status).toBe('done');
+        });
+        await act(runId, 'continue', MEMBER, { text: 'Look at section 3 again.' }).expect(200);
+        return claimTurn();
+      };
+
+      // Under the character cap, over the byte cap.
+      expect(await submit(report, { documentMarkdown: 'é'.repeat(200_000) })).toEqual({
+        accepted: false,
+        errors: ['The result document is larger than 256 KiB; shorten it.'],
+        stop: false,
+      });
+      expect((await submit(report, { documentMarkdown: '# First draft\n' })).accepted).toBe(true);
+      expect((await submit(report, { documentMarkdown: '# Review\n\nSection 3 is unclear.\n' })).accepted).toBe(true);
+      expect(await documents()).toEqual([]);
+      await complete(report).expect(200);
+
+      const first = { version: 2, phase: 'report', markdown: '# Review\n\nSection 3 is unclear.\n' };
+      expect(await documents()).toEqual([first]);
+      const withText = async () =>
+        (await api().get(`${runsBase()}/${runId}/result-documents`).set('Authorization', human(MEMBER)).expect(200))
+          .body.versions;
+      const firstCard = {
+        version: 2,
+        phase: 'report',
+        title: expect.stringMatching(/^Review \d+$/),
+        submittedAt: now.toISOString(),
+      };
+      const delivered = await detail(runId);
+      // The detail is polled, so it lists a document without its text; the text has its own route.
+      expect(delivered.resultDocuments).toEqual([firstCard]);
+      expect(await withText()).toEqual([{ ...firstCard, markdown: first.markdown }]);
+      expect(delivered.latestSpec).toMatchObject({ version: 1, status: 'accepted' });
+      expect(delivered.result).not.toHaveProperty('documentMarkdown');
+      const listed = await api().get(`${runsBase()}/${runId}/specs`).set('Authorization', human(MEMBER)).expect(200);
+      expect(listed.body.versions.map((spec: { version: number }) => spec.version)).toEqual([1]);
+      // The run still waits for Jira here, so the refusal is the version's and not a finished run's.
+      expect((await act(runId, 'specs/2/accept').expect(409)).body.code).toBe('SPEC_VERSION_STALE');
+      expect((await act(runId, 'specs/2/request-changes', MEMBER, { text: 'Shorter.' }).expect(409)).body.code).toBe(
+        'SPEC_VERSION_STALE',
+      );
+
+      const withoutDocument = await continued();
+      expect((await submit(withoutDocument, {})).accepted).toBe(true);
+      await complete(withoutDocument).expect(200);
+      expect(await documents()).toEqual([first]);
+
+      const again = await continued();
+      expect(
+        (await submit(again, { documentMarkdown: '# Review, second pass\n', documentTitle: 'Second pass' })).accepted,
+      ).toBe(true);
+      await complete(again).expect(200);
+      const second = { version: 3, phase: 'report', title: 'Second pass', submittedAt: now.toISOString() };
+      expect((await detail(runId)).resultDocuments).toEqual([firstCard, second]);
+      expect(await withText()).toEqual([
+        { ...firstCard, markdown: first.markdown },
+        { ...second, markdown: '# Review, second pass\n' },
+      ]);
     });
   });
 

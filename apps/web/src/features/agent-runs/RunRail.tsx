@@ -2,6 +2,7 @@ import {
   AlignLeftIcon,
   ArrowUpRightIcon,
   ChevronRightIcon,
+  FileCheckIcon,
   FileTextIcon,
   GitPullRequestIcon,
   LinkIcon,
@@ -169,6 +170,7 @@ export function ArtifactCards({
   const turns = activity?.turns ?? [];
   const calls = turns.reduce((sum, turn) => sum + turn.toolCalls, 0);
   const intent = activity?.intent ?? { read: [], proposed: [] };
+  const result = run.resultDocuments?.at(-1);
   const drawers = [
     run.latestSpec && {
       key: 'spec',
@@ -178,6 +180,15 @@ export function ArtifactCards({
       name: `v${run.latestSpec.version} · ${SPEC_STATUS_LABELS[run.latestSpec.status]}`,
       sub: specSub(run.latestSpec, specs),
       drawer: { kind: 'spec' } as const,
+    },
+    result && {
+      key: 'result',
+      icon: FileCheckIcon,
+      tone: 'spec' as const,
+      label: workflowLabels(run.workflow).result ?? 'Result',
+      name: `v${result.version}`,
+      sub: result.title,
+      drawer: { kind: 'result' } as const,
     },
     turns.length > 0 && {
       key: 'intent',

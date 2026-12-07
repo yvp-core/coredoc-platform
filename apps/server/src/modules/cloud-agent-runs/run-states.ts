@@ -87,13 +87,14 @@ export enum QuestionState {
 
 export { QuestionsPolicy, RunFailureCode, ScopeAcceptancePolicy };
 
-/** `draft` is the running turn's proposal, hidden from people. */
+/** `draft` is the running turn's proposal, hidden from people. `result` is a result's document: never a proposal. */
 export enum SpecStatus {
   Draft = 'draft',
   Proposed = 'proposed',
   Accepted = 'accepted',
   ChangesRequested = 'changes_requested',
   Superseded = 'superseded',
+  Result = 'result',
 }
 
 export enum RunEventCode {

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import {
+  MAX_SPEC_MARKDOWN_CHARS,
   resolveManifest,
   type ProposeScopeRequest,
   QuestionsPolicy,
@@ -71,6 +72,8 @@ interface SessionScript {
   /** Lists the run-control tools the session is offered into the record's `tools`. */
   listTools?: boolean;
   submit?: SubmitResultRequest;
+  /** What the agent writes to RESULT.md before it submits. */
+  resultFile?: string;
   /** What the agent writes to spec.md before each proposal: the proposal's markdown by default, nothing when null. */
   specFile?: string | null;
   /** Run-control tool names a subagent calls before the proposals; each hook decision lands in `subagentDenials`. */
@@ -266,6 +269,7 @@ function fakeQuery(
         await client.connect(clientTransport);
         if (script.listTools) record.tools = (await client.listTools()).tools.map(({ name }) => name).sort();
         if (script.submit) {
+          if (script.resultFile !== undefined) await writeFile(join(options.cwd!, 'RESULT.md'), script.resultFile);
           const answer = await client.callTool({ name: 'submit_result', arguments: { ...script.submit } });
           if (answer.isError) record.toolErrors.push(JSON.stringify(answer.content));
         }
@@ -850,6 +854,33 @@ describe('Claude executor in the runner loop', () => {
         expect(seen[0]!.tools).toEqual(tools);
         expect(api.proposals.length + api.results.length).toBe(1);
         expect(existsSync(gitLog)).toBe(false);
+      });
+
+      it('hands in the content of RESULT.md as the result’s document, and only that', async () => {
+        const submit = (script: SessionScript) =>
+          runTurn(
+            phaseTurn(contractReview!, 'apply'),
+            { ...acmeSession, skills: ['acme-agent-run:apply'], ...script },
+            { manifest, hostEnv: { PATH: `${root}:/usr/bin` } },
+          );
+        const report = '# Contract review\n\nTwo clauses need a second look.\n';
+        await submit({ submit: { summary: 'Reviewed.', documentTitle: 'Contract review' }, resultFile: report }).done;
+        expect(api.results).toEqual([
+          expect.objectContaining({ summary: 'Reviewed.', documentTitle: 'Contract review', documentMarkdown: report }),
+        ]);
+
+        // A document pasted into the call is not one: without the file, and with an empty one, none is sent.
+        api.results.length = 0;
+        await submit({ submit: { summary: 'Reviewed.', documentMarkdown: 'Pasted into the call.' } }).done;
+        await submit({ submit: { summary: 'Reviewed.' }, resultFile: ' \n' }).done;
+        expect(api.results).toHaveLength(2);
+        expect(api.results.filter((result) => 'documentMarkdown' in result)).toEqual([]);
+
+        api.results.length = 0;
+        const oversized = submit({ submit: { summary: 'Reviewed.' }, resultFile: 'é'.repeat(MAX_SPEC_MARKDOWN_CHARS) });
+        await oversized.done;
+        expect(oversized.seen[0]!.toolErrors.join()).toContain(`RESULT.md is ${2 * MAX_SPEC_MARKDOWN_CHARS} bytes`);
+        expect(api.results).toEqual([]);
       });
     });
 

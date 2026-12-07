@@ -4,6 +4,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import {
   type AssignedRepository,
   AttachIssueRequestSchema,
+  MAX_SPEC_MARKDOWN_CHARS,
   PhaseGate,
   ProposeScopeRequestSchema,
   ReadRepoRequestSchema,
@@ -24,6 +25,8 @@ export interface RunControlState {
   startsFromInput?: boolean;
   /** Gated phases: the file the agent writes the specification to; its content is what is proposed. */
   specPath?: string;
+  /** The last phase: the file the agent may write a document to; its content is handed in with the result. */
+  resultPath?: string;
   /** Gated phases with a branch scan: repositories with an epic branch, each to be included or dropped. */
   candidateKeys?: string[];
   /** Turns with a branch scan; throws with the reason the agent should see. */
@@ -107,16 +110,28 @@ export function runControlServer(
   const submitResult = tool(
     'submit_result',
     'Finish the implementation: a summary, what changed per repository, assumptions, repositories that could not be built or tested here, notes, and whether the result is complete, partial or blocked (with every unmet acceptance criterion). It ends your turn.',
-    SubmitResultRequestSchema.shape,
+    // The document travels by file only, so a call cannot carry one.
+    SubmitResultRequestSchema.omit({ documentMarkdown: true }).shape,
     async (args) => {
       const refusal = skipped('submit_result');
       if (refusal) return refusal;
-      const answer = await io.submitResult(args);
+      const documentMarkdown = state.resultPath ? await readSpec(state.resultPath) : null;
+      // In bytes, as the server counts it: never fewer than the characters the request schema counts.
+      const bytes = documentMarkdown ? Buffer.byteLength(documentMarkdown) : 0;
+      if (bytes > MAX_SPEC_MARKDOWN_CHARS) {
+        return rejected('submit_result', [
+          `${state.resultPath} is ${bytes} bytes and a result's document holds at most ${MAX_SPEC_MARKDOWN_CHARS}: shorten it.`,
+        ]);
+      }
+      const answer = await io.submitResult(documentMarkdown ? { ...args, documentMarkdown } : args);
       if (!answer.accepted) return rejected('submit_result', answer.errors);
       state.submitted = true;
       const over = state.cloneRepository ? TURN_OVER_AFTER_RESULT : TURN_OVER_WITHOUT_REPOSITORIES;
       state.endTurn?.(over);
-      return { content: [{ type: 'text', text: over }] };
+      const document = documentMarkdown
+        ? `The content of ${state.resultPath} is recorded as the result's document.`
+        : 'No document is recorded with it.';
+      return { content: [{ type: 'text', text: `${over} ${document}` }] };
     },
   );
   const requestRepo = tool(

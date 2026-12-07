@@ -166,15 +166,17 @@ describe('workflow labels', () => {
   });
 
   it('are null for a workflow, or a run from before labels, that chose none', () => {
-    expect(workflowLabels(workflow())).toEqual({ proposal: null, candidates: null });
-    expect(workflowLabels(workflow({ proposal: '' }))).toEqual({ proposal: null, candidates: null });
-    expect(workflowLabels(undefined)).toEqual({ proposal: null, candidates: null });
+    const none = { proposal: null, candidates: null, result: null };
+    expect(workflowLabels(workflow())).toEqual(none);
+    expect(workflowLabels(workflow({ proposal: '', result: '' }))).toEqual(none);
+    expect(workflowLabels(undefined)).toEqual(none);
   });
 
   it('are the workflow’s words as written', () => {
-    expect(workflowLabels(workflow({ proposal: 'PR plan', candidates: 'Open items' }))).toEqual({
+    expect(workflowLabels(workflow({ proposal: 'PR plan', candidates: 'Open items', result: 'Report' }))).toEqual({
       proposal: 'PR plan',
       candidates: 'Open items',
+      result: 'Report',
     });
   });
 

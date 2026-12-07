@@ -77,6 +77,13 @@ export function inputDocument(turn: TurnAssignment): string {
   ].join('\n');
 }
 
+/** The agent writes it beside the task source. The work directory is wiped after every turn, so none outlives its turn. */
+export const RESULT_FILE = 'RESULT.md';
+
+function resultFileLine(sourcePath: string): string {
+  return `When this phase produces a document for people (a PRD, a report, a review), write it as markdown to ${join(dirname(sourcePath), RESULT_FILE)} as your last step before ${SUBMIT_RESULT_TOOL}: its content is kept with the run and shown to reviewers. A code change needs none. The file does not outlive a pause of this session: after one, write it again.`;
+}
+
 /** `sourcePath` is the turn's PRD.md or INPUT.md; INPUT.md is written beside either. */
 function inputBlock(turn: TurnAssignment, sourcePath: string): string[] {
   if (turn.run.input === null) return [];
@@ -222,6 +229,7 @@ export function implementPrompt(
       '',
       'This workflow has no repositories. Write temporary files under $TMPDIR.',
       `End with ${SUBMIT_RESULT_TOOL}. When you stop short of what was asked, submit status partial or blocked with every unmet acceptance criterion.`,
+      resultFileLine(prdPath),
       ...inputBlock(turn, prdPath),
       ...notesBlock(turn),
     ].join('\n');
@@ -249,6 +257,7 @@ export function implementPrompt(
     ...clones.map((clone) => `- ${clone.key}: ${clone.path}`),
     '',
     ...steps.map((step, index) => `${index + 1}. ${step}`),
+    resultFileLine(prdPath),
     ...(withheld.length
       ? [
           '',

@@ -30,8 +30,8 @@ export interface RunWorkflow {
   repositories: 'write' | 'none';
   delivery: 'pull-request' | 'none';
   phases: WorkflowPhase[];
-  /** The workflow's own words for its gated phase; absent ones keep the default wording. */
-  labels?: { proposal?: string; candidates?: string };
+  /** The workflow's own words for its proposal and its result's document; absent ones keep the default wording. */
+  labels?: { proposal?: string; candidates?: string; result?: string };
   /** What a run of the workflow starts from in place of a Jira issue; absent for one that starts from an issue. */
   input?: { fields: WorkflowInputField[] };
 }
@@ -263,10 +263,20 @@ export interface AgentRunJiraOutcome {
   transition?: { outcome: string; reason?: string | null };
 }
 
+/** A document a result handed in. Its version is the run's, shared with proposals, so numbers can skip. */
+export interface AgentRunResultDocument {
+  version: number;
+  phase: string;
+  title: string;
+  submittedAt: string;
+}
+
 export interface AgentRunDetail extends AgentRun {
   /** The issue on the Jira connector's site; null when the connector has no site URL. */
   issueUrl: string | null;
   latestSpec: AgentRunSpec | null;
+  /** Oldest first, without their text: the result-documents route has it. */
+  resultDocuments?: AgentRunResultDocument[];
   /** Members whose role is consultant, assigned to this run; only they of the consultants see it. */
   consultants: RunConsultant[];
   repositories: RunRepository[];

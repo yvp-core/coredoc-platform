@@ -88,12 +88,14 @@ const workflowLabel = (max: number) =>
     .regex(/^\P{Cc}*$/u, { error: 'a label is plain text on one line' })
     .optional();
 
-/** Words the run page uses for a workflow's gated phase; an absent or empty one keeps the default wording. */
+/** Words the run page uses for a workflow's proposal and result; an absent or empty one keeps the default wording. */
 export const WORKFLOW_LABEL_FIELDS = {
   /** The noun for what the gated phase proposes, as in "Spec v1". */
   proposal: workflowLabel(40),
   /** The heading of the proposal's open items. */
   candidates: workflowLabel(80),
+  /** The noun for the document a result hands in, as in "Result v2". */
+  result: workflowLabel(40),
 };
 
 /**
@@ -103,7 +105,8 @@ export const WORKFLOW_LABEL_FIELDS = {
 export function withoutEmptyLabels(labels: {
   proposal?: string | undefined;
   candidates?: string | undefined;
-}): { proposal?: string; candidates?: string } | undefined {
+  result?: string | undefined;
+}): { proposal?: string; candidates?: string; result?: string } | undefined {
   const kept = Object.fromEntries(Object.entries(labels).filter(([, value]) => value));
   return Object.keys(kept).length > 0 ? kept : undefined;
 }
@@ -714,6 +717,10 @@ export const SubmitResultRequestSchema = z.object({
   /** `partial` and `blocked` need `unmetCriteria`; the run then ends `incomplete_result` after delivery. */
   status: z.enum(ResultStatus).default(ResultStatus.Complete),
   unmetCriteria: z.array(shortText).max(50).default([]),
+  /** The document the run produced, kept as a version of the run; the server also checks its size in bytes. */
+  documentMarkdown: z.string().min(1).max(MAX_SPEC_MARKDOWN_CHARS).optional(),
+  /** The run's title when left out. */
+  documentTitle: z.string().trim().min(1).max(200).optional(),
 });
 export type SubmitResultRequest = z.input<typeof SubmitResultRequestSchema>;
 export type SubmitResult = z.output<typeof SubmitResultRequestSchema>;

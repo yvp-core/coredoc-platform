@@ -33,7 +33,15 @@ import {
 } from './jira-outcome.js';
 import { CLOUD_AGENT_RUNS_RETRY_DELAY, withRetries } from './retry.js';
 import { runPageUrl } from './run-links.js';
-import { fromColumn, QuestionState, RunEventCode, RunFailureCode, RunStatus, ServerEventType } from './run-states.js';
+import {
+  fromColumn,
+  QuestionState,
+  RunEventCode,
+  RunFailureCode,
+  RunStatus,
+  ServerEventType,
+  SpecStatus,
+} from './run-states.js';
 import {
   appendRunEvents,
   CLOUD_AGENT_RUNS_CLOCK,
@@ -232,7 +240,7 @@ export class CloudAgentRunJiraOutcomes {
           )?.requestId
         : (
             await this.prisma.cloudAgentRunSpecVersion.findFirst({
-              where: { runId: run.id },
+              where: { runId: run.id, status: SpecStatus.Proposed },
               orderBy: { version: 'desc' },
               select: { version: true },
             })

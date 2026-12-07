@@ -166,6 +166,9 @@ let requested: string[] = [];
 let putReply: { status: number; code: string; message: string } | null = null;
 
 let specs: ReturnType<typeof spec>[] = [];
+/** What the result-documents route answers: the documents with their text, which the run detail leaves out. */
+let resultDocuments: Array<{ version: number; phase: string; title: string; submittedAt: string; markdown: string }> =
+  [];
 let reviewAnswer: 'ok' | 'stale' = 'ok';
 let continueReply: 'ok' | 'closed' = 'ok';
 
@@ -202,6 +205,7 @@ beforeEach(() => {
   detail = run();
   timelineEvents = EVENTS;
   specs = [];
+  resultDocuments = [];
   reviewAnswer = 'ok';
   continueReply = 'ok';
   answerReply = 'ok';
@@ -391,6 +395,8 @@ beforeEach(() => {
         return new Response(JSON.stringify(activity));
       if (path === `/api/v1/workspaces/ws1/cloud-agent-runs/${RUN_ID}/specs`)
         return new Response(JSON.stringify({ versions: specs }));
+      if (path === `/api/v1/workspaces/ws1/cloud-agent-runs/${RUN_ID}/result-documents`)
+        return new Response(JSON.stringify({ versions: resultDocuments }));
       if (path === `/api/v1/workspaces/ws1/cloud-agent-runs/${RUN_ID}/events`) {
         const params = new URL(url, 'http://local.test').searchParams;
         const after = Number(params.get('after') ?? 0);
@@ -1653,6 +1659,76 @@ describe('agent runs routes', () => {
       detail = run({ workflow, status: 'running', phase: 'record', latestSpec: specs[0] });
       mount(`/w/acme/agent-runs/${RUN_ID}`);
       expect(await screen.findByText('Review v1 accepted')).toBeInTheDocument();
+    });
+  });
+
+  describe('result documents', () => {
+    const document = (version: number, title: string, markdown: string) => ({
+      version,
+      phase: 'report',
+      title,
+      submittedAt: '2026-10-10T09:30:00.000Z',
+      markdown,
+    });
+    const finished = (overrides: Record<string, unknown> = {}) => {
+      specs = [spec(1, 'accepted')];
+      return run({
+        status: 'done',
+        currentTurn: null,
+        latestSpec: specs[0],
+        // As the server lists them: without their text.
+        resultDocuments: resultDocuments.map(({ markdown: _text, ...listed }) => listed),
+        ...overrides,
+      });
+    };
+
+    it('opens the newest in a drawer, switches to an earlier one, and offers no review', async () => {
+      // Proposals and documents share the run's version numbers, so a document's can skip.
+      resultDocuments = [
+        document(2, 'First pass', '# Findings\n\nSection 3 is unclear.'),
+        document(4, 'Second pass', '# Findings, revised\n\nSection 3 now reads well.'),
+      ];
+      detail = finished();
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      fireEvent.click(await screen.findByRole('button', { name: 'Result: v4' }));
+
+      const drawer = await screen.findByRole('dialog', { name: 'Result' });
+      const newest = await within(drawer).findByRole('article', { name: 'Result v4' });
+      expect(within(newest).getByRole('heading', { name: 'Second pass' })).toBeInTheDocument();
+      expect(within(newest).getByText('Section 3 now reads well.')).toBeInTheDocument();
+      expect(
+        within(drawer)
+          .getAllByRole('button', { name: /^v\d+$/ })
+          .map((button) => button.textContent),
+      ).toEqual(['v4', 'v2']);
+      const download = () => within(drawer).getByTitle('Download this version as markdown');
+      expect(download()).toHaveAttribute('download', 'PROJ-7-v4.md');
+      expect(decodeURIComponent(download().getAttribute('href')!)).toContain('# Findings, revised');
+
+      fireEvent.click(within(drawer).getByRole('button', { name: 'v2' }));
+      const earlier = within(drawer).getByRole('article', { name: 'Result v2' });
+      expect(within(earlier).getByText('Section 3 is unclear.')).toBeInTheDocument();
+      expect(download()).toHaveAttribute('download', 'PROJ-7-v2.md');
+      expect(within(drawer).queryByRole('button', { name: /accept|request changes/i })).toBeNull();
+      expect(within(drawer).queryByRole('textbox')).toBeNull();
+    });
+
+    it('names the card and the drawer with the workflow’s word, and shows no card for a run without a document', async () => {
+      resultDocuments = [document(2, 'Layout review', 'Looks right.')];
+      detail = finished({ workflow: { ...DEFAULT_WORKFLOW, labels: { result: 'Report' } } });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      fireEvent.click(await screen.findByRole('button', { name: 'Report: v2' }));
+      const drawer = await screen.findByRole('dialog', { name: 'Report' });
+      expect(await within(drawer).findByRole('article', { name: 'Report v2' })).toBeInTheDocument();
+      // One version: nothing to pick.
+      expect(within(drawer).queryByRole('button', { name: 'v2' })).toBeNull();
+
+      cleanup();
+      resultDocuments = [];
+      detail = finished();
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      expect(await screen.findByRole('button', { name: 'Spec: v1 · Accepted' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^(Result|Report):/ })).toBeNull();
     });
   });
 
