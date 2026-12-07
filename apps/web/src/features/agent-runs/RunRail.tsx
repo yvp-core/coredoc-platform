@@ -4,6 +4,7 @@ import {
   ChevronRightIcon,
   FileTextIcon,
   GitPullRequestIcon,
+  LinkIcon,
   LightbulbIcon,
   TicketIcon,
   WrenchIcon,
@@ -131,6 +132,22 @@ function CardInner({
   );
 }
 
+const INPUT_CARD = 'rounded-xl border border-border bg-surface px-3 py-2.5 shadow-card';
+
+/** What the run was started from, under the start form's labels; a link opens only when it is http(s). */
+function inputCards(run: AgentRunDetail): Array<{ name: string; label: string; value: string; href: string | null }> {
+  const fields = run.workflow.input?.fields ?? [];
+  return Object.entries(run.input ?? {}).map(([name, value]) => {
+    const field = fields.find((candidate) => candidate.name === name);
+    return {
+      name,
+      label: field?.label ?? name,
+      value,
+      href: field?.type === 'url' && /^https?:\/\//i.test(value) ? value : null,
+    };
+  });
+}
+
 function specSub(latest: AgentRunSpec, versions: readonly AgentRunSpec[]): string | null {
   const previous = versions.filter((spec) => spec.version < latest.version).sort((a, b) => b.version - a.version)[0];
   return previous ? `v${previous.version} ${SPEC_STATUS_LABELS[previous.status].toLowerCase()}` : latest.title;
@@ -220,7 +237,20 @@ export function ArtifactCards({
           />
         </a>
       ))}
-      {run.issueUrl ? (
+      {inputCards(run).map(({ name, label, value, href }) =>
+        href ? (
+          <a key={name} href={href} target="_blank" rel="noreferrer" aria-label={`Open ${label}`} className={CARD}>
+            <CardInner icon={LinkIcon} tone="plain" label="Input" name={value} sub={label} external />
+          </a>
+        ) : (
+          <div key={name} className={INPUT_CARD}>
+            <span className="block text-[11px] font-semibold uppercase tracking-[0.05em] text-ink-3">Input</span>
+            <span className="block whitespace-pre-wrap break-words text-[13.5px] text-ink-1">{value}</span>
+            <span className="block text-[12px] text-ink-3">{label}</span>
+          </div>
+        ),
+      )}
+      {run.issueUrl && run.issueKey ? (
         <a
           href={run.issueUrl}
           target="_blank"

@@ -23,9 +23,33 @@ const ISSUES: Record<string, Record<string, unknown>> = {
   'OTHER-1': { id: '2001', key: 'OTHER-1', fields: { summary: 'Elsewhere', project: { key: 'OTHER' } } },
 };
 
-function tools() {
+const WORKFLOW = {
+  id: 'from-link',
+  title: 'From a link',
+  repositories: 'none',
+  delivery: 'none',
+  tools: { jira: ['read', 'write'], google: [], intent: [] },
+  phases: [
+    { id: 'draft', gate: 'acceptance' },
+    { id: 'record', gate: 'none' },
+  ],
+  input: { fields: [{ name: 'link', type: 'url', label: 'Source link', required: true }] },
+};
+
+/** The turn a token belongs to, as `jira_create_issue` reads it; by default a first-phase turn that may create. */
+const startingTurn = (run: Record<string, unknown> = {}, kind = 'draft') => ({
+  kind,
+  run: { id: 'run-1', jiraIssueId: null, input: { link: 'https://example.com/a' }, workflowShape: WORKFLOW, ...run },
+});
+
+function tools(turn: unknown = null) {
   const searches: string[] = [];
+  const created: unknown[] = [];
   const client = {
+    createIssue: async (...args: unknown[]) => {
+      created.push(args);
+      return { id: `${1098 + created.length}`, key: `PROJ-${98 + created.length}` };
+    },
     getIssue: async (key: string) => {
       const issue = ISSUES[key];
       if (!issue) throw new Error('not found');
@@ -84,7 +108,28 @@ function tools() {
     }),
     client: () => client,
   } as unknown as CloudAgentRunJiraConnector;
-  return { tools: new AgentJiraTools(new CloudAgentRunIssueReader(connector), {} as never), searches };
+  // The run's events, as the transaction of `jira_create_issue` reads and appends them.
+  const events: Array<{ seq: number; payload: unknown }> = [];
+  const tx = {
+    $queryRaw: async () => [{ id: 'run-1' }],
+    cloudAgentRun: {
+      findFirstOrThrow: async () => (turn as { run: unknown }).run,
+      update: async () => ({ lastEventSeq: events.length + 1 }),
+    },
+    cloudAgentRunEvent: {
+      findMany: async () => events,
+      createMany: async ({ data }: { data: Array<{ seq: number; payload: unknown }> }) => events.push(...data),
+    },
+  };
+  const prisma = {
+    cloudAgentRunTurn: { findFirst: async () => turn },
+    $transaction: (run: (client: typeof tx) => unknown) => run(tx),
+  };
+  return {
+    tools: new AgentJiraTools(new CloudAgentRunIssueReader(connector), prisma as never),
+    searches,
+    created,
+  };
 }
 
 const agentTurn = (permissions = ['intent:read', 'jira:read']) =>
@@ -93,6 +138,7 @@ const agentTurn = (permissions = ['intent:read', 'jira:read']) =>
     user: { id: 'u1' },
     mcpAuthKind: McpAuthKind.ServiceToken,
     serviceTokenPermissions: permissions,
+    serviceTokenTurnId: 'turn-1',
   }) as never;
 
 const text = (result: { content: Array<{ text: string }> }) => result.content.map((part) => part.text).join('\n');
@@ -131,6 +177,93 @@ describe('agent Jira tools', () => {
     await expect(tools().tools.jiraSearch({}, {} as never, agentTurn())).rejects.toThrow(
       /parent, keys, text, type or status/,
     );
+  });
+
+  describe('jira_create_issue', () => {
+    const story = { projectKey: 'proj', issueType: 'Story', summary: 'Export orders' };
+
+    it('creates the issue of a run started from an input, under the parent when one is named, and answers its key', async () => {
+      const { tools: jira, created } = tools(startingTurn());
+      const result = await jira.jiraCreateIssue({ ...story, parentKey: 'proj-2' }, {} as never, agentTurn());
+      expect(text(result)).toContain('Created PROJ-99.');
+      expect(created).toEqual([['PROJ', { issueType: 'Story', summary: 'Export orders' }, '1002']]);
+    });
+
+    it('passes the labels on to the created issue', async () => {
+      const { tools: jira, created } = tools(startingTurn());
+      await jira.jiraCreateIssue({ ...story, labels: ['exports', ' from-link '] }, {} as never, agentTurn());
+      expect(created).toEqual([
+        ['PROJ', { issueType: 'Story', summary: 'Export orders', labels: ['exports', 'from-link'] }, undefined],
+      ]);
+    });
+
+    it.each([
+      ['a label with a space', ['two words']],
+      ['an empty label', ['']],
+      ['a label over 255 characters', ['x'.repeat(256)]],
+      ['more than 10 labels', Array.from({ length: 11 }, (_, index) => `label-${index}`)],
+    ])('creates nothing for %s', async (_case, labels) => {
+      const { tools: jira, created } = tools(startingTurn());
+      await expect(jira.jiraCreateIssue({ ...story, labels }, {} as never, agentTurn())).rejects.toThrow();
+      expect(created).toEqual([]);
+    });
+
+    it('creates two issues for a run and refuses a third, naming the two to attach one of', async () => {
+      const { tools: jira, created } = tools(startingTurn());
+      const parent = await jira.jiraCreateIssue({ ...story, issueType: 'Epic' }, {} as never, agentTurn());
+      const child = await jira.jiraCreateIssue({ ...story, parentKey: 'PROJ-2' }, {} as never, agentTurn());
+      const third = await jira.jiraCreateIssue(story, {} as never, agentTurn());
+
+      expect([text(parent), text(child)].map((answer) => answer.split('\n')[0])).toEqual([
+        'Created PROJ-99.',
+        'Created PROJ-100.',
+      ]);
+      expect(third.isError).toBe(true);
+      expect(text(third)).toBe(
+        'This run has already created PROJ-99 and PROJ-100, and a run creates at most 2 issues. Create no more: attach one of them with attach_issue.',
+      );
+      expect(created).toHaveLength(2);
+    });
+
+    it('does not count a create that Jira refused', async () => {
+      const { tools: jira, created } = tools(startingTurn());
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await jira.jiraCreateIssue({ ...story, projectKey: 'OTHER' }, {} as never, agentTurn());
+      }
+      await jira.jiraCreateIssue(story, {} as never, agentTurn());
+      expect(created).toHaveLength(1);
+    });
+
+    it.each([
+      ['a project outside the connector’s projects', { ...story, projectKey: 'OTHER' }, 'outside'],
+      [
+        'a parent outside the connector’s projects',
+        { ...story, parentKey: 'OTHER-1' },
+        'outside its configured projects',
+      ],
+    ])('creates nothing for %s', async (_case, args, reason) => {
+      const { tools: jira, created } = tools(startingTurn());
+      const result = await jira.jiraCreateIssue(args, {} as never, agentTurn());
+      expect(result.isError).toBe(true);
+      expect(text(result)).toContain(reason);
+      expect(created).toEqual([]);
+    });
+
+    it.each([
+      ['a run started from an issue', startingTurn({ input: null }), /started from an input/],
+      ['a run that has its issue', startingTurn({ jiraIssueId: '1002' }), /already has its issue/],
+      ['a later phase', startingTurn({}, 'record'), /first phase/],
+      [
+        'a workflow that grants no Jira write',
+        startingTurn({ workflowShape: { ...WORKFLOW, tools: { ...WORKFLOW.tools, jira: ['read'] } } }),
+        /does not grant Jira write/,
+      ],
+      ['a token of no turn', null, /agent turn/],
+    ])('refuses %s', async (_case, turn, reason) => {
+      const { tools: jira, created } = tools(turn);
+      await expect(jira.jiraCreateIssue(story, {} as never, agentTurn())).rejects.toThrow(reason);
+      expect(created).toEqual([]);
+    });
   });
 
   it.each([

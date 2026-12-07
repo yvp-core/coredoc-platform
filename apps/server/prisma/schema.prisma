@@ -1730,8 +1730,11 @@ model CloudAgentRun {
   id                     String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   workspaceId            String    @map("workspace_id") @db.Uuid
   /// The immutable Jira issue id is the identity; the key changes when an issue moves.
-  jiraIssueId            String    @map("jira_issue_id") @db.VarChar(64)
-  issueKey               String    @map("issue_key") @db.VarChar(64)
+  /// Both are null while a run started from an input has no issue attached yet.
+  jiraIssueId            String?   @map("jira_issue_id") @db.VarChar(64)
+  issueKey               String?   @map("issue_key") @db.VarChar(64)
+  /// The values a run of a workflow with a declared input started with, by field name.
+  input                  Json?     @db.JsonB
   /// The issue's summary when the run was created, cut to the column; null on runs created before it was kept.
   issueTitle             String?   @map("issue_title") @db.VarChar(255)
   /// The name a person gave the run, shown before the issue title; a rerun copies it, the Jira trigger leaves it null.

@@ -65,6 +65,8 @@ export class CloudAgentRunDeliveryService {
   }
 
   async assignment(run: CloudAgentRun): Promise<Pick<TurnAssignment, 'repositories' | 'delivery'>> {
+    const { issueKey } = run;
+    if (issueKey === null) throw new Error(`Run ${run.id} has no issue to deliver pull requests for`);
     const stored = new Map(runRepositories(run).map((repository) => [repository.key, repository]));
     const repositories = (await this.implement.repositoriesFor(run, finalPhase(workflowOf(run)))).filter(
       (repository) => stored.get(repository.key)?.touched,
@@ -86,8 +88,8 @@ export class CloudAgentRunDeliveryService {
           return {
             key: repository.key,
             ...assemblePullRequest({
-              issueKey: run.issueKey,
-              specTitle: spec?.title ?? run.issueKey,
+              issueKey,
+              specTitle: spec?.title ?? issueKey,
               repository: repository.key,
               summary: result?.repositories.find((entry) => entry.key === repository.key)?.summary ?? null,
               mergeOrder,

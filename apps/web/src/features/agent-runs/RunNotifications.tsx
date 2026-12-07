@@ -4,7 +4,7 @@ import { Bell } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { agentRunsQueryOptions } from '@/api/queries/agent-runs';
-import { statusLabel } from './agent-run-presentation.js';
+import { runName, statusLabel } from './agent-run-presentation.js';
 import type { AgentRun } from './types.js';
 
 const WAITING = new Set(['awaiting_answer', 'awaiting_scope_acceptance']);
@@ -57,7 +57,7 @@ export function RunNotifications({ wsId, slug, userId }: { wsId: string; slug: s
       if (document.visibilityState === 'visible' && location.pathname.includes(run.id)) continue;
       // The tag collapses the same notification raised by several open tabs.
       const notification = new Notification(
-        `${run.issueKey}: ${statusLabel(run.status, undefined, run.workflow).toLowerCase()}`,
+        `${run.issueKey ?? runName(run)}: ${statusLabel(run.status, undefined, run.workflow).toLowerCase()}`,
         {
           body: 'An agent run is waiting for you.',
           tag: `${run.id}:${run.status}`,

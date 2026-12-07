@@ -22,6 +22,7 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import {
+  runName,
   runnerRefusalText,
   statusLabel,
   statusTone,
@@ -47,6 +48,7 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [issueKey, setIssueKey] = useState('');
+  const [inputValues, setInputValues] = useState<Record<string, string>>({});
   const [repositories, setRepositories] = useState('');
   const [notes, setNotes] = useState('');
   const [title, setTitle] = useState('');
@@ -55,6 +57,16 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
   const startable = (workflows.data ?? []).filter((workflow) => workflow.startable);
   const workflow = startable.find(({ id }) => id === chosen) ?? (startable.length === 1 ? startable[0] : undefined);
   const usesRepositories = workflow?.repositories !== 'none';
+  // A workflow with a declared input starts from it; its agent finds or creates the issue.
+  const inputFields = workflow?.input?.fields;
+  const input = Object.fromEntries(
+    (inputFields ?? [])
+      .map(({ name }) => [name, (inputValues[name] ?? '').trim()] as const)
+      .filter(([, value]) => value !== ''),
+  );
+  const ready = inputFields
+    ? inputFields.every(({ name, required }) => !required || name in input)
+    : issueKey.trim() !== '';
   const mutation = useMutation({
     mutationFn: startAgentRun,
     onSuccess: (run) => {
@@ -78,12 +90,12 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
               .filter(Boolean);
             const trimmedNotes = notes.trim();
             const trimmedTitle = title.trim();
-            if (key && workflow) {
+            if (ready && workflow) {
               askForRunNotifications();
               mutation.mutate({
                 wsId,
                 workflow: workflow.id,
-                issueKey: key,
+                ...(inputFields ? { input } : { issueKey: key }),
                 ...(usesRepositories && repositoryKeys.length ? { repositoryKeys } : {}),
                 ...(trimmedNotes ? { notes: trimmedNotes } : {}),
                 ...(trimmedTitle ? { displayTitle: trimmedTitle } : {}),
@@ -108,15 +120,31 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
               ))}
             </Select>
           </div>
-          <div className="flex min-w-[200px] flex-col gap-1.5">
-            <Label htmlFor="agent-run-issue">Jira issue key</Label>
-            <Input
-              id="agent-run-issue"
-              value={issueKey}
-              placeholder="PROJ-123"
-              onChange={(event) => setIssueKey(event.target.value)}
-            />
-          </div>
+          {inputFields ? (
+            inputFields.map(({ name, type, label, required }) => (
+              <div key={name} className="flex min-w-[240px] flex-col gap-1.5">
+                <Label htmlFor={`agent-run-input-${name}`}>{required ? label : `${label} (optional)`}</Label>
+                <Input
+                  id={`agent-run-input-${name}`}
+                  type={type === 'url' ? 'url' : 'text'}
+                  value={inputValues[name] ?? ''}
+                  maxLength={type === 'url' ? 2048 : 2000}
+                  placeholder={type === 'url' ? 'https://' : undefined}
+                  onChange={(event) => setInputValues((values) => ({ ...values, [name]: event.target.value }))}
+                />
+              </div>
+            ))
+          ) : (
+            <div className="flex min-w-[200px] flex-col gap-1.5">
+              <Label htmlFor="agent-run-issue">Jira issue key</Label>
+              <Input
+                id="agent-run-issue"
+                value={issueKey}
+                placeholder="PROJ-123"
+                onChange={(event) => setIssueKey(event.target.value)}
+              />
+            </div>
+          )}
           <div className="flex min-w-[240px] flex-col gap-1.5">
             <Label htmlFor="agent-run-title">Title (optional)</Label>
             <Input
@@ -149,7 +177,7 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
               onChange={(event) => setNotes(event.target.value)}
             />
           </div>
-          <Button type="submit" disabled={mutation.isPending || issueKey.trim() === '' || !workflow}>
+          <Button type="submit" disabled={mutation.isPending || !ready || !workflow}>
             {mutation.isPending ? 'Starting…' : 'Start run'}
           </Button>
         </form>
@@ -269,11 +297,11 @@ export function WorkspaceAgentRuns() {
                               <Link
                                 to="/w/$slug/agent-runs/$runId"
                                 params={{ slug, runId: run.id }}
-                                className="font-mono text-ink-1 hover:underline"
+                                className={`${run.issueKey ? 'font-mono ' : ''}text-ink-1 hover:underline`}
                               >
-                                {run.issueKey}
+                                {run.issueKey ?? runName(run)}
                               </Link>
-                              {run.displayTitle && (
+                              {run.issueKey && run.displayTitle && (
                                 <span
                                   title={run.displayTitle}
                                   className="ml-2 inline-block max-w-[240px] truncate align-bottom text-[12.5px] text-ink-3"

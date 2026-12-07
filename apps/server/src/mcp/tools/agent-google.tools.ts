@@ -165,7 +165,7 @@ export class AgentGoogleTools {
     name: 'search_files',
     annotations: toolAnnotations('search_files'),
     description:
-      'List files of the shared drive whose name contains the query, or that are directly in a folder, or both: id, name, type, parents and modified time, 100 at most.',
+      'List files of the shared drive whose name contains the query, or the files directly in a folder, or both: id, name, type, parents and modified time, 100 at most. The folder may be outside the shared drive when it is shared with the service account. A shortcut carries `shortcutDetails.targetId`, the file it points at.',
     parameters: SearchFilesSchema,
   })
   async searchFiles(args: unknown, _context: Context, request: Request) {

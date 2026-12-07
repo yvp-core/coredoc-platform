@@ -194,13 +194,19 @@ export class AgentGoogle {
     return { comments, complete: false };
   }
 
-  /** One page of the shared drive's files, not trashed; `complete` is false when more match. */
+  /**
+   * One page of files, not trashed; `complete` is false when more match. Without a folder it searches the shared
+   * drive only. With a folder it lists that folder's direct children, also when the folder is outside the shared
+   * drive: Google answers only for folders shared with the service account, the same rule as for reading a file.
+   * A shortcut is listed with its target, so the caller can open the file it points at.
+   */
   async search(
     name: string | undefined,
     parent: DriveFile | undefined,
   ): Promise<{ files: unknown[]; complete: boolean }> {
-    if (parent && !parent.inSharedDrive) {
-      throw new GoogleRefusal(`search_files lists only the shared drive, and ${parent.id} is outside it`);
+    const outside = parent !== undefined && !parent.inSharedDrive;
+    if (outside && parent.mimeType !== GOOGLE_FOLDER) {
+      throw new GoogleRefusal(`search_files lists a folder, and ${parent.id} is a ${parent.mimeType}`);
     }
     const clauses = [
       'trashed = false',
@@ -211,13 +217,12 @@ export class AgentGoogle {
       await this.json(
         'GET',
         `${DRIVE}/files?${query({
-          corpora: 'drive',
-          driveId: this.sharedDriveId(),
+          ...(outside ? { corpora: 'allDrives' } : { corpora: 'drive', driveId: this.sharedDriveId() }),
           includeItemsFromAllDrives: 'true',
           supportsAllDrives: 'true',
           q: clauses.join(' and '),
           pageSize: '100',
-          fields: 'nextPageToken,files(id,name,mimeType,parents,modifiedTime)',
+          fields: 'nextPageToken,files(id,name,mimeType,parents,modifiedTime,shortcutDetails(targetId,targetMimeType))',
         })}`,
       ),
     );

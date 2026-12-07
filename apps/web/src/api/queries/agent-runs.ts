@@ -86,7 +86,8 @@ export const agentRunWorkflowsQueryOptions = (wsId: string) =>
 export function startAgentRun(params: {
   wsId: string;
   workflow: string;
-  issueKey: string;
+  issueKey?: string;
+  input?: Record<string, string>;
   repositoryKeys?: string[];
   notes?: string;
   displayTitle?: string;

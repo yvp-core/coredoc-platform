@@ -111,6 +111,8 @@ export enum RunEventCode {
   RepositoryAdded = 'repository_added',
   RepositoryDeclined = 'repository_declined',
   Continued = 'continued',
+  IssueAttached = 'issue_attached',
+  IssueCreated = 'issue_created',
 }
 
 /** Agent event types come from the runner contract. */

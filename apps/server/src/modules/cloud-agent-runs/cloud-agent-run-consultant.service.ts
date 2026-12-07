@@ -1,7 +1,7 @@
 import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { RepositoryMode } from '@coredoc/core/agent-runner';
 import { PrismaService } from '../../database/prisma.service.js';
-import type { CloudAgentRunQuestion, Prisma } from '../../generated/prisma/client.js';
+import type { CloudAgentRun, CloudAgentRunQuestion, Prisma } from '../../generated/prisma/client.js';
 import {
   CloudAgentRunQuestionService,
   consultantIndexes,
@@ -26,7 +26,7 @@ import {
   QuestionState,
 } from './run-states.js';
 import { lockRun } from './run-transitions.js';
-import { usesRepositories } from './run-workflow.js';
+import { usesRepositories, workflowOf } from './run-workflow.js';
 
 /** Only runs whose workflow works on no repository; the shape is the run's copy from its start. */
 const NO_REPOSITORY: Prisma.CloudAgentRunWhereInput = {
@@ -48,21 +48,24 @@ const VISIBLE_RECORDS = {
   state: { in: VISIBLE_STATES },
 } satisfies Prisma.CloudAgentRunQuestionWhereInput;
 
-const RUN_FIELDS = { id: true, displayTitle: true, issueTitle: true, createdAt: true, updatedAt: true } as const;
+const RUN_FIELDS = {
+  id: true,
+  displayTitle: true,
+  issueTitle: true,
+  issueKey: true,
+  workflowShape: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
 
-type ConsultantRunRow = {
-  id: string;
-  displayTitle: string | null;
-  issueTitle: string | null;
-  createdAt: Date;
-  updatedAt: Date;
-};
+type ConsultantRunRow = Pick<CloudAgentRun, keyof typeof RUN_FIELDS>;
 
 /** What a consultant may see of a run: its name and times, never its issue, repositories or spend. */
 function projectRun(run: ConsultantRunRow) {
   return {
     id: run.id,
-    name: run.displayTitle ?? run.issueTitle,
+    // A run without an issue has no issue title to fall back to, so it goes by its workflow.
+    name: run.displayTitle ?? run.issueTitle ?? (run.issueKey === null ? workflowOf(run).title : null),
     createdAt: run.createdAt.toISOString(),
     updatedAt: run.updatedAt.toISOString(),
   };

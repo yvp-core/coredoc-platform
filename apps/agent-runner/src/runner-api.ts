@@ -1,5 +1,8 @@
 import { setTimeout } from 'node:timers/promises';
 import {
+  type AttachIssueRequest,
+  type AttachIssueResponse,
+  AttachIssueResponseSchema,
   type ClaimRequest,
   type CompleteTurnRequest,
   CompleteTurnResponseSchema,
@@ -25,6 +28,9 @@ import {
   type RunnerStartupProblem,
   RunnerStartupProblemResponseSchema,
   type RunnerVersions,
+  type SetRunTitleRequest,
+  type SetRunTitleResponse,
+  SetRunTitleResponseSchema,
   type SubmitResultRequest,
   type SubmitResultResponse,
   SubmitResultResponseSchema,
@@ -144,6 +150,18 @@ export class RunnerApiClient {
   async requestRepo(turn: TurnRef, request: RequestRepoRequest): Promise<RequestRepoResponse> {
     const response = await this.send('POST', `/turns/${turn.turnId}/request-repo`, request, turn, 'unapplied-only');
     return RequestRepoResponseSchema.parse(await this.json(response));
+  }
+
+  /** Attaching the issue the run already has is a no-op. */
+  async attachIssue(turn: TurnRef, request: AttachIssueRequest): Promise<AttachIssueResponse> {
+    const response = await this.send('POST', `/turns/${turn.turnId}/attach-issue`, request, turn, 'idempotent');
+    return AttachIssueResponseSchema.parse(await this.json(response));
+  }
+
+  /** A repeat finds the title set and keeps it. */
+  async setRunTitle(turn: TurnRef, request: SetRunTitleRequest): Promise<SetRunTitleResponse> {
+    const response = await this.send('POST', `/turns/${turn.turnId}/title`, request, turn, 'idempotent');
+    return SetRunTitleResponseSchema.parse(await this.json(response));
   }
 
   async reserveBranch(turn: TurnRef, request: ReserveBranchRequest): Promise<void> {

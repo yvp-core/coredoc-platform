@@ -202,7 +202,7 @@ export class CloudAgentRunActivityService {
         HttpStatus.PAYLOAD_TOO_LARGE,
       );
     }
-    const name = run.issueKey.replace(/[^A-Za-z0-9._-]/g, '_');
+    const name = (run.issueKey ?? `run-${runId.slice(0, 8)}`).replace(/[^A-Za-z0-9._-]/g, '_');
     const redacted = redactTranscript();
     // Ending or destroying the download releases the archive (see findTranscript).
     pipeline(found.stream, redacted).catch(() => undefined);

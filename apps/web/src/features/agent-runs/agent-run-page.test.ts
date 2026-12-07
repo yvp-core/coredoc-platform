@@ -13,6 +13,7 @@ function run(overrides: Partial<AgentRunDetail> = {}): AgentRunDetail {
   return {
     id: 'r1',
     issueKey: 'PROJ-7',
+    input: null,
     displayTitle: null,
     workflow: {
       id: 'default',

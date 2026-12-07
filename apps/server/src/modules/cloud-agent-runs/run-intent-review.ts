@@ -50,10 +50,13 @@ export function parseProposedIntentReview(raw: unknown): { review: ProposedInten
 }
 
 export function intentReviewInput(
-  run: { id: string; jiraIssueId: string; issueKey: string },
+  run: { id: string; jiraIssueId: string | null; issueKey: string | null },
   version: number,
   review: ProposedIntentReview,
 ): ReviewIntentItemsInput {
+  if (run.jiraIssueId === null || run.issueKey === null) {
+    throw new Error(`Run ${run.id} has no issue to review intent for`);
+  }
   return {
     idempotencyKey: reviewKey(run.id, version),
     authorizingSource: review.authorizingSource,

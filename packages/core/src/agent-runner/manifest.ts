@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   DEFAULT_WORKFLOW_SHAPE,
   DeliveryKind,
+  MAX_WORKFLOW_INPUT_FIELDS,
   MAX_WORKFLOWS,
   PHASE_EFFORTS,
   type PhaseEffort,
@@ -13,7 +14,9 @@ import {
   RepositoryMode,
   TurnKind,
   WORKFLOW_ID_PATTERN,
+  WORKFLOW_INPUT_FIELD,
   WORKFLOW_LABEL_FIELDS,
+  type WorkflowInput,
   type WorkflowLabels,
   type WorkflowShape,
   withoutEmptyLabels,
@@ -140,6 +143,9 @@ const WorkflowSchema = z.strictObject({
     .min(1)
     .max(8),
   labels: z.strictObject(WORKFLOW_LABEL_FIELDS).transform(withoutEmptyLabels).optional(),
+  input: z
+    .strictObject({ fields: z.array(z.strictObject(WORKFLOW_INPUT_FIELD)).min(1).max(MAX_WORKFLOW_INPUT_FIELDS) })
+    .optional(),
 });
 
 const ManifestV2Schema = z.strictObject({
@@ -171,6 +177,8 @@ export interface ResolvedWorkflow {
   mcpServers: WorkflowMcpServers;
   phases: WorkflowPhase[];
   labels?: WorkflowLabels;
+  /** What a run of the workflow takes at start in place of an issue. */
+  input?: WorkflowInput;
 }
 
 export interface ResolvedManifest {
@@ -222,6 +230,11 @@ function workflowProblems(id: string, workflow: z.infer<typeof WorkflowSchema>):
       problems.push(`${id}: phase ${phase.id} is not the last one, so it must have gate "acceptance"`);
     }
   });
+  const fields = (workflow.input?.fields ?? []).map((field) => field.name);
+  if (new Set(fields).size !== fields.length) problems.push(`${id}: input field names must be unique`);
+  if (workflow.input && workflow.repositories !== RepositoryMode.None) {
+    problems.push(`${id}: a workflow that takes an input cannot use repositories yet`);
+  }
   for (const family of ['jira', 'google'] as const) {
     if (workflow.tools[family].length > 0 && family in workflow.mcpServers) {
       problems.push(`${id}: mcpServers.${family} cannot be named while tools.${family} is granted`);
@@ -285,5 +298,6 @@ export function workflowShape(workflow: ResolvedWorkflow): WorkflowShape {
       ...(phaseEffort ? { effort: phaseEffort } : {}),
     })),
     ...(workflow.labels ? { labels: workflow.labels } : {}),
+    ...(workflow.input ? { input: workflow.input } : {}),
   };
 }

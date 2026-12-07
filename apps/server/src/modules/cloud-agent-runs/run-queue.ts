@@ -2,6 +2,7 @@
  * Every caller holds `lockCloudAgentRunCreation` for the workspace, so creation
  * and promotion see one consistent order across all processes.
  */
+import { randomUUID } from 'node:crypto';
 import type { WorkflowShape } from '@coredoc/core/agent-runner';
 import type { AgentRunSettings, CloudAgentRun, Prisma } from '../../generated/prisma/client.js';
 import { FAILURE_MESSAGES } from './failure-codes.js';
@@ -20,9 +21,11 @@ import { appendRunEvents, type Tx } from './run-store.js';
 import { firstPhase, issueStatusFor, newSessionIds } from './run-workflow.js';
 
 export interface NewRun {
-  jiraIssueId: string;
-  issueKey: string;
+  /** Null, with `issueKey`, for a run that starts from its workflow's input and attaches the issue later. */
+  jiraIssueId: string | null;
+  issueKey: string | null;
   issueTitle: string | null;
+  input?: Record<string, string> | null;
   /** Set by the person who starts the run; a rerun copies it, the Jira trigger leaves it out. */
   displayTitle?: string | null;
   jiraConnectorId: string | null;
@@ -42,6 +45,11 @@ export interface NewRun {
 
 const ISSUE_TITLE_MAX_CHARS = 255;
 
+/** An issue's summary cut to the column, by code point. */
+export function issueTitleColumn(title: string | null): string | null {
+  return title ? [...title].slice(0, ISSUE_TITLE_MAX_CHARS).join('') : null;
+}
+
 function runBranch(issueKey: string, ordinal: number): string {
   return ordinal === 1 ? `coredoc/${issueKey}` : `coredoc/${issueKey}-${ordinal}`;
 }
@@ -54,14 +62,19 @@ export async function createRun(
   input: NewRun,
   at: Date,
 ): Promise<CloudAgentRun> {
-  const ordinal = (await tx.cloudAgentRun.count({ where: { workspaceId, jiraIssueId: input.jiraIssueId } })) + 1;
+  const { jiraIssueId, issueKey } = input;
+  // Without an issue there is nothing to count runs by or to name the branch after; attaching one sets the ordinal.
+  const id = issueKey === null ? randomUUID() : undefined;
+  const ordinal =
+    jiraIssueId === null ? 1 : (await tx.cloudAgentRun.count({ where: { workspaceId, jiraIssueId } })) + 1;
   const status = input.failure ? RunStatus.Failed : RunStatus.Queued;
   const run = await tx.cloudAgentRun.create({
     data: {
+      ...(id ? { id } : {}),
       workspaceId,
       jiraIssueId: input.jiraIssueId,
       issueKey: input.issueKey,
-      issueTitle: input.issueTitle ? [...input.issueTitle].slice(0, ISSUE_TITLE_MAX_CHARS).join('') : null,
+      issueTitle: issueTitleColumn(input.issueTitle),
       displayTitle: input.displayTitle ?? null,
       jiraConnectorId: input.jiraConnectorId,
       trigger: input.trigger,
@@ -79,8 +92,9 @@ export async function createRun(
       model: settings.model,
       seeds: input.seeds,
       notes: input.notes ?? null,
+      ...(input.input ? { input: input.input } : {}),
       runOrdinal: ordinal,
-      branch: runBranch(input.issueKey, ordinal),
+      branch: id ? `coredoc/run-${id.slice(0, 8)}` : runBranch(issueKey!, ordinal),
       maxSpendUsd: settings.maxSpendUsd,
       maxActiveSeconds: settings.maxActiveSeconds,
       waitingLimitSeconds: settings.waitingLimitSeconds,
@@ -134,9 +148,17 @@ export async function promoteQueuedRuns(
     where: { workspaceId, status: RunStatus.Queued },
     orderBy: [{ queuedAt: 'asc' }, { id: 'asc' }],
     take: free,
-    select: { id: true, jiraOutcome: true, phase: true, continuations: true, startedAt: true, workflow: true },
+    select: {
+      id: true,
+      jiraIssueId: true,
+      jiraOutcome: true,
+      phase: true,
+      continuations: true,
+      startedAt: true,
+      workflow: true,
+    },
   });
-  for (const { id, jiraOutcome, phase, continuations, startedAt, workflow } of queued) {
+  for (const { id, jiraIssueId, jiraOutcome, phase, continuations, startedAt, workflow } of queued) {
     const status = activeStatusOf(phase);
     await tx.cloudAgentRun.update({
       where: { id },
@@ -147,7 +169,8 @@ export async function promoteQueuedRuns(
         jiraOutcome: queueStatusTransition(
           jiraOutcomeOf({ jiraOutcome }),
           StatusEvent.Started,
-          issueStatusFor(settings, workflow, settings.startedStatus),
+          // A run without an issue has nothing to move yet.
+          jiraIssueId === null ? null : issueStatusFor(settings, workflow, settings.startedStatus),
           at,
         ) as unknown as Prisma.InputJsonObject,
       },

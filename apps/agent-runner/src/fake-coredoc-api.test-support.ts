@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
+  AttachIssueRequestSchema,
   ClaimRequestSchema,
   type CompleteTurnRequest,
   CompleteTurnRequestSchema,
@@ -22,6 +23,7 @@ import {
   type RunnerStartupProblem,
   RunnerStartupProblemSchema,
   ScopeAcceptancePolicy,
+  SetRunTitleRequestSchema,
   type SubmitResult,
   SubmitResultRequestSchema,
   type TurnAssignment,
@@ -39,6 +41,7 @@ export function assignment(overrides: Partial<TurnAssignment> = {}): TurnAssignm
     run: {
       id: randomUUID(),
       issueKey: 'PROJ-1',
+      input: null,
       questionsPolicy: QuestionsPolicy.Pause,
       scopeAcceptancePolicy: ScopeAcceptancePolicy.Required,
       model: null,
@@ -84,6 +87,14 @@ export class FakeCoredocApi {
   questionState: 'open' | 'auto_answered' | 'refused' = 'open';
   /** Errors the next proposal gets back, once. */
   proposalErrors: string[] = [];
+  /** Issue keys attached, in order. */
+  readonly attached: string[] = [];
+  /** Errors the next attach_issue gets back, once. */
+  attachErrors: string[] = [];
+  /** Titles asked for, in order. */
+  readonly titles: string[] = [];
+  /** The title a person already gave the run, which every set_run_title answers with. */
+  keptTitle: string | null = null;
   readonly repoRequests: RequestRepo[] = [];
   repoAnswer: (request: RequestRepo) => Omit<RequestRepoResponse, 'stop'> = () => ({
     state: 'rejected',
@@ -145,7 +156,7 @@ export class FakeCoredocApi {
 
     const match = path.match(
       new RegExp(
-        `^${prefix}/turns/([^/]+)/(heartbeat|events|complete|propose-scope|submit-result|request-repo|branches|questions|archive)$`,
+        `^${prefix}/turns/([^/]+)/(heartbeat|events|complete|propose-scope|submit-result|request-repo|attach-issue|title|branches|questions|archive)$`,
       ),
     );
     if (!match) return reply(404, { message: 'not found' });
@@ -210,6 +221,21 @@ export class FakeCoredocApi {
         const request = RequestRepoRequestSchema.parse(body);
         this.repoRequests.push(request);
         return reply(200, { ...this.repoAnswer(request), stop: false });
+      }
+      case 'attach-issue': {
+        const { issueKey } = AttachIssueRequestSchema.parse(body);
+        if (this.attachErrors.length) {
+          const errors = this.attachErrors;
+          this.attachErrors = [];
+          return reply(200, { accepted: false, errors, stop: false });
+        }
+        this.attached.push(issueKey);
+        return reply(200, { accepted: true, issueKey, stop: false });
+      }
+      case 'title': {
+        const { title } = SetRunTitleRequestSchema.parse(body);
+        this.titles.push(title);
+        return reply(200, { accepted: true, title: this.keptTitle ?? title, stop: false });
       }
       case 'branches': {
         const { repository } = ReserveBranchRequestSchema.parse(body);

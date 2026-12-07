@@ -69,10 +69,11 @@ export const COREDOC_TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   read_file_content: ToolAccess.Read,
   search_files: ToolAccess.Read,
 
-  // Agent-run writes to Google and to the run's own Jira issue.
+  // Agent-run writes to Google, to the run's own Jira issue, and the issue a run from an input creates.
   append_values: ToolAccess.Write,
   create_file: ToolAccess.Write,
   jira_create_child_issue: ToolAccess.Write,
+  jira_create_issue: ToolAccess.Write,
   jira_update_issue: ToolAccess.Write,
   trash_file: ToolAccess.Write,
   update_doc: ToolAccess.Write,

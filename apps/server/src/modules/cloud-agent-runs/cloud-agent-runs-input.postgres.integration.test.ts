@@ -1,0 +1,692 @@
+import { seedMembers } from '../../database/seed-members.test-support.js';
+import '../../config/load-env.js';
+import { randomBytes } from 'node:crypto';
+import type { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import request, { type Response } from 'supertest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  DeliveryKind,
+  PhaseGate,
+  RepositoryMode,
+  RUNNER_LEASE_HEADER,
+  RUNNER_PROTOCOL_VERSION,
+  type WorkflowShape,
+} from '@coredoc/core/agent-runner';
+import { AuthService } from '../../auth/auth.service.js';
+import { STORAGE_CONFIG, configFromEnv } from '../../config/app-config.js';
+import { ControlPlaneService } from '../../database/control-plane.service.js';
+import { buildPrismaAdapter } from '../../database/create-prisma-client.js';
+import { encrypt } from '../../database/encryption.js';
+import { PrismaService } from '../../database/prisma.service.js';
+import { PrismaClient } from '../../generated/prisma/client.js';
+import { GITHUB_CLIENT_FACTORY } from '../delivery/github-importer.service.js';
+import { JIRA_CLIENT_FACTORY } from '../delivery/jira-importer.service.js';
+import { TokensController } from '../tokens/tokens.controller.js';
+import { TokensService } from '../tokens/tokens.service.js';
+import { CLOUD_AGENT_RUN_ARCHIVE_STORE } from './cloud-agent-run-archive.store.js';
+import { CloudAgentRunSweep } from './cloud-agent-run-sweep.service.js';
+import { CloudAgentRunnerController } from './cloud-agent-runner.controller.js';
+import { CloudAgentRunsController } from './cloud-agent-runs.controller.js';
+import {
+  CLOUD_AGENT_RUNS_CLOCK,
+  CLOUD_AGENT_RUNS_RETRY_DELAY,
+  cloudAgentRunsCoreProviders,
+} from './cloud-agent-runs.module.js';
+import {
+  advertising,
+  FakeGithubPulls,
+  FakeJira,
+  InMemoryArchiveStore,
+  paragraphDoc,
+  setAgentRunsEnabled,
+} from './cloud-agent-runs.test-support.js';
+import { RUNNER_RATE_LIMIT } from './runner-rate-limit.guard.js';
+
+const TEST_DATABASE_URL = process.env.CLOUD_AGENT_RUNS_TEST_DATABASE_URL ?? '';
+const RUN = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6)}`;
+const ADMIN = { id: `${RUN}-admin`, email: 'admin@example.com' };
+const MEMBER = { id: `${RUN}-member`, email: 'member@example.com' };
+
+const PHASES = [
+  { id: 'find', gate: PhaseGate.Acceptance },
+  { id: 'report', gate: PhaseGate.None },
+];
+
+/** Starts from a link, with an optional comment; no repositories, nothing delivered. */
+const FROM_LINK: WorkflowShape = {
+  id: 'from-link',
+  title: 'Link to proposal',
+  repositories: RepositoryMode.None,
+  delivery: DeliveryKind.None,
+  tools: { jira: [], google: [], intent: [] },
+  phases: PHASES,
+  input: {
+    fields: [
+      { name: 'link', type: 'url', label: 'Source link', required: true },
+      { name: 'comment', type: 'text', label: 'Comment', required: false },
+    ],
+  },
+};
+
+/** The same kind of workflow without a declared input: it starts from an issue, as every workflow did. */
+const FROM_ISSUE: WorkflowShape = { ...FROM_LINK, id: 'from-issue', title: 'Issue to proposal', input: undefined };
+
+/** One phase, which is both the first and the final one. */
+const ONE_PHASE: WorkflowShape = {
+  ...FROM_LINK,
+  id: 'link-report',
+  title: 'Link to report',
+  phases: [{ id: 'report', gate: PhaseGate.None }],
+};
+
+const LINK = 'https://docs.example.com/proposal';
+
+interface Runner {
+  token: string;
+  versions: ReturnType<typeof advertising>;
+}
+type Turn = { id: string; lease: string; runner: Runner; body: Response['body'] };
+
+describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (PostgreSQL integration)', () => {
+  let prisma: PrismaClient;
+  let pool: ReturnType<typeof buildPrismaAdapter>;
+  let previousDatabaseUrl: string | undefined;
+  let previousEncryptionKey: string | undefined;
+  let app: INestApplication;
+  let sweep: CloudAgentRunSweep;
+  let workspaceId: string;
+  let runner: Runner;
+  let issueSeed = 0;
+  let tokenSeed = 0;
+  const jira = new FakeJira();
+  const github = new FakeGithubPulls();
+  const now = new Date();
+
+  beforeAll(async () => {
+    previousDatabaseUrl = process.env.DATABASE_URL;
+    previousEncryptionKey = process.env.SERVER_ENCRYPTION_KEY;
+    process.env.DATABASE_URL = TEST_DATABASE_URL;
+    process.env.SERVER_ENCRYPTION_KEY = randomBytes(32).toString('hex');
+    pool = buildPrismaAdapter();
+    prisma = new PrismaClient({ adapter: pool?.adapter } as never);
+    await prisma.$connect();
+
+    const workspace = await prisma.workspace.create({
+      data: { name: `cari-${RUN}`, slug: `cari-${RUN}`, deliveryEnabled: true },
+    });
+    workspaceId = workspace.id;
+    await seedMembers(prisma, [
+      { workspaceId, userId: ADMIN.id, email: ADMIN.email, role: 'admin' },
+      { workspaceId, userId: MEMBER.id, email: MEMBER.email, role: 'member' },
+    ]);
+    const jiraConnector = await prisma.deliveryConnector.create({
+      data: {
+        workspaceId,
+        provider: 'jira',
+        displayName: 'Jira',
+        baseUrl: 'https://example.atlassian.net',
+        credentialsEncrypted: encrypt(JSON.stringify({ email: 'bot@example.com', apiToken: 'jira-token' })),
+        config: { projects: ['PROJ'] },
+      },
+    });
+    await prisma.deliveryConnector.create({
+      data: {
+        workspaceId,
+        provider: 'github',
+        displayName: 'GitHub',
+        credentialsEncrypted: encrypt('ghp_read_only'),
+        config: { repos: [] },
+      },
+    });
+    await prisma.deliveryStatusMap.createMany({
+      data: [
+        { workspaceId, connectorId: jiraConnector.id, statusRaw: 'To Do', lifecycle: null },
+        { workspaceId, connectorId: jiraConnector.id, statusRaw: 'In Progress', lifecycle: 'active' },
+        { workspaceId, connectorId: jiraConnector.id, statusRaw: 'Done', lifecycle: 'completed' },
+      ],
+    });
+
+    const users = new Map([ADMIN, MEMBER].map((user) => [user.id, user]));
+    const storage = configFromEnv().storage;
+    const moduleRef = await Test.createTestingModule({
+      controllers: [CloudAgentRunsController, CloudAgentRunnerController, TokensController],
+      providers: [
+        { provide: PrismaService, useValue: prisma as unknown as PrismaService },
+        ControlPlaneService,
+        TokensService,
+        ...cloudAgentRunsCoreProviders,
+        { provide: CLOUD_AGENT_RUNS_CLOCK, useValue: () => now },
+        { provide: CLOUD_AGENT_RUNS_RETRY_DELAY, useValue: () => 0 },
+        { provide: JIRA_CLIENT_FACTORY, useValue: () => jira.client() },
+        { provide: GITHUB_CLIENT_FACTORY, useValue: () => github.client() },
+        { provide: CLOUD_AGENT_RUN_ARCHIVE_STORE, useValue: new InMemoryArchiveStore() },
+        { provide: RUNNER_RATE_LIMIT, useValue: { burst: 10_000, refillPerSec: 100 } },
+        { provide: STORAGE_CONFIG, useValue: { ...storage, r2: { ...storage.r2, endpoint: 'https://r2.example' } } },
+        {
+          provide: AuthService,
+          useValue: {
+            async verifyAccessToken(token: string) {
+              const user = users.get(token.replace(/^jwt:/, ''));
+              if (!user) throw new Error('unknown test user');
+              return user;
+            },
+          },
+        },
+      ],
+    }).compile();
+
+    app = moduleRef.createNestApplication<NestExpressApplication>({ rawBody: true });
+    app.setGlobalPrefix('api/v1');
+    await app.init();
+    await app.listen(0, '127.0.0.1');
+    sweep = moduleRef.get(CloudAgentRunSweep);
+
+    await setAgentRunsEnabled(prisma, workspaceId);
+    // Every status an issue's run would move its issue to, so a Jira call for a run without one would show.
+    await api()
+      .put(`${runsBase()}/settings`)
+      .set('Authorization', human(ADMIN))
+      .send({
+        takeOverOwnership: true,
+        maxStartedRuns: 50,
+        startedStatus: 'In Progress',
+        failedStatus: 'Blocked',
+        cancelledStatus: 'Won’t Do',
+      })
+      .expect(200);
+    runner = await advertise([FROM_LINK, FROM_ISSUE, ONE_PHASE]);
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    if (workspaceId) await prisma.workspace.delete({ where: { id: workspaceId } }).catch(() => undefined);
+    await prisma.$disconnect();
+    if (pool?.pool) await pool.pool.end();
+    if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previousDatabaseUrl;
+    if (previousEncryptionKey === undefined) delete process.env.SERVER_ENCRYPTION_KEY;
+    else process.env.SERVER_ENCRYPTION_KEY = previousEncryptionKey;
+  });
+
+  beforeEach(async () => {
+    await prisma.cloudAgentRunTurn.updateMany({
+      where: { workspaceId, state: { in: ['queued', 'claimed'] } },
+      data: { state: 'abandoned' },
+    });
+    await prisma.cloudAgentRun.updateMany({
+      where: { workspaceId, status: { notIn: ['done', 'failed', 'cancelled'] } },
+      data: { status: 'cancelled' },
+    });
+    await sweep.tick();
+  });
+
+  const api = () => request(app.getHttpServer());
+  const human = (user: { id: string }) => `Bearer jwt:${user.id}`;
+  const runsBase = () => `/api/v1/workspaces/${workspaceId}/cloud-agent-runs`;
+  const runnerBase = () => `/api/v1/workspaces/${workspaceId}/agent-runner`;
+
+  const claim = (as: Runner) =>
+    api()
+      .post(`${runnerBase()}/claim`)
+      .set('Authorization', `Bearer ${as.token}`)
+      .send({ protocolVersion: RUNNER_PROTOCOL_VERSION, versions: as.versions });
+
+  /** A runner token whose first claim, with nothing queued for it, advertises the workflows. */
+  async function advertise(workflows: WorkflowShape[]): Promise<Runner> {
+    tokenSeed += 1;
+    const minted = await api()
+      .post(`/api/v1/workspaces/${workspaceId}/tokens`)
+      .set('Authorization', human(ADMIN))
+      .send({ name: `input-runner-${tokenSeed}`, scope: 'agent-runner' })
+      .expect(201);
+    const made = { token: minted.body.token as string, versions: advertising({ runner: '0.0.1-test' }, workflows) };
+    await claim(made).expect(204);
+    return made;
+  }
+
+  async function claimTurn(as: Runner = runner): Promise<Turn> {
+    const res = await claim(as).expect(200);
+    return { id: res.body.turn.id as string, lease: res.body.lease.token as string, runner: as, body: res.body };
+  }
+
+  const fail = (turn: Turn) =>
+    api()
+      .post(`${runnerBase()}/turns/${turn.id}/complete`)
+      .set('Authorization', `Bearer ${turn.runner.token}`)
+      .set(RUNNER_LEASE_HEADER, turn.lease)
+      .send({
+        outcome: { kind: 'failed', code: 'agent_error', reason: 'boom' },
+        spend: { costUsd: 0.5, sdkTurns: 4 },
+        versions: turn.runner.versions,
+        repositories: [],
+        deliveries: [],
+      });
+
+  const complete = (turn: Turn) =>
+    api()
+      .post(`${runnerBase()}/turns/${turn.id}/complete`)
+      .set('Authorization', `Bearer ${turn.runner.token}`)
+      .set(RUNNER_LEASE_HEADER, turn.lease)
+      .send({
+        outcome: { kind: 'ended' },
+        spend: { costUsd: 0.5, sdkTurns: 4 },
+        versions: turn.runner.versions,
+        repositories: [],
+        deliveries: [],
+      });
+
+  const turnCall = (turn: Turn, action: string, body: Record<string, unknown>) =>
+    api()
+      .post(`${runnerBase()}/turns/${turn.id}/${action}`)
+      .set('Authorization', `Bearer ${turn.runner.token}`)
+      .set(RUNNER_LEASE_HEADER, turn.lease)
+      .send(body);
+
+  const PROPOSAL = { title: 'Proposal', summary: 'Drafted.', specMarkdown: '# Proposal\n', repositories: [] };
+
+  function newIssue(): string {
+    issueSeed += 1;
+    return jira.add({
+      key: `PROJ-${issueSeed}`,
+      summary: `Proposal ${issueSeed}`,
+      project: 'PROJ',
+      description: paragraphDoc('A proposal to write.'),
+    }).key;
+  }
+
+  const start = (body: Record<string, unknown>) =>
+    api().post(runsBase()).set('Authorization', human(MEMBER)).send(body);
+
+  const act = (runId: string, action: string, body: Record<string, unknown> = {}) =>
+    api().post(`${runsBase()}/${runId}/${action}`).set('Authorization', human(MEMBER)).send(body);
+
+  const detail = async (runId: string) =>
+    (await api().get(`${runsBase()}/${runId}`).set('Authorization', human(MEMBER)).expect(200)).body;
+
+  const runCount = () => prisma.cloudAgentRun.count({ where: { workspaceId } });
+
+  it('starts a run from the workflow’s input without an issue, and reads no issue for it', async () => {
+    const reads = jira.reads;
+
+    const { body: run } = await start({
+      workflow: 'from-link',
+      input: { link: ` ${LINK} `, comment: '' },
+    }).expect(201);
+
+    expect(run).toMatchObject({
+      issueKey: null,
+      issueUrl: null,
+      input: { link: LINK },
+      branch: `coredoc/run-${run.id.slice(0, 8)}`,
+      status: 'running',
+    });
+    const row = await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: run.id } });
+    expect(row).toMatchObject({ jiraIssueId: null, issueKey: null, runOrdinal: 1 });
+    expect(row.jiraOutcome).toEqual({});
+    expect(jira.reads).toBe(reads);
+    const listed = await api().get(runsBase()).set('Authorization', human(MEMBER)).expect(200);
+    expect(listed.body.runs.find((row: { id: string }) => row.id === run.id)).toMatchObject({
+      issueKey: null,
+      input: { link: LINK },
+    });
+  });
+
+  it('lets two runs without an issue be open at once', async () => {
+    const first = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    const second = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+
+    expect(second.body.id).not.toBe(first.body.id);
+    expect(second.body.branch).not.toBe(first.body.branch);
+    expect((await detail(first.body.id)).status).toBe('running');
+  });
+
+  it('hands the run to a runner with its input and no PRD', async () => {
+    const { body: run } = await start({ workflow: 'from-link', input: { link: LINK, comment: 'Second draft' } }).expect(
+      201,
+    );
+
+    const turn = await claimTurn();
+
+    expect(turn.body).toMatchObject({
+      run: { id: run.id, issueKey: null, input: { link: LINK, comment: 'Second draft' } },
+      workflow: { id: 'from-link', input: FROM_LINK.input },
+      turn: { kind: 'find' },
+      prd: null,
+    });
+  });
+
+  it('keeps a run without an issue from a runner that advertises its workflow without the input', async () => {
+    const { body: run } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    // A runner image from before inputs: the same workflow, no `input` in its shape.
+    const { input: _input, ...shapeBeforeInputs } = FROM_LINK;
+    const older = await advertise([shapeBeforeInputs]);
+    const queued = async (as: Runner) =>
+      (await api().get(`${runnerBase()}/queue`).set('Authorization', `Bearer ${as.token}`).expect(200)).body.queued;
+
+    try {
+      expect(await queued(older)).toBe(0);
+      await claim(older).expect(204);
+      expect(await queued(runner)).toBe(1);
+      expect((await claimTurn()).body.run.id).toBe(run.id);
+    } finally {
+      // Two shapes under one id make the workflow not startable, so the older runner goes before the next test.
+      await prisma.serviceToken.deleteMany({ where: { workspaceId, name: `input-runner-${tokenSeed}` } });
+    }
+  });
+
+  it.each([
+    { name: 'without a required field', input: { comment: 'Only a comment' }, message: 'input.link is required' },
+    {
+      name: 'with a link that is not http(s)',
+      input: { link: 'ftp://example.com/a' },
+      message: 'input.link must be an http(s) URL',
+    },
+    {
+      name: 'with a field the workflow does not declare',
+      input: { link: LINK, other: 'x' },
+      message: 'input.other is not a field of this workflow',
+    },
+    { name: 'with neither an issue nor an input', input: undefined, message: 'input.link is required' },
+  ])('refuses a start $name and creates no run', async ({ input, message }) => {
+    const before = await runCount();
+
+    const refused = await start({ workflow: 'from-link', input }).expect(400);
+
+    expect(refused.body.message).toBe(message);
+    expect(await runCount()).toBe(before);
+  });
+
+  it('refuses an input for a workflow that declares none, and still requires its issue', async () => {
+    const before = await runCount();
+
+    const withInput = await start({ workflow: 'from-issue', issueKey: newIssue(), input: { link: LINK } }).expect(400);
+    const withoutIssue = await start({ workflow: 'from-issue' }).expect(400);
+
+    expect(withInput.body.message).toBe('Workflow "from-issue" takes no input');
+    expect(withoutIssue.body.message).toBe('issueKey must be a string');
+    expect(await runCount()).toBe(before);
+  });
+
+  it('attaches the issue at start when a start names both an issue and an input', async () => {
+    const issueKey = newIssue();
+
+    const { body: run } = await start({ workflow: 'from-link', issueKey, input: { link: LINK } }).expect(201);
+
+    expect(run).toMatchObject({ issueKey, input: { link: LINK }, branch: `coredoc/${issueKey}` });
+    expect((await claimTurn()).body).toMatchObject({
+      run: { issueKey, input: { link: LINK } },
+      prd: { markdown: expect.stringContaining('A proposal to write.') },
+    });
+  });
+
+  it('makes no Jira call for a failed or a cancelled run without an issue', async () => {
+    const failed = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    await fail(await claimTurn()).expect(200);
+    const cancelled = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    await act(cancelled.body.id, 'cancel').expect(200);
+    const reads = jira.reads;
+    const calls = jira.calls.length;
+
+    await sweep.tick();
+    await sweep.tick();
+
+    expect((await detail(failed.body.id)).status).toBe('failed');
+    expect((await detail(cancelled.body.id)).status).toBe('cancelled');
+    expect((await detail(cancelled.body.id)).jiraOutcome.transitions).toBeUndefined();
+    expect(jira.reads).toBe(reads);
+    expect(jira.calls.length).toBe(calls);
+  });
+
+  it('attaches the issue the first phase found, and is that issue’s run from then on', async () => {
+    const issueKey = newIssue();
+    const other = newIssue();
+    const { body: run } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    const turn = await claimTurn();
+
+    const early = await turnCall(turn, 'propose-scope', PROPOSAL).expect(200);
+    expect(early.body).toMatchObject({
+      accepted: false,
+      errors: ['This run has no issue yet. Attach the issue with attach_issue first, then call again.'],
+    });
+
+    const attached = await turnCall(turn, 'attach-issue', { issueKey: issueKey.toLowerCase() }).expect(200);
+    expect(attached.body).toEqual({ accepted: true, issueKey, stop: false });
+    expect(await detail(run.id)).toMatchObject({
+      issueKey,
+      issueUrl: `https://example.atlassian.net/browse/${issueKey}`,
+      input: { link: LINK },
+      branch: run.branch,
+    });
+    expect(await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+      jiraIssueId: jira.issues.get(issueKey)!.id,
+      issueTitle: jira.issues.get(issueKey)!.summary,
+      runOrdinal: 1,
+    });
+
+    const again = await turnCall(turn, 'attach-issue', { issueKey }).expect(200);
+    expect(again.body).toEqual({ accepted: true, issueKey, stop: false });
+    const changed = await turnCall(turn, 'attach-issue', { issueKey: other }).expect(200);
+    expect(changed.body).toMatchObject({
+      accepted: false,
+      errors: [`This run is attached to ${issueKey}; an attached issue cannot be changed`],
+    });
+
+    // The started transition a run of an issue gets at promotion is queued by the attach.
+    await sweep.tick();
+    expect(jira.appliedOn(issueKey)).toEqual(['41']);
+    expect(jira.appliedOn(other)).toEqual([]);
+
+    expect((await turnCall(turn, 'propose-scope', PROPOSAL).expect(200)).body.accepted).toBe(true);
+    const second = await start({ workflow: 'from-issue', issueKey }).expect(409);
+    expect(second.body.message).toBe(`${issueKey} already has an active agent run`);
+  });
+
+  it('attaches no issue that has an open run, or that is outside the configured projects', async () => {
+    const taken = newIssue();
+    await start({ workflow: 'from-issue', issueKey: taken }).expect(201);
+    await claimTurn();
+    const outside = jira.add({ key: `OTHER-${issueSeed}`, summary: 'Elsewhere', project: 'OTHER' }).key;
+    const { body: run } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    const turn = await claimTurn();
+
+    const busy = await turnCall(turn, 'attach-issue', { issueKey: taken }).expect(200);
+    const unreadable = await turnCall(turn, 'attach-issue', { issueKey: outside }).expect(200);
+
+    expect(busy.body).toMatchObject({ accepted: false, errors: [`${taken} already has an active agent run`] });
+    expect(unreadable.body).toMatchObject({
+      accepted: false,
+      errors: [expect.stringContaining('outside its configured projects')],
+    });
+    expect(await detail(run.id)).toMatchObject({ issueKey: null, status: 'running' });
+    await sweep.tick();
+    expect(jira.appliedOn(outside)).toEqual([]);
+  });
+
+  it('titles a run nobody named, and keeps a title a person gave', async () => {
+    const { body: unnamed } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    const first = await claimTurn();
+
+    const set = await turnCall(first, 'title', { title: '  Order exports  ' }).expect(200);
+    const repeated = await turnCall(first, 'title', { title: 'Something else' }).expect(200);
+
+    expect(set.body).toEqual({ accepted: true, title: 'Order exports', stop: false });
+    expect(repeated.body).toEqual({ accepted: true, title: 'Order exports', stop: false });
+    expect((await detail(unnamed.id)).displayTitle).toBe('Order exports');
+
+    const { body: named } = await start({
+      workflow: 'from-link',
+      input: { link: LINK },
+      displayTitle: 'Named by a person',
+    }).expect(201);
+    const second = await claimTurn();
+    const kept = await turnCall(second, 'title', { title: 'Order exports' }).expect(200);
+    expect(kept.body).toEqual({ accepted: true, title: 'Named by a person', stop: false });
+    expect((await detail(named.id)).displayTitle).toBe('Named by a person');
+  });
+
+  it('offers neither call to a run that started from an issue', async () => {
+    const issueKey = newIssue();
+    const { body: run } = await start({ workflow: 'from-issue', issueKey }).expect(201);
+    const turn = await claimTurn();
+    const other = newIssue();
+    const reads = jira.reads;
+
+    const attach = await turnCall(turn, 'attach-issue', { issueKey: other }).expect(200);
+    const title = await turnCall(turn, 'title', { title: 'Order exports' }).expect(200);
+
+    expect(attach.body).toMatchObject({
+      accepted: false,
+      errors: ['attach_issue is available only in the first phase of a run started from an input.'],
+    });
+    expect(title.body).toMatchObject({
+      accepted: false,
+      errors: ['set_run_title is available only in the first phase of a run started from an input.'],
+    });
+    expect(await detail(run.id)).toMatchObject({ issueKey, displayTitle: null });
+    expect(jira.reads).toBe(reads);
+  });
+
+  it('refuses an attach from a later phase of a run started from an input, and reads no issue for it', async () => {
+    const issueKey = newIssue();
+    const other = newIssue();
+    const { body: run } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    const find = await claimTurn();
+    expect((await turnCall(find, 'attach-issue', { issueKey }).expect(200)).body.accepted).toBe(true);
+    expect((await turnCall(find, 'propose-scope', PROPOSAL).expect(200)).body.accepted).toBe(true);
+    await complete(find).expect(200);
+    await act(run.id, 'specs/1/accept').expect(200);
+    const report = await claimTurn();
+    expect(report.body).toMatchObject({ run: { id: run.id }, turn: { kind: 'report' } });
+    const reads = jira.reads;
+
+    const refused = await turnCall(report, 'attach-issue', { issueKey: other }).expect(200);
+
+    expect(refused.body).toEqual({
+      accepted: false,
+      errors: ['attach_issue is available only in the first phase of a run started from an input.'],
+      stop: false,
+    });
+    expect(jira.reads).toBe(reads);
+    expect((await detail(run.id)).issueKey).toBe(issueKey);
+  });
+
+  it('refuses the result of a one-phase workflow until the run has its issue', async () => {
+    const issueKey = newIssue();
+    const { body: run } = await start({ workflow: 'link-report', input: { link: LINK } }).expect(201);
+    const turn = await claimTurn();
+    expect(turn.body).toMatchObject({ run: { id: run.id, issueKey: null }, turn: { kind: 'report' } });
+
+    const early = await turnCall(turn, 'submit-result', { summary: 'Reported.' }).expect(200);
+
+    expect(early.body).toEqual({
+      accepted: false,
+      errors: ['This run has no issue yet. Attach the issue with attach_issue first, then call again.'],
+      stop: false,
+    });
+    expect((await turnCall(turn, 'attach-issue', { issueKey }).expect(200)).body.accepted).toBe(true);
+    expect((await turnCall(turn, 'submit-result', { summary: 'Reported.' }).expect(200)).body.accepted).toBe(true);
+  });
+
+  it('makes the run the newest of an attached issue that had runs: it is continued, the older ones are not', async () => {
+    const issueKey = newIssue();
+    const { body: first } = await start({ workflow: 'from-issue', issueKey }).expect(201);
+    await fail(await claimTurn()).expect(200);
+    const { body: second } = await act(first.id, 'rerun').expect(201);
+    await fail(await claimTurn()).expect(200);
+    const { body: run } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    const turn = await claimTurn();
+
+    expect((await turnCall(turn, 'attach-issue', { issueKey }).expect(200)).body.accepted).toBe(true);
+    expect(await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+      runOrdinal: 3,
+      branch: run.branch,
+    });
+    await fail(turn).expect(200);
+
+    for (const older of [first, second]) {
+      const refused = await act(older.id, 'continue', { text: 'Try again.' }).expect(409);
+      expect(refused.body.code).toBe('RUN_SUPERSEDED');
+    }
+    await act(run.id, 'continue', { text: 'Try again.' }).expect(200);
+    expect((await detail(run.id)).status).toBe('running');
+    expect((await claimTurn()).body).toMatchObject({
+      run: { id: run.id, issueKey, input: { link: LINK } },
+      turn: { kind: 'find' },
+      prd: { markdown: expect.stringContaining('A proposal to write.') },
+    });
+  });
+
+  it('re-runs a run whose issue was attached as the next run of that issue, with the same input', async () => {
+    const issueKey = newIssue();
+    const { body: run } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    const turn = await claimTurn();
+    expect((await turnCall(turn, 'attach-issue', { issueKey }).expect(200)).body.accepted).toBe(true);
+    await fail(turn).expect(200);
+
+    const { body: again } = await act(run.id, 'rerun').expect(201);
+
+    expect(again).toMatchObject({
+      issueKey,
+      input: { link: LINK },
+      previousRunId: run.id,
+      branch: `coredoc/${issueKey}-2`,
+    });
+    expect(await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: again.id } })).toMatchObject({ runOrdinal: 2 });
+    const refused = await act(run.id, 'continue', { text: 'Try again.' }).expect(409);
+    expect(refused.body.code).toBe('ACTIVE_RUN_EXISTS');
+  });
+
+  it('re-runs a run without an issue from the same input, beside another open one', async () => {
+    const { body: first } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    await fail(await claimTurn()).expect(200);
+    await start({ workflow: 'from-link', input: { link: 'https://docs.example.com/other' } }).expect(201);
+
+    const { body: again } = await act(first.id, 'rerun').expect(201);
+
+    expect(again).toMatchObject({
+      issueKey: null,
+      input: { link: LINK },
+      previousRunId: first.id,
+      branch: `coredoc/run-${again.id.slice(0, 8)}`,
+    });
+  });
+
+  it('continues a failed run without an issue while other such runs exist, newer ones included', async () => {
+    const { body: run } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    await fail(await claimTurn()).expect(200);
+    await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    await fail(await claimTurn()).expect(200);
+    const { body: open } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+
+    await act(run.id, 'continue', { text: 'Try again.' }).expect(200);
+
+    expect((await detail(run.id)).status).toBe('running');
+    expect((await detail(open.id)).status).toBe('running');
+    const turns = [await claimTurn(), await claimTurn()];
+    expect(turns.find((turn) => turn.body.run.id === run.id)?.body).toMatchObject({
+      run: { issueKey: null, input: { link: LINK } },
+      prd: null,
+    });
+  });
+
+  it('starts a workflow without an input from its issue as before', async () => {
+    const issueKey = newIssue();
+
+    const { body: run } = await start({ workflow: 'from-issue', issueKey }).expect(201);
+
+    expect(run).toMatchObject({ issueKey, input: null, branch: `coredoc/${issueKey}` });
+    expect(run.issueUrl).toBe(`https://example.atlassian.net/browse/${issueKey}`);
+    const turn = await claimTurn();
+    expect(turn.body).toMatchObject({
+      run: { id: run.id, issueKey, input: null },
+      prd: { markdown: expect.stringContaining('A proposal to write.') },
+    });
+    expect(turn.body.workflow).not.toHaveProperty('input');
+    const second = await start({ workflow: 'from-issue', issueKey }).expect(409);
+    expect(second.body.message).toBe(`${issueKey} already has an active agent run`);
+    await sweep.tick();
+    expect(jira.appliedOn(issueKey)).toEqual(['41']);
+  });
+});

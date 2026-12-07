@@ -244,6 +244,42 @@ export class CloudAgentRunIssueReader {
     }
   }
 
+  /**
+   * A new issue in one of the configured projects, under `parentKey` when given; returns the new key.
+   * Not retried, so never created twice.
+   */
+  async createIssue(
+    workspaceId: string,
+    issue: { projectKey: string; issueType: string; summary: string; parentKey?: string; labels?: string[] },
+  ): Promise<string> {
+    const connector = await this.connector(workspaceId);
+    const { projectKey, parentKey, ...fields } = issue;
+    if (!connector.projects.has(projectKey)) {
+      throw new JiraReadFailure(
+        RunFailureCode.IssueNotReadable,
+        `Project ${projectKey} is outside the Jira connector’s configured projects, so no issue is created there`,
+      );
+    }
+    const parent = parentKey ? await this.readIssue(connector, parentKey, ['project']) : null;
+    try {
+      return (await connector.client.createIssue(projectKey, fields, parent ? String(parent.id) : undefined)).key;
+    } catch (error) {
+      if (isPermanent(error)) {
+        throw new JiraReadFailure(
+          RunFailureCode.IssueNotReadable,
+          `Jira refused to create the issue: the Jira connector may not create issues in ${projectKey}, "${issue.issueType}" is not an issue type there${parentKey ? ` or cannot be a child of ${parentKey}` : ''}, or a value is not valid`,
+        );
+      }
+      if (error instanceof JiraApiError || error instanceof JiraRateLimitError) {
+        throw new JiraReadFailure(
+          RunFailureCode.JiraError,
+          'Jira failed while the issue was being created; search for it before trying again',
+        );
+      }
+      throw error;
+    }
+  }
+
   private async readIssue(connector: Connector, idOrKey: string, fields: string[]) {
     let issue: Record<string, unknown>;
     try {

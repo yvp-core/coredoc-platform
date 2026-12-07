@@ -1,6 +1,8 @@
 /** One turn at a time per process; a stopped or lease-lost turn is not completed. */
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  type AttachIssueRequest,
+  type AttachIssueResponse,
   type DeliveryReport,
   type ProposeScopeRequest,
   type ProposeScopeResponse,
@@ -13,6 +15,8 @@ import {
   type RunnerEvent,
   RunnerStartupProblemCode,
   type RunnerVersions,
+  type SetRunTitleRequest,
+  type SetRunTitleResponse,
   type SubscriptionKeyStatus,
   type SubmitResultRequest,
   type SubmitResultResponse,
@@ -36,6 +40,8 @@ export interface TurnIO {
   proposeScope(proposal: ProposeScopeRequest): Promise<ProposeScopeResponse>;
   submitResult(result: SubmitResultRequest): Promise<SubmitResultResponse>;
   requestRepo(request: RequestRepoRequest): Promise<RequestRepoResponse>;
+  attachIssue(request: AttachIssueRequest): Promise<AttachIssueResponse>;
+  setRunTitle(request: SetRunTitleRequest): Promise<SetRunTitleResponse>;
   /** Called before the run branch's first push to a repository. */
   reserveBranch(repository: string): Promise<void>;
   reportQuestion(question: ReportQuestionRequest): Promise<ReportQuestionResponse>;
@@ -137,7 +143,7 @@ export class Runner {
     });
     if (!turn) return 'idle';
     this.log(
-      `claimed ${turn.turn.kind} turn ${turn.turn.ordinal} of ${turn.run.issueKey} (attempt ${turn.turn.attempt})`,
+      `claimed ${turn.turn.kind} turn ${turn.turn.ordinal} of ${turn.run.issueKey ?? `run ${turn.run.id}`} (attempt ${turn.turn.attempt})`,
     );
     return this.execute(turn, shutdown);
   }
@@ -265,6 +271,16 @@ export class Runner {
         submitResult: (submitted) => this.options.api.submitResult(ref, mask(submitted)),
         requestRepo: async (requested) => {
           const answer = await this.options.api.requestRepo(ref, mask(requested));
+          if (answer.stop) stop('stopped');
+          return answer;
+        },
+        attachIssue: async (request) => {
+          const answer = await this.options.api.attachIssue(ref, request);
+          if (answer.stop) stop('stopped');
+          return answer;
+        },
+        setRunTitle: async (request) => {
+          const answer = await this.options.api.setRunTitle(ref, mask(request));
           if (answer.stop) stop('stopped');
           return answer;
         },
