@@ -12,7 +12,7 @@ import {
   recordedPullRequests,
 } from './cloud-agent-run-delivery.service.js';
 import { CloudAgentRunIssueReader, JiraReadFailure, type ResolvedIssue } from './cloud-agent-run-issue-reader.js';
-import { CloudAgentRunQuestionService } from './cloud-agent-run-questions.service.js';
+import { CloudAgentRunQuestionService, teamEventPayload } from './cloud-agent-run-questions.service.js';
 import { CloudAgentRunScopeService } from './cloud-agent-run-scope.service.js';
 import { REPOSITORY_LABEL_PREFIX, resolveSeeds, seedKeysFromLabels } from './cloud-agent-run-seeds.js';
 import { CloudAgentRunSettingsService } from './cloud-agent-run-settings.service.js';
@@ -501,7 +501,11 @@ export class CloudAgentRunService {
       select: { seq: true, turnId: true, type: true, payload: true, truncated: true, createdAt: true },
     });
     return {
-      events: events.map((event) => ({ ...event, createdAt: event.createdAt.toISOString() })),
+      events: events.map((event) => ({
+        ...event,
+        payload: teamEventPayload(event.type, event.payload),
+        createdAt: event.createdAt.toISOString(),
+      })),
       lastSeq: run.lastEventSeq,
     };
   }
