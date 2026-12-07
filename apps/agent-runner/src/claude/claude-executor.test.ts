@@ -906,6 +906,20 @@ describe('Claude executor in the runner loop', () => {
         expect(api.results).toHaveLength(2);
         expect(api.results[1]).not.toHaveProperty('documentMarkdown');
       });
+
+      it('a result file too large to submit is still there after a pause, so the submit is refused rather than emptied', async () => {
+        const first = phaseTurn(contractReview!, 'apply');
+        const session = { ...acmeSession, skills: ['acme-agent-run:apply'] };
+        const options = { manifest, hostEnv: { PATH: `${root}:/usr/bin` } };
+        await runTurn(first, { ...session, resultFile: 'x'.repeat(MAX_SPEC_MARKDOWN_CHARS + 1) }, options).done;
+        const resumed = {
+          ...first,
+          turn: { ...first.turn, id: crypto.randomUUID(), ordinal: 2 },
+          hasStateArchive: true,
+        };
+        await runTurn(resumed, { ...session, submit: { summary: 'Reviewed.' } }, options).done;
+        expect(api.results).toEqual([]);
+      });
     });
 
     it.each([

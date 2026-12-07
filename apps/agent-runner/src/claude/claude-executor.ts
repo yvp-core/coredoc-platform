@@ -9,7 +9,6 @@ import type {
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import {
-  MAX_SPEC_MARKDOWN_CHARS,
   MAX_STATE_ARCHIVE_BYTES,
   PhaseGate,
   RepositoryMode,
@@ -372,12 +371,13 @@ export class ClaudeExecutor implements TurnExecutor {
   }
 
   private async uploadState(paths: TurnPaths, io: TurnIO, control: RunControlState): Promise<TurnOutcome | null> {
-    // Every archive is packed here: none carries a submitted result's file, or one larger than a document may be.
+    // Every archive is packed here: none carries a submitted result's file. One too large to submit is kept too, so
+    // the agent can still shorten it; the archive's own limit bounds it.
     const keptResult = join(paths.state, RESULT_FILE);
     await rm(keptResult, { force: true });
     const written =
       control.resultPath && !control.submitted ? statSync(control.resultPath, { throwIfNoEntry: false }) : undefined;
-    if (written?.isFile() && written.size <= MAX_SPEC_MARKDOWN_CHARS) await copyFile(control.resultPath!, keptResult);
+    if (written?.isFile()) await copyFile(control.resultPath!, keptResult);
     const archive = await packStateArchive(paths.state);
     const cap = this.options.maxArchiveBytes ?? MAX_STATE_ARCHIVE_BYTES;
     if (archive.length > cap) {
