@@ -191,6 +191,13 @@ export class CloudAgentRunsController {
     return this.runs.specs(workspaceId, runId, role);
   }
 
+  /** The documents the run's results handed in, with their text; the run detail lists them without it. */
+  @Get(':runId/result-documents')
+  @WorkspaceRole('code')
+  resultDocuments(@Param('workspaceId') workspaceId: string, @Param('runId', ParseUUIDPipe) runId: string) {
+    return this.runs.resultDocuments(workspaceId, runId);
+  }
+
   /** Only the latest proposed version; the web app sends the version it displayed. */
   @Post(':runId/specs/:version/accept')
   @HttpCode(200)

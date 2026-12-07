@@ -7,6 +7,7 @@ import type {
   AgentRunEvent,
   AgentRunEventPage,
   AgentRunList,
+  AgentRunResultDocument,
   AgentRunSettings,
   AgentRunSettingsUpdate,
   AgentRunSpec,
@@ -105,6 +106,18 @@ export const agentRunSpecsQueryOptions = (wsId: string, runId: string, latestVer
     // The latest version is in the key, so a new proposal refetches the list.
     queryKey: ['ws', wsId, 'agent-runs', runId, 'specs', latestVersion ?? 0] as const,
     queryFn: async () => (await request<{ versions: AgentRunSpec[] }>(`${base(wsId)}/${runId}/specs`)).versions,
+  });
+
+export const agentRunResultDocumentsQueryOptions = (wsId: string, runId: string, latestVersion: number | undefined) =>
+  queryOptions({
+    // The latest version is in the key, so a new document refetches the list.
+    queryKey: ['ws', wsId, 'agent-runs', runId, 'result-documents', latestVersion ?? 0] as const,
+    queryFn: async () =>
+      (
+        await request<{ versions: Array<AgentRunResultDocument & { markdown: string }> }>(
+          `${base(wsId)}/${runId}/result-documents`,
+        )
+      ).versions,
   });
 
 /** Accept the version the reviewer saw; anything but the latest proposed one is refused as stale. */

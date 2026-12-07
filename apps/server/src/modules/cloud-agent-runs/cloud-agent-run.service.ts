@@ -269,6 +269,7 @@ export class CloudAgentRunService {
       pullRequests: run.pullRequests,
       jiraOutcome: run.jiraOutcome,
       latestSpec: await this.scope.latest(workspaceId, run.id, viewerRole),
+      resultDocuments: await this.scope.resultDocuments(workspaceId, run.id),
       consultants: await assignedConsultants(this.prisma, workspaceId, run.id),
       openQuestion: questions.find((question) => question.state === QuestionState.Open) ?? null,
       questions,
@@ -306,6 +307,12 @@ export class CloudAgentRunService {
     const run = await this.prisma.cloudAgentRun.findFirst({ where: { id: runId, workspaceId }, select: { id: true } });
     if (!run) throw runNotFound();
     return { versions: await this.scope.versions(workspaceId, runId, viewerRole) };
+  }
+
+  async resultDocuments(workspaceId: string, runId: string) {
+    const run = await this.prisma.cloudAgentRun.findFirst({ where: { id: runId, workspaceId }, select: { id: true } });
+    if (!run) throw runNotFound();
+    return { versions: await this.scope.resultDocumentVersions(workspaceId, runId) };
   }
 
   async acceptScope(workspaceId: string, runId: string, version: number, actor: WorkflowActor) {

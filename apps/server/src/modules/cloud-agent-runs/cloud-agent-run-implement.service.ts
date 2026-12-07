@@ -11,7 +11,13 @@ import {
 import { PrismaService } from '../../database/prisma.service.js';
 import type { CloudAgentRun, Prisma } from '../../generated/prisma/client.js';
 import { GithubRepositoryResolver } from '../../libs/github/github-repository-resolver.service.js';
-import type { RunAssumption, RunRepository } from './cloud-agent-run-scope.service.js';
+import {
+  MAX_SPEC_MARKDOWN_BYTES,
+  nextSpecVersion,
+  type RunAssumption,
+  type RunRepository,
+  type SpecContent,
+} from './cloud-agent-run-scope.service.js';
 import {
   cloudAgentRunError,
   CloudAgentRunErrorCode,
@@ -26,7 +32,7 @@ import {
 import { appendRunEvents, type NewRunEvent, type Tx } from './run-store.js';
 import { type JiraCommentOutcome, jiraOutcomeOf } from './jira-outcome.js';
 import { failRun, queueTurn, setRunStatus } from './run-transitions.js';
-import { deliversPullRequests, isFinalPhase, isGatedPhase } from './run-workflow.js';
+import { deliversPullRequests, isFinalPhase, isGatedPhase, workflowOf } from './run-workflow.js';
 
 /** The run fails with the code instead of getting the turn. */
 export class RunCheckFailure extends Error {
@@ -146,6 +152,9 @@ export class CloudAgentRunImplementService {
     }
     if (result.status === ResultStatus.Complete && result.unmetCriteria.length > 0) {
       errors.push('A result with unmet criteria is not complete: submit status partial or blocked.');
+    }
+    if (result.documentMarkdown && Buffer.byteLength(result.documentMarkdown, 'utf8') > MAX_SPEC_MARKDOWN_BYTES) {
+      errors.push('The result document is larger than 256 KiB; shorten it.');
     }
     return errors;
   }
@@ -282,6 +291,32 @@ export class CloudAgentRunImplementService {
         outcomeLessCount: 0,
       },
     });
+    // Written here and not by submit_result: a turn retried or replaced before it settles leaves no document.
+    if (result.documentMarkdown) {
+      const content: SpecContent = {
+        repositories: [],
+        risks: [],
+        intentReferences: [],
+        assumptions: [],
+        droppedSeeds: [],
+        candidates: [],
+      };
+      await tx.cloudAgentRunSpecVersion.create({
+        data: {
+          workspaceId: run.workspaceId,
+          runId: run.id,
+          turnId,
+          version: await nextSpecVersion(tx, run),
+          phase: run.phase,
+          status: SpecStatus.Result,
+          title: (result.documentTitle ?? run.displayTitle ?? run.issueTitle ?? workflowOf(run).title).slice(0, 200),
+          summary: result.summary,
+          markdown: result.documentMarkdown,
+          content: content as unknown as Prisma.InputJsonObject,
+          proposedAt: at,
+        },
+      });
+    }
     if (!deliversPullRequests(run)) {
       if (result.status && result.status !== ResultStatus.Complete) {
         await failRun(tx, updated, RunFailureCode.IncompleteResult, (result.unmetCriteria ?? []).join('; '), at);

@@ -37,7 +37,12 @@ import { lockRun, queueTurn, setRunStatus } from './run-transitions.js';
 import { phaseAfter } from './run-workflow.js';
 
 /** In bytes; the contract caps characters. */
-const MAX_SPEC_MARKDOWN_BYTES = 256 * 1024;
+export const MAX_SPEC_MARKDOWN_BYTES = 256 * 1024;
+
+/** Rows people do not review as proposals: the running turn's draft and a result's document. */
+const NOT_A_PROPOSAL = [SpecStatus.Draft, SpecStatus.Result];
+
+const RESULT_DOCUMENT = { version: true, phase: true, title: true, proposedAt: true } as const;
 
 export interface SpecRepository {
   key: string;
@@ -301,11 +306,7 @@ export class CloudAgentRunScopeService {
       await tx.cloudAgentRunSpecVersion.update({ where: { id: draft.id }, data });
       return draft.version;
     }
-    const last = await tx.cloudAgentRunSpecVersion.aggregate({
-      where: { workspaceId: run.workspaceId, runId: run.id },
-      _max: { version: true },
-    });
-    const version = (last._max.version ?? 0) + 1;
+    const version = await nextSpecVersion(tx, run);
     await tx.cloudAgentRunSpecVersion.create({
       data: {
         workspaceId: run.workspaceId,
@@ -484,7 +485,7 @@ export class CloudAgentRunScopeService {
   /** Drafts stay hidden. `viewerRole` is the reader's workspace role: a rule's wording shows only to those intent is on for. */
   async versions(workspaceId: string, runId: string, viewerRole?: string) {
     const rows = await this.prisma.cloudAgentRunSpecVersion.findMany({
-      where: { workspaceId, runId, status: { not: SpecStatus.Draft } },
+      where: { workspaceId, runId, status: { notIn: NOT_A_PROPOSAL } },
       orderBy: { version: 'asc' },
     });
     return this.withReviewers(workspaceId, rows, viewerRole);
@@ -492,10 +493,33 @@ export class CloudAgentRunScopeService {
 
   async latest(workspaceId: string, runId: string, viewerRole?: string) {
     const row = await this.prisma.cloudAgentRunSpecVersion.findFirst({
-      where: { workspaceId, runId, status: { not: SpecStatus.Draft } },
+      where: { workspaceId, runId, status: { notIn: NOT_A_PROPOSAL } },
       orderBy: { version: 'desc' },
     });
     return row ? (await this.withReviewers(workspaceId, [row], viewerRole))[0]! : null;
+  }
+
+  /**
+   * The documents the run's results handed in, oldest first, without their text: the run detail is
+   * polled and a document is up to 256 KiB. A document names no product rule, so every reader gets the same.
+   */
+  async resultDocuments(workspaceId: string, runId: string) {
+    const rows = await this.prisma.cloudAgentRunSpecVersion.findMany({
+      where: { workspaceId, runId, status: SpecStatus.Result },
+      orderBy: { version: 'asc' },
+      select: RESULT_DOCUMENT,
+    });
+    return rows.map(({ proposedAt, ...row }) => ({ ...row, submittedAt: proposedAt.toISOString() }));
+  }
+
+  /** The same documents with their text. */
+  async resultDocumentVersions(workspaceId: string, runId: string) {
+    const rows = await this.prisma.cloudAgentRunSpecVersion.findMany({
+      where: { workspaceId, runId, status: SpecStatus.Result },
+      orderBy: { version: 'asc' },
+      select: { ...RESULT_DOCUMENT, markdown: true },
+    });
+    return rows.map(({ proposedAt, ...row }) => ({ ...row, submittedAt: proposedAt.toISOString() }));
   }
 
   /**
@@ -621,6 +645,15 @@ export class CloudAgentRunScopeService {
     );
     await queueTurn(tx, updated, next, null, at);
   }
+}
+
+/** Proposals and result documents share the run's version numbers, so every row counts. */
+export async function nextSpecVersion(tx: Tx, run: Pick<CloudAgentRun, 'id' | 'workspaceId'>): Promise<number> {
+  const last = await tx.cloudAgentRunSpecVersion.aggregate({
+    where: { workspaceId: run.workspaceId, runId: run.id },
+    _max: { version: true },
+  });
+  return (last._max.version ?? 0) + 1;
 }
 
 export function projectSpec(row: CloudAgentRunSpecVersion) {

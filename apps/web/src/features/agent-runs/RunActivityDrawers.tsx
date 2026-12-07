@@ -12,7 +12,7 @@ import { EmptyNote } from '@/components/empty-note';
 import { cn } from '@/lib/utils';
 
 import { clockTime, skillLabel, type TraceRow, type TraceTone, traceTurns, transcriptPhases } from './agent-run-trace';
-import { IntentDrawer, SpecDrawer } from './RunArtifactDrawers';
+import { IntentDrawer, ResultDrawer, SpecDrawer } from './RunArtifactDrawers';
 import { RunDrawer } from './RunDrawer';
 import type { AgentRunDetail, AgentRunQuestion } from './types';
 
@@ -21,6 +21,7 @@ export type ActivityDrawer =
   | { kind: 'trace'; turnId?: string }
   | { kind: 'skills' }
   | { kind: 'spec'; version?: number }
+  | { kind: 'result' }
   | { kind: 'intent' }
   | null;
 
@@ -261,6 +262,8 @@ export function RunActivityDrawer({
       return <SkillsDrawer wsId={wsId} run={run} onClose={onClose} />;
     case 'spec':
       return <SpecDrawer wsId={wsId} run={run} version={drawer.version} onClose={onClose} />;
+    case 'result':
+      return <ResultDrawer wsId={wsId} run={run} onClose={onClose} />;
     case 'intent':
       return <IntentDrawer wsId={wsId} slug={slug} run={run} onClose={onClose} />;
     default:

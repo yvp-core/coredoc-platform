@@ -1879,6 +1879,8 @@ model CloudAgentRunEvent {
 
 /// A scope proposal. `draft` while its turn runs (hidden from people), then
 /// `proposed`, and finally `accepted`, `changes_requested` or `superseded`.
+/// A row of status `result` is the document a result handed in: it shares the
+/// version numbers and is never reviewed.
 /// A human record: never deleted by retention.
 model CloudAgentRunSpecVersion {
   id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid

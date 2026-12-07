@@ -37,7 +37,7 @@ import { type TurnExecutor, type TurnIO, type TurnResult, TurnAbandoned } from '
 import { deliver } from '../delivery/deliver.js';
 import { failedOutcome as failed, reportingFailures, TurnFailure } from '../turn-failure.js';
 import { classifyModelFailure } from './model-failure.js';
-import { implementPrompt, inputDocument, runPreamble, scopePrompt, startsFromInput } from './prompts.js';
+import { implementPrompt, inputDocument, RESULT_FILE, runPreamble, scopePrompt, startsFromInput } from './prompts.js';
 import { QuestionBridge } from './question-bridge.js';
 import { RUN_CONTROL_SERVER, type RunControlState, runControlServer } from './run-control.js';
 import { sessionEnvironment } from './session-environment.js';
@@ -226,7 +226,11 @@ export class ClaudeExecutor implements TurnExecutor {
         ? `${firstPrompt}\n\n${turn.turn.inputText}`
         : firstPrompt;
 
-    const control: RunControlState = { proposedVersion: null, submitted: false };
+    const control: RunControlState = {
+      proposedVersion: null,
+      submitted: false,
+      resultPath: join(paths.work, RESULT_FILE),
+    };
     if (turn.branchScan) control.readRepository = repositoryReader(git, turn.branchScan, paths.work);
     control.readPullFeedback = () =>
       pullFeedback(
@@ -422,7 +426,7 @@ export class ClaudeExecutor implements TurnExecutor {
         : firstPrompt;
 
     const control: RunControlState = final
-      ? { proposedVersion: null, submitted: false }
+      ? { proposedVersion: null, submitted: false, resultPath: join(paths.work, RESULT_FILE) }
       : {
           proposedVersion: null,
           submitted: false,

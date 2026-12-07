@@ -102,10 +102,10 @@ describe('resolveManifest', () => {
   });
 
   it('keeps a workflow’s labels trimmed, drops empty ones, and puts them in the advertised shape', () => {
-    const labels = { proposal: '  Review  ', candidates: '' };
+    const labels = { proposal: '  Review  ', candidates: '', result: ' Report ' };
     const [workflow] = resolveManifest(v2({ x: { ...review, labels } }), DEFAULT_PLUGIN).workflows;
-    expect(workflow?.labels).toEqual({ proposal: 'Review' });
-    expect(workflowShape(workflow!).labels).toEqual({ proposal: 'Review' });
+    expect(workflow?.labels).toEqual({ proposal: 'Review', result: 'Report' });
+    expect(workflowShape(workflow!).labels).toEqual({ proposal: 'Review', result: 'Report' });
   });
 
   it('advertises a workflow whose labels are all empty with the same shape as one without labels', () => {

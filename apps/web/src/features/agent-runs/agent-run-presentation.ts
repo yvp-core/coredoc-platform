@@ -66,14 +66,17 @@ export function statusLabel(
 }
 
 /**
- * The words a workflow chose for its gated phase's proposal and open items, as written, or null where
- * it chose none. Callers keep the default wording for null, and never re-case or pluralise a label.
+ * The words a workflow chose for its gated phase's proposal and open items and for its result's document,
+ * as written, or null where it chose none. Callers keep the default wording for null, and never re-case
+ * or pluralise a label.
  */
 export function workflowLabels(workflow: RunWorkflow | undefined): {
   proposal: string | null;
   candidates: string | null;
+  result: string | null;
 } {
-  return { proposal: workflow?.labels?.proposal || null, candidates: workflow?.labels?.candidates || null };
+  const labels = workflow?.labels;
+  return { proposal: labels?.proposal || null, candidates: labels?.candidates || null, result: labels?.result || null };
 }
 
 /** What a run is called: its title, else its issue, else, while it has neither, its workflow. */

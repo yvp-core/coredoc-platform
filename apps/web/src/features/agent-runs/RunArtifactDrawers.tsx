@@ -3,10 +3,15 @@ import { Link } from '@tanstack/react-router';
 import { DownloadIcon } from 'lucide-react';
 import { useState } from 'react';
 
-import { agentRunActivityQueryOptions, agentRunSpecsQueryOptions } from '@/api/queries/agent-runs';
+import {
+  agentRunActivityQueryOptions,
+  agentRunResultDocumentsQueryOptions,
+  agentRunSpecsQueryOptions,
+} from '@/api/queries/agent-runs';
 import { EmptyNote } from '@/components/empty-note';
 import { Badge } from '@/components/ui/badge';
 import { Segmented } from '@/components/ui/segmented';
+import { IntentMarkdown } from '@/features/intent/intent-markdown';
 
 import { specVersions } from './agent-run-page';
 import { workflowLabels } from './agent-run-presentation';
@@ -67,6 +72,58 @@ export function SpecDrawer({
             ? 'The agent has not proposed anything yet.'
             : 'The agent has not proposed a scope yet.'}
         </EmptyNote>
+      )}
+    </RunDrawer>
+  );
+}
+
+/** A document a result handed in: nothing accepts it or sends it back, so there are no review controls. */
+export function ResultDrawer({ wsId, run, onClose }: { wsId: string; run: AgentRunDetail; onClose: () => void }) {
+  const title = workflowLabels(run.workflow).result ?? 'Result';
+  const documents = useQuery(agentRunResultDocumentsQueryOptions(wsId, run.id, run.resultDocuments?.at(-1)?.version));
+  const [selected, setSelected] = useState<number>();
+  const all = [...(documents.data ?? [])].reverse();
+  const shown = all.find((document) => document.version === selected) ?? all[0];
+
+  return (
+    <RunDrawer
+      title={title}
+      wide
+      actions={
+        shown ? (
+          <>
+            {all.length > 1 && (
+              <Segmented
+                value={String(shown.version)}
+                onChange={(value) => setSelected(Number(value))}
+                items={all.map((document) => ({ value: String(document.version), label: `v${document.version}` }))}
+              />
+            )}
+            <a
+              href={`data:text/markdown;charset=utf-8,${encodeURIComponent(shown.markdown)}`}
+              download={`${run.issueKey ?? 'result'}-v${shown.version}.md`}
+              title="Download this version as markdown"
+              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[12px] text-ink-2 hover:bg-surface-2"
+            >
+              <DownloadIcon className="size-3.5" />
+              .md
+            </a>
+          </>
+        ) : null
+      }
+      onClose={onClose}
+    >
+      {shown ? (
+        <article aria-label={`${title} v${shown.version}`} className="flex flex-col gap-4">
+          <h3 className="text-[16px] font-semibold text-ink-1 [text-wrap:balance]">{shown.title}</h3>
+          <IntentMarkdown
+            noRemote
+            text={shown.markdown}
+            className="rounded-lg border border-border-soft p-3 text-[13.5px] text-ink-2"
+          />
+        </article>
+      ) : (
+        <EmptyNote>{documents.isError ? 'The document could not be loaded.' : 'Loading…'}</EmptyNote>
       )}
     </RunDrawer>
   );

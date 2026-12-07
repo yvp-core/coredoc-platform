@@ -320,6 +320,28 @@ declares an `input` (below). A workflow with repositories gets them from its
 accepted proposal, so one with a single phase starts with none and its agent
 asks for each with `request_repo`.
 
+#### The result file
+
+The last phase of any workflow can hand in a document with its result: a PRD,
+a report, a review. The prompt names the file, `RESULT.md` in the session's
+working directory, beside `PRD.md` or `INPUT.md`, and an entry skill that
+produces such a document writes it there as markdown before it calls
+`submit_result`.
+
+- `submit_result` reads the file itself and takes no document as an argument.
+  Its optional `documentTitle` names the document; left out, the run's title
+  does.
+- No file, or an empty one, is a result without a document. A phase that only
+  changes code needs none.
+- The document is kept as a version of the run, beside its proposals, and the
+  run page shows it. A file over 256 KiB is refused with its size, and the
+  agent shortens it.
+- The working directory is emptied after every turn. A session that paused (a
+  question, a limit, a repository request) resumes without the file, so the
+  skill writes it as its last step and never counts on an earlier copy.
+- The runner's own secrets are masked in the document, as in everything else it
+  reports.
+
 #### Starting a run from an input
 
 ```json
@@ -763,6 +785,9 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
 - **Upgrade the server first, then the runner.** Every claim carries the
   runner's protocol version; a server that does not support it refuses the
   runner, and settings show *Refused: this runner version is not supported*.
+- **The result file (§3.2) needs the server upgraded before the runner.** It
+  did not change the protocol version, so nothing is refused: a server from
+  before it records the result and drops the document without an error.
 - **The release that adds workflows (§3.2) changes the runner protocol.** A
   runner from before it is refused by the upgraded server, so no turn is
   claimed, and runs wait in the queue, until the runner image is upgraded too.
