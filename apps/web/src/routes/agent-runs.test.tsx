@@ -1283,6 +1283,32 @@ describe('agent runs routes', () => {
       );
     });
 
+    it('forgets the values typed for one workflow when another is chosen', async () => {
+      const withChannel = (id: string, options: string[]) =>
+        listed({
+          ...fromLink,
+          id,
+          title: id,
+          input: { fields: [{ name: 'channel', type: 'select', label: 'Channel', required: true, options }] },
+        });
+      workflows = [
+        withChannel('release-notes', ['stable', 'beta']),
+        withChannel('nightly-notes', ['stable', 'nightly']),
+      ];
+      mount('/w/acme/agent-runs');
+      const workflow = await screen.findByLabelText('Workflow');
+      await within(workflow).findByRole('option', { name: /nightly-notes/ });
+
+      fireEvent.change(workflow, { target: { value: 'release-notes' } });
+      fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'beta' } });
+      expect(screen.getByRole('button', { name: 'Start run' })).toBeEnabled();
+
+      // `beta` is not an option of the other workflow's field of the same name.
+      fireEvent.change(workflow, { target: { value: 'nightly-notes' } });
+      expect(screen.getByLabelText('Channel')).toHaveValue('');
+      expect(screen.getByRole('button', { name: 'Start run' })).toBeDisabled();
+    });
+
     it('lists a run that has no issue yet under its workflow, or under its title once it has one', async () => {
       listedRun = started;
       mount('/w/acme/agent-runs');

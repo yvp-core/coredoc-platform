@@ -107,7 +107,15 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
         >
           <div className="flex min-w-[200px] flex-col gap-1.5">
             <Label htmlFor="agent-run-workflow">Workflow</Label>
-            <Select id="agent-run-workflow" value={workflow?.id ?? ''} onValueChange={setChosen}>
+            <Select
+              id="agent-run-workflow"
+              value={workflow?.id ?? ''}
+              onValueChange={(id) => {
+                setChosen(id);
+                // Values are kept by field name, and another workflow's field of that name may not take them.
+                setInputValues({});
+              }}
+            >
               <option value="" disabled>
                 {workflows.isPending
                   ? 'Loading…'
