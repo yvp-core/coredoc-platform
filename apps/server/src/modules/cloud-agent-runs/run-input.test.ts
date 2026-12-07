@@ -54,6 +54,35 @@ describe('parseRunInput', () => {
   ])('refuses %s', (_case, raw, errors) => {
     expect(parseRunInput(declared, raw)).toEqual({ errors });
   });
+
+  const release = WorkflowInputSchema.parse({
+    fields: [
+      { name: 'channel', type: 'select', label: 'Channel', options: ['stable', 'beta'] },
+      { name: 'highlights', type: 'longtext', label: 'Highlights', required: false },
+    ],
+  });
+
+  it('takes one of a select’s options, and a longtext with its line breaks', () => {
+    expect(
+      parseRunInput(release, { channel: ' beta ', highlights: '\nFaster exports\r\n\r\n# Fixes\n- Two\n' }),
+    ).toEqual({ values: { channel: 'beta', highlights: 'Faster exports\n\n# Fixes\n- Two' } });
+  });
+
+  it.each([
+    ['a value outside a select’s options', { channel: 'nightly' }, 'input.channel must be one of the field’s options'],
+    [
+      'a longtext with a control character that is no line break',
+      { channel: 'beta', highlights: 'Faster\u0007 exports' },
+      'input.highlights must not contain control characters other than line breaks',
+    ],
+    [
+      'a longtext over 20000 characters',
+      { channel: 'beta', highlights: 'x'.repeat(20_001) },
+      'input.highlights must be at most 20000 characters',
+    ],
+  ])('refuses %s', (_case, raw, error) => {
+    expect(parseRunInput(release, raw)).toEqual({ errors: [error] });
+  });
 });
 
 describe('StartRunSchema', () => {

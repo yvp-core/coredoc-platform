@@ -84,6 +84,20 @@ const ONE_PHASE: WorkflowShape = {
   phases: [{ id: 'report', gate: PhaseGate.None }],
 };
 
+/** Named by its version, with a choice from a list and a paragraph. */
+const RELEASE_NOTES: WorkflowShape = {
+  ...FROM_LINK,
+  id: 'release-notes',
+  title: 'Release notes',
+  input: {
+    fields: [
+      { name: 'version', type: 'text', label: 'Version', required: true, title: true },
+      { name: 'channel', type: 'select', label: 'Channel', required: true, options: ['stable', 'beta'] },
+      { name: 'highlights', type: 'longtext', label: 'Highlights', required: false },
+    ],
+  },
+};
+
 const LINK = 'https://docs.example.com/proposal';
 
 interface Runner {
@@ -199,7 +213,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
         cancelledStatus: 'Won’t Do',
       })
       .expect(200);
-    runner = await advertise([FROM_LINK, FROM_ISSUE, ONE_PHASE]);
+    runner = await advertise([FROM_LINK, FROM_ISSUE, ONE_PHASE, RELEASE_NOTES]);
   });
 
   afterAll(async () => {
@@ -377,6 +391,55 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
       // Two shapes under one id make the workflow not startable, so the older runner goes before the next test.
       await prisma.serviceToken.deleteMany({ where: { workspaceId, name: `input-runner-${tokenSeed}` } });
     }
+  });
+
+  it('refuses a select value outside its options, and hands a chosen option and a longtext to the runner as typed', async () => {
+    const before = await runCount();
+    const refused = await start({ workflow: 'release-notes', input: { version: '4.2', channel: 'nightly' } }).expect(
+      400,
+    );
+    expect(refused.body.message).toBe('input.channel must be one of the field’s options');
+    expect(await runCount()).toBe(before);
+
+    const input = { version: '4.2', channel: 'beta', highlights: 'Faster exports.\n\n# Fixes\n- Two' };
+    const { body: run } = await start({ workflow: 'release-notes', input }).expect(201);
+    expect(run.input).toEqual(input);
+
+    const turn = await claimTurn();
+    expect(turn.body).toMatchObject({
+      run: { id: run.id, input },
+      workflow: { id: 'release-notes', input: RELEASE_NOTES.input },
+    });
+  });
+
+  it('keeps a run whose workflow has a select from a runner that advertises no field of that type', async () => {
+    const { body: run } = await start({ workflow: 'release-notes', input: { version: '4.2', channel: 'beta' } }).expect(
+      201,
+    );
+    // A runner image from before `select` and `longtext` cannot read this run's workflow, and its
+    // manifest can declare the workflow only with the field types it knows.
+    const older = await advertise([{ ...RELEASE_NOTES, input: FROM_LINK.input }]);
+
+    try {
+      await claim(older).expect(204);
+      expect((await claimTurn()).body.run.id).toBe(run.id);
+    } finally {
+      await prisma.serviceToken.deleteMany({ where: { workspaceId, name: `input-runner-${tokenSeed}` } });
+    }
+  });
+
+  it('names a run after its title field unless a person named it, and keeps that name when the agent sets one', async () => {
+    const input = { version: 'Release 4.2', channel: 'stable' };
+    const { body: run } = await start({ workflow: 'release-notes', input }).expect(201);
+    expect(run.displayTitle).toBe('Release 4.2');
+
+    const first = await claimTurn();
+    const set = await turnCall(first, 'title', { title: 'Something else' }).expect(200);
+    expect(set.body).toEqual({ accepted: true, title: 'Release 4.2', stop: false });
+    expect((await detail(run.id)).displayTitle).toBe('Release 4.2');
+
+    const named = await start({ workflow: 'release-notes', input, displayTitle: 'Spring release' }).expect(201);
+    expect(named.body.displayTitle).toBe('Spring release');
   });
 
   it.each([

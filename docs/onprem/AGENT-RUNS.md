@@ -295,7 +295,7 @@ manifest declares the workflows itself, and a person starting a run picks one:
 | `plugins`, `tools` | As in §3.1, for this workflow's sessions only. |
 | `allowTools` | Optional, version 2 only. Claude Code's web tools are refused in every session unless the workflow names them here: `"allowTools": ["WebFetch"]`, `["WebSearch"]` or both. `WebFetch` reads a page from the runner pod, so the hosts it may reach are the runner's egress (§7); `WebSearch` runs at the model provider. No other tool can be named, and a workflow without the key keeps both refused. A page is text nobody in your deployment wrote: allow these only in a workflow whose skills treat it as data, and weigh it against what the same workflow may write (§11). |
 | `mcpServers` | Optional. MCP servers you run yourself, given to this workflow's sessions beside the platform's: up to ten, as `"<name>": { "url": "https://…", "headers": { … } }` over HTTP. This is how a workflow gets tools the platform does not ship, without a platform change: the server holds the credentials of the system behind it and decides what a run may do there. A header value is literal, or `env:<VARIABLE>` for a key of the runner Secret, which is read at start-up and masked in what the runner reports; an unset variable is a start-up problem. The runner adds `X-Coredoc-Run-Id`, `X-Coredoc-Workflow`, `X-Coredoc-Phase` and `X-Coredoc-Issue` to every request, so the server knows which run is calling; a manifest cannot set `X-Coredoc-*` headers itself. A name is lowercase letters, digits, `-` and `_`, cannot contain `coredoc` or be `agent_run`, and can be `jira` or `google` only in a workflow that does not grant that tool family. Add the server's host to the runner's egress (§7). A server can instead be a program in the runner image, which Claude Code starts for each session and speaks to over stdio: `"<name>": { "command": "…", "args": [ … ], "env": { … } }`, with `env:<VARIABLE>` values read and masked like header values. Install it at build time (§3) and name it by absolute path: a launcher such as `npx` is refused, and the program is started from `/`, not from the repository checkout. It gets no `X-Coredoc-*` values, its credentials sit in the runner pod beside the agent, and the hosts it calls belong in the runner's egress. |
-| `input` | Optional. What a run of the workflow takes at start in place of a Jira issue: `"input": { "fields": [ … ] }` with one to eight fields, each `{ "name", "type", "label", "required" }`. `name` starts with a lowercase letter, holds letters and digits only, is at most 32 characters and is unique in the workflow; `type` is `url` or `text`; `label` is what the start form calls the field, one line of at most 80 characters; `required` is `true` when left out. Any other key is refused. Needs `repositories: "none"`: a manifest that gives an input to a workflow with repositories does not parse. See *Starting a run from an input* below. |
+| `input` | Optional. What a run of the workflow takes at start in place of a Jira issue: `"input": { "fields": [ … ] }` with one to eight fields, each `{ "name", "type", "label", "required" }`. `name` starts with a lowercase letter, holds letters and digits only, is at most 32 characters and is unique in the workflow; `type` is `url`, `text`, `longtext` or `select`; `label` is what the start form calls the field, one line of at most 80 characters; `required` is `true` when left out. A `select` also needs `"options"`, 2 to 50 different one-line strings of at most 80 characters each, and no other type takes them. One field, of type `text`, may have `"title": true`: its value names the run. Any other key is refused. Needs `repositories: "none"`: a manifest that gives an input to a workflow with repositories does not parse. See *Starting a run from an input* below. |
 | `phases` | One to eight, run in order, each in its own Claude Code session. Every phase needs an `entrySkill`; `model` and `effort` are optional, as in §3.1. A phase with gate `acceptance` ends with `propose_scope` and waits for a person to accept or send it back (or is accepted automatically under that policy). The last phase has gate `none` and ends with `submit_result`; every earlier phase has gate `acceptance`. Phase ids are at most 16 characters; `delivery` is reserved. A phase may limit what it calls on the workflow's own servers with `mcpTools`: `"mcpTools": { "<server>": ["<tool>", …] }` names the only tools of that `mcpServers` entry the phase's session, and its subagents, may call; every other tool of that server is refused there, an empty list refuses them all, and a server the phase does not name is not limited. Use it on every phase before the last when a server can write: such a phase reads text people wrote, and without the list only the entry skill's wording keeps it from writing before a person accepted the proposal. It is a list of what is allowed, so a tool the server adds later is refused until you name it. It limits tool calls, not the pod: a stdio server's credentials stay within reach of the agent's shell. |
 
 The server learns a workspace's workflows from what its runner tokens report,
@@ -346,15 +346,38 @@ issue, and the API takes them as `input`, an object of text values by field
 name. A value is trimmed and an empty one counts as left out. A `url` is an
 `http` or `https` address of at most 2048 characters, a `text` at most 2000
 characters; neither may hold a line break or another control character. A
-missing required field, a value that breaks these limits and a field the
-workflow does not declare each refuse the start. A start may name an issue as
-well: the issue is then attached from the start and the input is kept beside
-it. A workflow without `input` refuses an input and needs its issue, as before.
+`select` is one of the field's `options`, which the form offers as a list. A
+`longtext` is at most 20,000 characters and may hold line breaks, but no other
+control character (a tab is one). A missing required field, a value that breaks
+these limits and a field the workflow does not declare each refuse the start. A
+start may name an issue as well: the issue is then attached from the start and
+the input is kept beside it. A workflow without `input` refuses an input and
+needs its issue, as before.
+
+```json
+"input": {
+  "fields": [
+    { "name": "version", "type": "text", "label": "Version", "title": true },
+    { "name": "channel", "type": "select", "label": "Channel", "options": ["stable", "beta"] },
+    { "name": "highlights", "type": "longtext", "label": "Highlights", "required": false }
+  ]
+}
+```
+
+When the field marked `"title": true` has a value, the run starts under it as
+its title, cut to 255 characters, and the start form shows no separate title
+field for the workflow. A `displayTitle` sent to the API beside it wins. The
+agent's `set_run_title` then keeps that title, as it keeps any title a person
+gave.
 
 Until the run has an issue:
 
 - The agent gets the values as `INPUT.md`, and in its prompt, marked as data
-  that a person typed, in place of the PRD.
+  that a person typed, in place of the PRD. A `longtext` value is not quoted in
+  the prompt: the prompt names the field and points at `INPUT.md`, where the
+  value stands under the heading `## <label> (<name>)` with `> ` before each of
+  its lines, so no line of it reads as a heading or as another field. A run
+  with a `longtext` field keeps `INPUT.md` beside its PRD in later turns.
 - Nothing is written to Jira for the run: no status change, no comment when it
   waits, fails or is cancelled.
 - Any number of such runs can be open at once; the one open run per issue rule
@@ -380,6 +403,15 @@ A runner image from before inputs reports the same workflow without its
 `input`. As with any two definitions under one id, the workflow is then not
 startable until every runner runs an image that declares the input; a runner
 that reports no `input` for a workflow is never handed a run without an issue.
+
+`longtext`, `select`, `options` and `title` came after inputs. A manifest that
+uses none of them is reported the same by a runner image from before and after
+them. One that uses them is a changed definition, as above: a runner image from
+before them refuses that manifest at start-up and claims nothing, and a runner
+that reports no `select` or `longtext` field is never handed a run whose
+workflow has one. Upgrade the server before a manifest uses them: an older
+server refuses every claim of a runner that reports a `longtext` or `select`
+field, and it ignores `title`.
 
 ### 3.3 Google documents
 

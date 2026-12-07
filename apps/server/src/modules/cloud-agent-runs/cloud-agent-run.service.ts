@@ -103,7 +103,7 @@ export class CloudAgentRunService {
         issueKey: issue?.issueKey ?? null,
         issueTitle: issue?.title ?? null,
         input: runInput,
-        displayTitle: input.displayTitle ?? null,
+        displayTitle: input.displayTitle ?? titleFromInput(workflow, runInput),
         jiraConnectorId: issue?.jiraConnectorId ?? null,
         trigger: RunTrigger.Manual,
         startedBy: actorId,
@@ -728,6 +728,12 @@ function startInput(workflow: WorkflowShape, input: StartRunInput): Record<strin
   const parsed = parseRunInput(workflow.input, input.input ?? {});
   if ('errors' in parsed) throw new BadRequestException(parsed.errors[0]);
   return parsed.values;
+}
+
+/** The value of the field the workflow marks as the title. Only a `text` is one line, whatever a runner advertises. */
+function titleFromInput(workflow: WorkflowShape, values: Record<string, string> | null): string | null {
+  const field = workflow.input?.fields.find(({ title, type }) => title && type === 'text');
+  return (field && values?.[field.name]?.slice(0, 255)) ?? null;
 }
 
 /**

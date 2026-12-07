@@ -142,6 +142,59 @@ describe('resolveManifest', () => {
     );
   });
 
+  it('advertises url and text fields with the JSON they had before options and title, and those keys only where set', () => {
+    const comment = { name: 'comment', type: 'text', label: 'Comment', required: false };
+    const shapeInput = (fields: unknown[]) =>
+      JSON.stringify(
+        workflowShape(resolveManifest(v2({ x: { ...review, input: { fields } } }), DEFAULT_PLUGIN).workflows[0]!).input,
+      );
+
+    expect(shapeInput([link, comment])).toBe(
+      '{"fields":[{"name":"link","type":"url","label":"Source link","required":true},' +
+        '{"name":"comment","type":"text","label":"Comment","required":false}]}',
+    );
+    expect(
+      shapeInput([
+        { name: 'version', type: 'text', label: 'Version', title: true },
+        { name: 'channel', type: 'select', label: 'Channel', options: [' stable ', 'beta'] },
+        { name: 'highlights', type: 'longtext', label: 'Highlights', required: false },
+      ]),
+    ).toBe(
+      '{"fields":[{"name":"version","type":"text","label":"Version","required":true,"title":true},' +
+        '{"name":"channel","type":"select","label":"Channel","required":true,"options":["stable","beta"]},' +
+        '{"name":"highlights","type":"longtext","label":"Highlights","required":false}]}',
+    );
+  });
+
+  it.each([
+    [
+      'a select without options',
+      [{ name: 'channel', type: 'select', label: 'Channel' }],
+      'x: input field channel is a select, so it needs options',
+    ],
+    [
+      'options on a field that is not a select',
+      [{ name: 'channel', type: 'text', label: 'Channel', options: ['stable', 'beta'] }],
+      'x: input field channel has options, which only a select takes',
+    ],
+    [
+      'the same option twice',
+      [{ name: 'channel', type: 'select', label: 'Channel', options: ['stable', 'stable '] }],
+      'x: the options of input field channel must be different',
+    ],
+    [
+      'two title fields',
+      [
+        { name: 'version', type: 'text', label: 'Version', title: true },
+        { name: 'codename', type: 'text', label: 'Codename', title: true },
+      ],
+      'x: at most one input field can be the title',
+    ],
+    ['a title field of type url', [{ ...link, title: true }], 'x: input field link is the title, so it must be a text'],
+  ])('refuses %s', (_case, fields, problem) => {
+    expect(() => resolveManifest(v2({ x: { ...review, input: { fields } } }), DEFAULT_PLUGIN)).toThrow(problem);
+  });
+
   it('refuses an input on a workflow that uses repositories', () => {
     const workflow = { ...review, repositories: 'write', input: { fields: [link] } };
     expect(() => resolveManifest(v2({ x: workflow }), DEFAULT_PLUGIN)).toThrow(

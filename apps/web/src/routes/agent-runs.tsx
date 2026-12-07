@@ -59,6 +59,8 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
   const usesRepositories = workflow?.repositories !== 'none';
   // A workflow with a declared input starts from it; its agent finds or creates the issue.
   const inputFields = workflow?.input?.fields;
+  // One of the fields names the run, so the form asks for no separate title.
+  const titledByInput = inputFields?.some((field) => field.title) ?? false;
   const input = Object.fromEntries(
     (inputFields ?? [])
       .map(({ name }) => [name, (inputValues[name] ?? '').trim()] as const)
@@ -89,7 +91,7 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
               .map((value) => value.trim())
               .filter(Boolean);
             const trimmedNotes = notes.trim();
-            const trimmedTitle = title.trim();
+            const trimmedTitle = titledByInput ? '' : title.trim();
             if (ready && workflow) {
               askForRunNotifications();
               mutation.mutate({
@@ -105,7 +107,15 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
         >
           <div className="flex min-w-[200px] flex-col gap-1.5">
             <Label htmlFor="agent-run-workflow">Workflow</Label>
-            <Select id="agent-run-workflow" value={workflow?.id ?? ''} onValueChange={setChosen}>
+            <Select
+              id="agent-run-workflow"
+              value={workflow?.id ?? ''}
+              onValueChange={(id) => {
+                setChosen(id);
+                // Values are kept by field name, and another workflow's field of that name may not take them.
+                setInputValues({});
+              }}
+            >
               <option value="" disabled>
                 {workflows.isPending
                   ? 'Loading…'
@@ -121,19 +131,45 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
             </Select>
           </div>
           {inputFields ? (
-            inputFields.map(({ name, type, label, required }) => (
-              <div key={name} className="flex min-w-[240px] flex-col gap-1.5">
-                <Label htmlFor={`agent-run-input-${name}`}>{required ? label : `${label} (optional)`}</Label>
-                <Input
-                  id={`agent-run-input-${name}`}
-                  type={type === 'url' ? 'url' : 'text'}
-                  value={inputValues[name] ?? ''}
-                  maxLength={type === 'url' ? 2048 : 2000}
-                  placeholder={type === 'url' ? 'https://' : undefined}
-                  onChange={(event) => setInputValues((values) => ({ ...values, [name]: event.target.value }))}
-                />
-              </div>
-            ))
+            inputFields.map(({ name, type, label, required, options }) => {
+              const id = `agent-run-input-${name}`;
+              const value = inputValues[name] ?? '';
+              const setValue = (next: string) => setInputValues((values) => ({ ...values, [name]: next }));
+              return (
+                <div key={name} className={`flex flex-col gap-1.5 ${type === 'longtext' ? 'w-full' : 'min-w-[240px]'}`}>
+                  <Label htmlFor={id}>{required ? label : `${label} (optional)`}</Label>
+                  {type === 'select' ? (
+                    <Select id={id} value={value} onValueChange={setValue}>
+                      <option value="" disabled={required}>
+                        {required ? 'Choose' : 'None'}
+                      </option>
+                      {(options ?? []).map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </Select>
+                  ) : type === 'longtext' ? (
+                    <Textarea
+                      id={id}
+                      value={value}
+                      maxLength={20000}
+                      rows={5}
+                      onChange={(event) => setValue(event.target.value)}
+                    />
+                  ) : (
+                    <Input
+                      id={id}
+                      type={type === 'url' ? 'url' : 'text'}
+                      value={value}
+                      maxLength={type === 'url' ? 2048 : 2000}
+                      placeholder={type === 'url' ? 'https://' : undefined}
+                      onChange={(event) => setValue(event.target.value)}
+                    />
+                  )}
+                </div>
+              );
+            })
           ) : (
             <div className="flex min-w-[200px] flex-col gap-1.5">
               <Label htmlFor="agent-run-issue">Jira issue key</Label>
@@ -145,16 +181,18 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
               />
             </div>
           )}
-          <div className="flex min-w-[240px] flex-col gap-1.5">
-            <Label htmlFor="agent-run-title">Title (optional)</Label>
-            <Input
-              id="agent-run-title"
-              value={title}
-              maxLength={255}
-              placeholder="Shown instead of the issue key"
-              onChange={(event) => setTitle(event.target.value)}
-            />
-          </div>
+          {!titledByInput && (
+            <div className="flex min-w-[240px] flex-col gap-1.5">
+              <Label htmlFor="agent-run-title">Title (optional)</Label>
+              <Input
+                id="agent-run-title"
+                value={title}
+                maxLength={255}
+                placeholder="Shown instead of the issue key"
+                onChange={(event) => setTitle(event.target.value)}
+              />
+            </div>
+          )}
           {usesRepositories && (
             <div className="flex min-w-[240px] flex-col gap-1.5">
               <Label htmlFor="agent-run-repositories">Repository keys (optional)</Label>

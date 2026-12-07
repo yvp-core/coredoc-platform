@@ -967,6 +967,25 @@ describe('Claude executor in the runner loop', () => {
       expect(seen[0]!.prd).toContain('Customers need order exports.');
       expect(seen[0]!.input).toBeUndefined();
     });
+
+    it('keeps INPUT.md beside the PRD for a longtext value, where the prompt says it is', async () => {
+      const details = { name: 'details', type: 'longtext' as const, label: 'Details', required: true };
+      const turn = inputTurn({
+        turn: { ...assignment().turn, kind: 'record' },
+        run: {
+          ...assignment().run,
+          input: { link: 'https://example.com/a', details: 'Exports first.\n# Then invoices' },
+        },
+        workflow: { ...workflow, input: { fields: [...workflow.input!.fields, details] } },
+        prd: assignment().prd,
+      });
+      const { done, seen } = runTurn(turn, { ...session('record'), submit: { summary: 'Recorded.' } }, { manifest });
+      await expect(done).resolves.toBe('completed');
+      expect(seen[0]!.prd).toContain('Customers need order exports.');
+      expect(seen[0]!.input).toContain('## Details (details)\n\n> Exports first.\n> # Then invoices\n');
+      expect(seen[0]!.prompt).toContain(`read it in ${join(seen[0]!.options.cwd!, 'INPUT.md')} under the heading`);
+      expect(seen[0]!.prompt).not.toContain('Then invoices');
+    });
   });
 
   it('a scope turn’s first prompt carries the run’s notes under their heading', async () => {

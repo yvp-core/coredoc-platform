@@ -935,12 +935,16 @@ function spendOf(result: SessionOutcome['result'], turn: TurnAssignment): TurnRe
   };
 }
 
-/** PRD.md, or INPUT.md for a run that started from an input and has no issue, so no PRD, yet. */
+/**
+ * PRD.md, or INPUT.md for a run that started from an input and has no issue, so no PRD, yet.
+ * A run with a `longtext` field keeps INPUT.md beside its PRD: the prompt points at the file for that value.
+ */
 async function writeTaskSource(turn: TurnAssignment, work: string): Promise<string> {
-  if (turn.prd === null && turn.run.input !== null) {
+  const longtext = turn.workflow.input?.fields.some((field) => field.type === 'longtext');
+  if (turn.run.input !== null && (turn.prd === null || longtext)) {
     const inputPath = join(work, 'INPUT.md');
     await writeFile(inputPath, inputDocument(turn), 'utf8');
-    return inputPath;
+    if (turn.prd === null) return inputPath;
   }
   const prdPath = join(work, 'PRD.md');
   await writeFile(prdPath, turn.prd?.markdown ?? '(The server sent no PRD.)\n', 'utf8');
