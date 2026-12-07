@@ -347,7 +347,7 @@ function Item({
         <Event
           id={item.id}
           at={item.at}
-          tone={item.status === 'done' ? 'ok' : item.status === 'failed' ? 'err' : 'plain'}
+          tone={({ done: 'ok', failed: 'err', partial: 'warn', cancelled: 'plain' } as const)[item.status]}
         >
           <span className={item.status === 'failed' ? 'text-danger-text' : undefined}>{item.text}</span>
         </Event>
