@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CloudAgentRunIssueReader } from '../../modules/cloud-agent-runs/cloud-agent-run-issue-reader.js';
 import type { CloudAgentRunJiraConnector } from '../../modules/cloud-agent-runs/cloud-agent-run-jira-connector.js';
-import type { JiraClient } from '../../modules/delivery/jira-client.js';
+import { JiraApiError, type JiraClient } from '../../modules/delivery/jira-client.js';
 import { McpAuthKind } from '../mcp-auth-context.js';
 import { AgentJiraTools } from './agent-jira.tools.js';
 
@@ -42,13 +42,22 @@ const startingTurn = (run: Record<string, unknown> = {}, kind = 'draft') => ({
   run: { id: 'run-1', jiraIssueId: null, input: { link: 'https://example.com/a' }, workflowShape: WORKFLOW, ...run },
 });
 
-function tools(turn: unknown = null) {
+interface Faults {
+  /** Runs in place of Jira's answer to a create, after Jira has taken the request. */
+  jiraAnswer?: (call: number) => Promise<void> | void;
+  /** The transactions that fail, counted from 1; a create opens one to count the call and one to record it. */
+  failingTransactions?: number[];
+}
+
+function tools(turn: unknown = null, faults: Faults = {}) {
   const searches: string[] = [];
   const created: unknown[] = [];
   const client = {
     createIssue: async (...args: unknown[]) => {
       created.push(args);
-      return { id: `${1098 + created.length}`, key: `PROJ-${98 + created.length}` };
+      const call = created.length;
+      await faults.jiraAnswer?.(call);
+      return { id: `${1098 + call}`, key: `PROJ-${98 + call}` };
     },
     getIssue: async (key: string) => {
       const issue = ISSUES[key];
@@ -121,14 +130,26 @@ function tools(turn: unknown = null) {
       createMany: async ({ data }: { data: Array<{ seq: number; payload: unknown }> }) => events.push(...data),
     },
   };
+  let transactions = 0;
+  // One transaction at a time, as the run's row lock makes them.
+  let last: Promise<unknown> = Promise.resolve();
   const prisma = {
     cloudAgentRunTurn: { findFirst: async () => turn },
-    $transaction: (run: (client: typeof tx) => unknown) => run(tx),
+    $transaction: (run: (client: typeof tx) => unknown) => {
+      const next = last.then(() => {
+        transactions += 1;
+        if (faults.failingTransactions?.includes(transactions)) throw new Error('the database went away');
+        return run(tx);
+      });
+      last = next.catch(() => undefined);
+      return next;
+    },
   };
   return {
     tools: new AgentJiraTools(new CloudAgentRunIssueReader(connector), prisma as never),
     searches,
     created,
+    events,
   };
 }
 
@@ -232,6 +253,95 @@ describe('agent Jira tools', () => {
       }
       await jira.jiraCreateIssue(story, {} as never, agentTurn());
       expect(created).toHaveLength(1);
+    });
+
+    it('keeps a create counted when Jira made the issue and recording it failed, and still answers its key', async () => {
+      const { tools: jira, created } = tools(startingTurn(), { failingTransactions: [2] });
+      const first = await jira.jiraCreateIssue(story, {} as never, agentTurn());
+      const second = await jira.jiraCreateIssue(story, {} as never, agentTurn());
+      const third = await jira.jiraCreateIssue(story, {} as never, agentTurn());
+
+      expect(text(first)).toContain('Created PROJ-99.');
+      expect(text(second)).toContain('Created PROJ-100.');
+      expect(third.isError).toBe(true);
+      expect(text(third)).toBe(
+        'This run has already created PROJ-100 and made 1 call whose outcome Jira did not confirm, and a run creates at most 2 issues. Create no more: find the issue with jira_search and attach it with attach_issue.',
+      );
+      expect(created).toHaveLength(2);
+    });
+
+    it.each([
+      [
+        'the request timed out',
+        () => {
+          throw new DOMException('This operation was aborted', 'AbortError');
+        },
+      ],
+      [
+        'Jira answered with a server error',
+        () => {
+          throw new JiraApiError(504, '/rest/api/3/issue');
+        },
+      ],
+    ])('keeps a create counted when %s, and tells the agent to look for the issue', async (_case, jiraAnswer) => {
+      const { tools: jira, created } = tools(startingTurn(), {
+        jiraAnswer: (call) => (call === 1 ? jiraAnswer() : undefined),
+      });
+      const unknown = await jira.jiraCreateIssue(story, {} as never, agentTurn());
+      const second = await jira.jiraCreateIssue(story, {} as never, agentTurn());
+      const third = await jira.jiraCreateIssue(story, {} as never, agentTurn());
+
+      expect(unknown.isError).toBe(true);
+      expect(text(unknown)).toBe(
+        'Jira did not confirm whether the issue was created. It may exist: search for it before creating it again. This call counts toward the 2 issues a run creates.',
+      );
+      expect(text(second)).toContain('Created PROJ-100.');
+      expect(third.isError).toBe(true);
+      expect(text(third)).toContain('created PROJ-100 and made 1 call whose outcome Jira did not confirm');
+      expect(created).toHaveLength(2);
+    });
+
+    it('stops counting a create that Jira answered with a rejection', async () => {
+      const {
+        tools: jira,
+        created,
+        events,
+      } = tools(startingTurn(), {
+        jiraAnswer: (call) => {
+          if (call <= 3) throw new JiraApiError(422, '/rest/api/3/issue');
+        },
+      });
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const rejected = await jira.jiraCreateIssue(story, {} as never, agentTurn());
+        expect(rejected.isError).toBe(true);
+        expect(text(rejected)).toContain('no issue was created');
+      }
+      const first = await jira.jiraCreateIssue(story, {} as never, agentTurn());
+      const second = await jira.jiraCreateIssue(story, {} as never, agentTurn());
+
+      expect([text(first), text(second)].map((answer) => answer.split('\n')[0])).toEqual([
+        'Created PROJ-102.',
+        'Created PROJ-103.',
+      ]);
+      expect(created).toHaveLength(5);
+      expect(events.map((event) => (event.payload as { code: string }).code).slice(0, 2)).toEqual([
+        'issue_create_started',
+        'issue_create_rejected',
+      ]);
+    });
+
+    it('lets calls made at the same time create no more than two issues between them', async () => {
+      const { promise: held, resolve: release } = Promise.withResolvers<void>();
+      const { tools: jira, created } = tools(startingTurn(), { jiraAnswer: () => held });
+      const calls = [1, 2, 3].map(() => jira.jiraCreateIssue(story, {} as never, agentTurn()));
+      const refused = await Promise.race(calls);
+      release();
+      const answers = await Promise.all(calls);
+
+      expect(refused.isError).toBe(true);
+      expect(text(refused)).toContain('made 2 calls whose outcome Jira did not confirm');
+      expect(answers.filter((answer) => !answer.isError)).toHaveLength(2);
+      expect(created).toHaveLength(2);
     });
 
     it.each([

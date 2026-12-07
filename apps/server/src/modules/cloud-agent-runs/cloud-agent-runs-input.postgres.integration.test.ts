@@ -21,11 +21,14 @@ import { buildPrismaAdapter } from '../../database/create-prisma-client.js';
 import { encrypt } from '../../database/encryption.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { PrismaClient } from '../../generated/prisma/client.js';
+import { McpAuthKind } from '../../mcp/mcp-auth-context.js';
+import { AgentJiraTools } from '../../mcp/tools/agent-jira.tools.js';
 import { GITHUB_CLIENT_FACTORY } from '../delivery/github-importer.service.js';
 import { JIRA_CLIENT_FACTORY } from '../delivery/jira-importer.service.js';
 import { TokensController } from '../tokens/tokens.controller.js';
 import { TokensService } from '../tokens/tokens.service.js';
 import { CLOUD_AGENT_RUN_ARCHIVE_STORE } from './cloud-agent-run-archive.store.js';
+import { CloudAgentRunIssueReader } from './cloud-agent-run-issue-reader.js';
 import { CloudAgentRunSweep } from './cloud-agent-run-sweep.service.js';
 import { CloudAgentRunnerController } from './cloud-agent-runner.controller.js';
 import { CloudAgentRunsController } from './cloud-agent-runs.controller.js';
@@ -651,6 +654,92 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
       previousRunId: first.id,
       branch: `coredoc/run-${again.id.slice(0, 8)}`,
     });
+  });
+
+  it('refuses to re-run a run without an issue once its workflow takes no input, and starts nothing', async () => {
+    const workflow = { ...FROM_LINK, id: 'input-dropped' };
+    const own = await advertise([workflow]);
+    const { body: first } = await start({ workflow: workflow.id, input: { link: LINK } }).expect(201);
+    await fail(await claimTurn(own)).expect(200);
+    own.versions = advertising({ runner: '0.0.1-test' }, [{ ...workflow, input: undefined }]);
+    await claim(own).expect(204);
+    const runs = await runCount();
+
+    const refused = await act(first.id, 'rerun').expect(400);
+
+    expect(refused.body.message).toBe(
+      'Workflow "input-dropped" no longer takes an input, so a run without an issue cannot be re-run; start a new run',
+    );
+    expect(await runCount()).toBe(runs);
+  });
+
+  it('refuses to re-run a run without an issue whose input no longer fits the workflow’s fields', async () => {
+    const workflow = { ...FROM_LINK, id: 'input-changed' };
+    const own = await advertise([workflow]);
+    const { body: first } = await start({ workflow: workflow.id, input: { link: LINK } }).expect(201);
+    await fail(await claimTurn(own)).expect(200);
+    const fields = [{ name: 'source', type: 'url' as const, label: 'Source', required: true }];
+    own.versions = advertising({ runner: '0.0.1-test' }, [{ ...workflow, input: { fields } }]);
+    await claim(own).expect(204);
+    const runs = await runCount();
+
+    const refused = await act(first.id, 'rerun').expect(400);
+
+    expect(refused.body.message).toBe(
+      'This run’s input no longer fits workflow "input-changed" (input.source is required; input.link is not a field of this workflow); start a new run',
+    );
+    expect(await runCount()).toBe(runs);
+  });
+
+  it('re-runs a run that has its issue after its workflow stopped taking an input', async () => {
+    const workflow = { ...FROM_LINK, id: 'input-dropped-with-issue' };
+    const own = await advertise([workflow]);
+    const issueKey = newIssue();
+    const { body: first } = await start({ workflow: workflow.id, input: { link: LINK } }).expect(201);
+    const turn = await claimTurn(own);
+    expect((await turnCall(turn, 'attach-issue', { issueKey }).expect(200)).body.accepted).toBe(true);
+    await fail(turn).expect(200);
+    own.versions = advertising({ runner: '0.0.1-test' }, [{ ...workflow, input: undefined }]);
+    await claim(own).expect(204);
+
+    const { body: again } = await act(first.id, 'rerun').expect(201);
+
+    expect(again).toMatchObject({ issueKey, input: { link: LINK }, previousRunId: first.id });
+  });
+
+  it('lets jira_create_issue calls made at the same time create two issues between them, each recorded', async () => {
+    const workflow = { ...FROM_LINK, id: 'link-creates', tools: { ...FROM_LINK.tools, jira: ['read', 'write'] } };
+    const own = await advertise([workflow as WorkflowShape]);
+    const { body: run } = await start({ workflow: workflow.id, input: { link: LINK } }).expect(201);
+    const turn = await claimTurn(own);
+    const tools = new AgentJiraTools(app.get(CloudAgentRunIssueReader), prisma as unknown as PrismaService);
+    const agent = {
+      workspaceId,
+      user: { id: 'agent' },
+      mcpAuthKind: McpAuthKind.ServiceToken,
+      serviceTokenPermissions: ['jira:read'],
+      serviceTokenTurnId: turn.id,
+    } as never;
+    const story = { projectKey: 'PROJ', issueType: 'Story', summary: 'Export orders' };
+
+    const answers = await Promise.all([1, 2, 3].map(() => tools.jiraCreateIssue(story, {} as never, agent)));
+
+    const made = answers.filter((answer) => !answer.isError);
+    expect(made).toHaveLength(2);
+    const events = await prisma.cloudAgentRunEvent.findMany({
+      where: { runId: run.id, type: 'run_event', payload: { path: ['code'], string_starts_with: 'issue_create' } },
+      orderBy: { seq: 'asc' },
+    });
+    const payloads = events.map((event) => event.payload as { code: string; issueKey?: string; attempt?: number });
+    expect(payloads.filter(({ code }) => code === 'issue_create_started')).toHaveLength(2);
+    expect(
+      payloads
+        .filter(({ code }) => code === 'issue_created')
+        .map(({ issueKey }) => `Created ${issueKey}.`)
+        .sort(),
+    ).toEqual(made.map((answer) => answer.content[0]!.text.split('\n')[0]).sort());
+    const fourth = await tools.jiraCreateIssue(story, {} as never, agent);
+    expect(fourth.content[0]!.text).toMatch(/^This run has already created PROJ-\d+ and PROJ-\d+, and a run creates/);
   });
 
   it('continues a failed run without an issue while other such runs exist, newer ones included', async () => {

@@ -129,6 +129,7 @@ export class CloudAgentRunService {
     if (!previous) throw runNotFound();
     // The workflow as the runners define it now, not the previous run's copy.
     const workflow = await this.workflows.startable(workspaceId, previous.workflow, actor);
+    const runInput = rerunInput(workflow, previous);
 
     const runId = await this.createLocked(workspaceId, previous.issueKey, async (tx) => {
       const current = await tx.cloudAgentRun.findUniqueOrThrow({
@@ -148,7 +149,7 @@ export class CloudAgentRunService {
         jiraIssueId: previous.jiraIssueId,
         issueKey: previous.issueKey,
         issueTitle: previous.issueTitle,
-        input: previous.input as Record<string, string> | null,
+        input: runInput,
         displayTitle: previous.displayTitle,
         jiraConnectorId: previous.jiraConnectorId,
         trigger: RunTrigger.Rerun,
@@ -726,6 +727,27 @@ function startInput(workflow: WorkflowShape, input: StartRunInput): Record<strin
   if (!input.input && input.issueKey) return null;
   const parsed = parseRunInput(workflow.input, input.input ?? {});
   if ('errors' in parsed) throw new BadRequestException(parsed.errors[0]);
+  return parsed.values;
+}
+
+/**
+ * A run that has its issue starts from it again, whatever its input was. One without an issue starts
+ * from its input alone, so the input must still be what the workflow takes.
+ */
+function rerunInput(workflow: WorkflowShape, previous: CloudAgentRun): Record<string, string> | null {
+  const stored = previous.input as Record<string, string> | null;
+  if (previous.jiraIssueId !== null) return stored;
+  if (!workflow.input) {
+    throw new BadRequestException(
+      `Workflow "${workflow.id}" no longer takes an input, so a run without an issue cannot be re-run; start a new run`,
+    );
+  }
+  const parsed = parseRunInput(workflow.input, stored ?? {});
+  if ('errors' in parsed) {
+    throw new BadRequestException(
+      `This run’s input no longer fits workflow "${workflow.id}" (${parsed.errors.join('; ')}); start a new run`,
+    );
+  }
   return parsed.values;
 }
 
