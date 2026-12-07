@@ -221,7 +221,34 @@ const RELOAD_CODES = new Set([
  * that fills the last open slot sends all answers to the agent. A question can be handed to the
  * workspace's consultant while it has no saved answer, and taken back.
  */
-function ClarificationCard({ wsId, run, open }: { wsId: string; run: AgentRunDetail; open: AgentRunQuestion }) {
+type OpenDraft = (version: number) => void;
+
+/** The draft the agent saved before it asked: the person reads it beside the question. */
+function DraftLink({ question, onOpenDraft }: { question: AgentRunQuestion; onOpenDraft: OpenDraft }) {
+  const version = question.draftVersion;
+  if (version == null) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => onOpenDraft(version)}
+      className="self-start text-[13px] text-blue hover:underline"
+    >
+      Draft v{version}
+    </button>
+  );
+}
+
+function ClarificationCard({
+  wsId,
+  run,
+  open,
+  onOpenDraft,
+}: {
+  wsId: string;
+  run: AgentRunDetail;
+  open: AgentRunQuestion;
+  onOpenDraft: OpenDraft;
+}) {
   const queryClient = useQueryClient();
   const detailKey = ['ws', wsId, 'agent-runs', run.id] as const;
   const [drafts, setDrafts] = useState<Draft[]>(() => open.questions.map(() => EMPTY));
@@ -312,6 +339,7 @@ function ClarificationCard({ wsId, run, open }: { wsId: string; run: AgentRunDet
         sub={`Asked ${formatRelativeTime(open.askedAt)}, while ${phaseActivity(open.phase)}. Each answer is saved on its own; the session resumes once every question has one.`}
       />
       <CardBody className="flex flex-col gap-5">
+        <DraftLink question={open} onOpenDraft={onOpenDraft} />
         {open.questions.map((question, index) => {
           const slot = slots[index];
           const forConsultant = question.audience === 'consultant';
@@ -514,15 +542,17 @@ export function QuestionCard({
   wsId,
   run,
   question,
+  onOpenDraft,
 }: {
   wsId: string;
   run: AgentRunDetail;
   question: AgentRunQuestion;
+  onOpenDraft: OpenDraft;
 }) {
   return question.kind === 'repository_request' ? (
     <OpenQuestion key={question.requestId} wsId={wsId} run={run} open={question} />
   ) : (
-    <ClarificationCard key={question.requestId} wsId={wsId} run={run} open={question} />
+    <ClarificationCard key={question.requestId} wsId={wsId} run={run} open={question} onOpenDraft={onOpenDraft} />
   );
 }
 
@@ -537,9 +567,10 @@ function answeredOn(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-export function AnsweredQuestion({ question }: { question: AgentRunQuestion }) {
+export function AnsweredQuestion({ question, onOpenDraft }: { question: AgentRunQuestion; onOpenDraft: OpenDraft }) {
   return (
     <div className="flex flex-col gap-3">
+      <DraftLink question={question} onOpenDraft={onOpenDraft} />
       {question.questions.map((asked, index) => {
         const answer = question.answers?.[index];
         const slot = question.slots?.[index];

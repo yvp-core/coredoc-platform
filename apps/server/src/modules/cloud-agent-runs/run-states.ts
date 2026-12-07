@@ -85,6 +85,12 @@ export enum QuestionState {
   Cancelled = 'cancelled',
 }
 
+/** A question a person is asked: its turn ends parked, so a draft that turn saved is never published. */
+export const QUESTION_PARKS_ITS_TURN = {
+  kind: QuestionKind.Clarification,
+  state: { in: [QuestionState.Open, QuestionState.Answered] },
+};
+
 export { QuestionsPolicy, RunFailureCode, ScopeAcceptancePolicy };
 
 /** `draft` is the running turn's proposal, hidden from people. `result` is a result's document: never a proposal. */

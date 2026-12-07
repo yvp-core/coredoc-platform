@@ -261,7 +261,12 @@ function Item({
           <li id={`run-${item.id}`} className="grid scroll-mt-6 grid-cols-[28px_minmax(0,1fr)] gap-3">
             <Avatar tone="ask">?</Avatar>
             <div className="min-w-0 max-w-[100ch]">
-              <QuestionCard wsId={wsId} run={run} question={item.question} />
+              <QuestionCard
+                wsId={wsId}
+                run={run}
+                question={item.question}
+                onOpenDraft={(version) => onOpen({ kind: 'spec', version })}
+              />
             </div>
           </li>
         );
@@ -269,7 +274,7 @@ function Item({
       return (
         <Message id={item.id} tone="ask" avatar="?">
           <Who label={item.question.kind === 'repository_request' ? 'Repository request' : 'Question'} at={item.at} />
-          <AnsweredQuestion question={item.question} />
+          <AnsweredQuestion question={item.question} onOpenDraft={(version) => onOpen({ kind: 'spec', version })} />
         </Message>
       );
     case 'withheld':

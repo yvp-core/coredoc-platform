@@ -25,6 +25,7 @@ import {
   cloudAgentRunError,
   CloudAgentRunErrorCode,
   isTerminalRunStatus,
+  QUESTION_PARKS_ITS_TURN,
   RunEventCode,
   RunStatus,
   RunTrigger,
@@ -541,10 +542,19 @@ export class CloudAgentRunScopeService {
     });
   }
 
-  /** Drafts stay hidden. `viewerRole` is the reader's workspace role: a rule's wording shows only to those intent is on for. */
+  /**
+   * A draft stays hidden unless a question was asked about it; it is then listed as a draft, and
+   * `latest` and review still pass over it. `viewerRole` is the reader's workspace role: a rule's
+   * wording shows only to those intent is on for.
+   */
   async versions(workspaceId: string, runId: string, viewerRole?: string) {
+    const askedAbout = [...(await draftsAskedAbout(this.prisma, workspaceId, runId)).values()];
     const rows = await this.prisma.cloudAgentRunSpecVersion.findMany({
-      where: { workspaceId, runId, status: { notIn: NOT_A_PROPOSAL } },
+      where: {
+        workspaceId,
+        runId,
+        OR: [{ status: { notIn: NOT_A_PROPOSAL } }, { status: SpecStatus.Draft, version: { in: askedAbout } }],
+      },
       orderBy: { version: 'asc' },
     });
     return this.withReviewers(workspaceId, rows, viewerRole);
@@ -729,6 +739,33 @@ export async function nextSpecVersion(tx: Tx, run: Pick<CloudAgentRun, 'id' | 'w
 function sameText(a: string, b: string): boolean {
   const lines = (text: string) => text.replace(/\r\n?/g, '\n');
   return lines(a) === lines(b);
+}
+
+/**
+ * The draft each question is about, by `requestId`: the one saved in the turn that asked. Only
+ * these drafts are shown to people, and never as a proposal.
+ */
+export async function draftsAskedAbout(
+  prisma: PrismaService,
+  workspaceId: string,
+  runId: string,
+): Promise<Map<string, number>> {
+  const asked = await prisma.cloudAgentRunQuestion.findMany({
+    where: { workspaceId, runId, askedInTurnId: { not: null }, ...QUESTION_PARKS_ITS_TURN },
+    select: { requestId: true, askedInTurnId: true },
+  });
+  if (asked.length === 0) return new Map();
+  const drafts = await prisma.cloudAgentRunSpecVersion.findMany({
+    where: { workspaceId, runId, status: SpecStatus.Draft, turnId: { in: asked.map((row) => row.askedInTurnId!) } },
+    select: { turnId: true, version: true },
+  });
+  const versions = new Map(drafts.map((draft) => [draft.turnId, draft.version]));
+  return new Map(
+    asked.flatMap((row) => {
+      const version = versions.get(row.askedInTurnId);
+      return version === undefined ? [] : [[row.requestId, version] as const];
+    }),
+  );
 }
 
 export function projectSpec(row: CloudAgentRunSpecVersion) {

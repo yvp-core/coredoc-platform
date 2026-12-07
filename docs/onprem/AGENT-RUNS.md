@@ -591,7 +591,10 @@ Then, under **Settings → Agent runs** (workspace admins):
    the team sees those pieces without the markers, and the consultant does
    not see them at all, on any question the consultant sees. The stored text
    keeps the tag and the markers, so the answer reaches the agent under the
-   text it asked.
+   text it asked. When a question is about the agent's plan, the agent saves
+   the plan as a draft before it asks, and the question on the run page links
+   to that draft. A draft is only read: nobody accepts it or sends it back,
+   and the proposal that follows the answer is reviewed as usual.
 
 Each runner token shows its runner's last report, on the settings page and on
 the **Agent runs** page:

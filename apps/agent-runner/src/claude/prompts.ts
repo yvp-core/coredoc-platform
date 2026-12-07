@@ -148,6 +148,11 @@ export function runPreamble(turn: TurnAssignment, entrySkill?: string, methodOwn
     run.questionsPolicy === 'pause'
       ? '- A question parks this session for a person in Coredoc; their answer arrives when the session resumes. Ask everything you need in one AskUserQuestion call.'
       : '- No one answers questions during this run: an AskUserQuestion call is answered at once, and you decide on stated assumptions that you list in your run-control call.',
+    ...(run.questionsPolicy === 'pause' && !final
+      ? [
+          `- When a question is about your draft, call ${PROPOSE_SCOPE_TOOL} first, then ask: the person sees that draft beside the question. Do not put the plan into the question.`,
+        ]
+      : []),
     '',
     'Run-control tools of this phase (main session only: a subagent returns what it needs to the main session):',
     ...(startsFromInput(turn)

@@ -249,6 +249,13 @@ export function specVersions(run: Pick<AgentRunDetail, 'latestSpec'>, specs: rea
   return [...byVersion.values()].sort((a, b) => a.version - b.version);
 }
 
+/** A draft a question was asked about is listed with the versions, but nothing reviews it or compares against it. */
+export const isProposal = (spec: AgentRunSpec): boolean => spec.status !== 'draft';
+
+/** Moves with every new proposal and every new draft a question is about: what the version list is refetched by. */
+export const newestSpecVersion = (run: Pick<AgentRunDetail, 'latestSpec' | 'questions'>): number =>
+  Math.max(run.latestSpec?.version ?? 0, ...(run.questions ?? []).map((question) => question.draftVersion ?? 0));
+
 const latest = (values: Array<string | null | undefined>): string | null =>
   values
     .filter((value): value is string => Boolean(value))
