@@ -475,7 +475,7 @@ export class CloudAgentRunScopeService {
         tx,
         updated,
         run.phase,
-        `A reviewer requested changes to scope version ${version}:\n\n${text}\n\nRevise the specification and the scope, then call propose_scope again.`,
+        `A reviewer requested changes to scope version ${version}:\n\n${text}\n\nWhen this asks for a change, revise the specification and the scope, then call propose_scope again. When it only asks a question, answer it at the start of the summary and call propose_scope again with the specification and the scope as they are: do not re-check or rewrite what the question does not touch.`,
         at,
       );
     });

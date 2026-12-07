@@ -44,11 +44,22 @@ const STATUS_LABELS: Record<RunStatus, string> = {
 
 const RUNNING_LABELS: Record<string, string> = { scope: 'Scoping', implement: 'Implementing' };
 
+/** The work was delivered with acceptance criteria unmet: stored as a failure, shown as its own outcome. */
+export function isPartialResult(status: string, failureCode?: string | null): boolean {
+  return status === 'failed' && failureCode === 'incomplete_result';
+}
+
 /**
  * A running run reads by its phase: the default workflow's own words, any other phase by its id. A
  * workflow that names its proposal is not waiting on a scope.
  */
-export function statusLabel(status: string, phase?: string, workflow?: RunWorkflow): string {
+export function statusLabel(
+  status: string,
+  phase?: string,
+  workflow?: RunWorkflow,
+  failureCode?: string | null,
+): string {
+  if (isPartialResult(status, failureCode)) return 'Partial result';
   if (status === 'running' && phase) return RUNNING_LABELS[phase] ?? `Running ${phase}`;
   if (status === 'awaiting_scope_acceptance' && workflow?.labels?.proposal) return 'Awaiting acceptance';
   return STATUS_LABELS[status as RunStatus] ?? status;
@@ -79,7 +90,8 @@ export function phaseActivity(phase: string): string {
 
 type StatusTone = 'ok' | 'warn' | 'err' | 'info' | 'neutral';
 
-export function statusTone(status: RunStatus): StatusTone {
+export function statusTone(status: RunStatus, failureCode?: string | null): StatusTone {
+  if (isPartialResult(status, failureCode)) return 'warn';
   if (status === 'done') return 'ok';
   if (status === 'failed') return 'err';
   if (status === 'cancelled' || status === 'queued') return 'neutral';

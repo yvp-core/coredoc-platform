@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
+import { DownloadIcon } from 'lucide-react';
 import { useState } from 'react';
 
 import { agentRunActivityQueryOptions, agentRunSpecsQueryOptions } from '@/api/queries/agent-runs';
@@ -35,12 +36,25 @@ export function SpecDrawer({
       title={workflowLabels(run.workflow).proposal ?? 'Spec'}
       wide
       actions={
-        all.length > 1 && shown ? (
-          <Segmented
-            value={String(shown.version)}
-            onChange={(value) => setSelected(Number(value))}
-            items={all.map((spec) => ({ value: String(spec.version), label: `v${spec.version}` }))}
-          />
+        shown ? (
+          <>
+            {all.length > 1 && (
+              <Segmented
+                value={String(shown.version)}
+                onChange={(value) => setSelected(Number(value))}
+                items={all.map((spec) => ({ value: String(spec.version), label: `v${spec.version}` }))}
+              />
+            )}
+            <a
+              href={`data:text/markdown;charset=utf-8,${encodeURIComponent(shown.markdown)}`}
+              download={`${run.issueKey}-v${shown.version}.md`}
+              title="Download this version as markdown"
+              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[12px] text-ink-2 hover:bg-surface-2"
+            >
+              <DownloadIcon className="size-3.5" />
+              .md
+            </a>
+          </>
         ) : null
       }
       onClose={onClose}

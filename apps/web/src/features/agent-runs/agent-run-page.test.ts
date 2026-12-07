@@ -305,6 +305,19 @@ describe('conversationItems', () => {
     expect(items[2]).toMatchObject({ kind: 'continued', text: 'Push again.' });
   });
 
+  it('reads a partial result as delivered work with unmet criteria, not as a bare failure code', () => {
+    const partial = run({
+      status: 'failed',
+      failureCode: 'incomplete_result',
+      failureReason: 'AC-2: not met',
+      finishedAt: at(15, 0),
+    });
+    expect(conversationItems(partial, [], [], []).at(-1)).toMatchObject({
+      status: 'partial',
+      text: 'Partial result: the work is delivered, and these acceptance criteria are not met: AC-2: not met',
+    });
+  });
+
   it('offers the review actions on the newest proposal only while the run waits for acceptance', () => {
     const waiting = run({ status: 'awaiting_scope_acceptance', finishedAt: null, latestSpec: specs[1]! });
     const reviewable = conversationItems(waiting, specs, [], [])
