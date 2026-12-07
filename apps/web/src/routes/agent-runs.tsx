@@ -285,8 +285,8 @@ export function WorkspaceAgentRuns() {
                             <Td>{run.workflow.title}</Td>
                             <Td>
                               <span className="inline-flex items-center gap-1.5">
-                                <Badge variant={statusTone(run.status)}>
-                                  {statusLabel(run.status, run.phase, run.workflow)}
+                                <Badge variant={statusTone(run.status, run.failureCode)}>
+                                  {statusLabel(run.status, run.phase, run.workflow, run.failureCode)}
                                 </Badge>
                                 {waiting && <span className="text-[12px] text-ink-4">waiting for a runner</span>}
                               </span>

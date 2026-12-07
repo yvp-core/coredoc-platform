@@ -1,5 +1,5 @@
 /** Payloads are free-form on the wire, so nothing here throws on a shape it does not recognise. */
-import { isGatedPhase, isTerminalStatus } from './agent-run-presentation.js';
+import { isGatedPhase, isPartialResult, isTerminalStatus } from './agent-run-presentation.js';
 import type {
   AgentRunDetail,
   AgentRunEvent,
@@ -157,7 +157,7 @@ export type ConversationItem =
     }
   | { kind: 'result'; id: string; at: string; result: AgentRunResult; points: string[]; pulls: AgentRunPullRequest[] }
   | { kind: 'delivery'; id: string; at: string; pulls: AgentRunPullRequest[]; lines: JiraLine[] }
-  | { kind: 'ended'; id: string; at: string; status: 'done' | 'failed' | 'cancelled'; text: string }
+  | { kind: 'ended'; id: string; at: string; status: 'done' | 'failed' | 'cancelled' | 'partial'; text: string }
   | { kind: 'continued'; id: string; at: string; text: string; automatic: boolean };
 
 const TRIGGER_TEXT: Record<string, string> = {
@@ -330,7 +330,7 @@ export function conversationItems(
       kind: 'ended',
       id: 'ended',
       at: run.finishedAt,
-      status: run.status,
+      status: isPartialResult(run.status, run.failureCode) ? 'partial' : run.status,
       text: endedText(run.status, run.failureCode, run.failureReason),
     });
   }
@@ -345,7 +345,7 @@ export function conversationItems(
         kind: 'ended',
         id: `ended-${event.seq}`,
         at: endedAt,
-        status: from,
+        status: isPartialResult(from, text(event.payload.failureCode)) ? 'partial' : from,
         text: endedText(from, text(event.payload.failureCode), text(event.payload.failureReason)),
       });
     }
@@ -372,6 +372,9 @@ export function conversationItems(
 }
 
 function endedText(status: 'done' | 'failed' | 'cancelled', code: string | null, reason: string | null): string {
+  if (isPartialResult(status, code)) {
+    return `Partial result: the work is delivered, and these acceptance criteria are not met${reason ? `: ${reason}` : '.'}`;
+  }
   if (status === 'failed') return `Failed${code ? ` (${code})` : ''}${reason ? `: ${reason}` : ''}`;
   if (status === 'cancelled') return `Cancelled${reason ? `: ${reason}` : ''}`;
   return 'Done';

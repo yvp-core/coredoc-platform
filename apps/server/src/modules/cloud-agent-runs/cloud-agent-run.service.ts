@@ -687,7 +687,9 @@ function continuationInput(
   const stopped =
     run.status === RunStatus.Done
       ? 'was delivered'
-      : `failed (${run.failureCode ?? 'unknown'}): ${run.failureReason ?? 'no reason was recorded'}`;
+      : run.failureCode === RunFailureCode.IncompleteResult
+        ? `delivered a partial result. Acceptance criteria not met: ${run.failureReason ?? 'none were listed'}`
+        : `failed (${run.failureCode ?? 'unknown'}): ${run.failureReason ?? 'no reason was recorded'}`;
   const pulls = recordedPullRequests(run).map((pull) => pull.url);
   const message = text ? `\n\nTheir message:\n\n${text}` : '\n\nContinue where you stopped.';
   const closing = gated

@@ -219,6 +219,7 @@ export function scopePrompt(
     ...steps,
     '',
     'Do not change any repository and do not run git writes.',
+    'The specification is shown in Coredoc and is never committed: the implement phase is forbidden to write it into a repository, so no scope item or acceptance criterion may ask for that.',
     ...candidatesBlock(candidates),
     ...notesBlock(turn),
   ].join('\n');
