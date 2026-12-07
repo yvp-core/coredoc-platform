@@ -72,7 +72,7 @@ interface SessionScript {
   /** Lists the run-control tools the session is offered into the record's `tools`. */
   listTools?: boolean;
   submit?: SubmitResultRequest;
-  /** What the agent writes to RESULT.md before it submits. */
+  /** What the agent writes to RESULT.md, before it submits when it does. */
   resultFile?: string;
   /** What the agent writes to spec.md before each proposal: the proposal's markdown by default, nothing when null. */
   specFile?: string | null;
@@ -261,6 +261,7 @@ function fakeQuery(
         await client.close();
       }
 
+      if (script.resultFile !== undefined) await writeFile(join(options.cwd!, 'RESULT.md'), script.resultFile);
       if (script.listTools || script.submit) {
         const server = options.mcpServers!.agent_run as { instance: { connect(transport: unknown): Promise<void> } };
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -269,7 +270,6 @@ function fakeQuery(
         await client.connect(clientTransport);
         if (script.listTools) record.tools = (await client.listTools()).tools.map(({ name }) => name).sort();
         if (script.submit) {
-          if (script.resultFile !== undefined) await writeFile(join(options.cwd!, 'RESULT.md'), script.resultFile);
           const answer = await client.callTool({ name: 'submit_result', arguments: { ...script.submit } });
           if (answer.isError) record.toolErrors.push(JSON.stringify(answer.content));
         }
@@ -881,6 +881,30 @@ describe('Claude executor in the runner loop', () => {
         await oversized.done;
         expect(oversized.seen[0]!.toolErrors.join()).toContain(`RESULT.md is ${2 * MAX_SPEC_MARKDOWN_CHARS} bytes`);
         expect(api.results).toEqual([]);
+      });
+
+      it('a result file written before a pause is handed in by the resumed session, and by no submit after it', async () => {
+        const first = phaseTurn(contractReview!, 'apply');
+        const turn = (ordinal: number, script: SessionScript) =>
+          runTurn(
+            ordinal === 1
+              ? first
+              : { ...first, turn: { ...first.turn, id: crypto.randomUUID(), ordinal }, hasStateArchive: true },
+            { ...acmeSession, skills: ['acme-agent-run:apply'], ...script },
+            { manifest, hostEnv: { PATH: `${root}:/usr/bin` } },
+          ).done;
+        const report = '# Contract review\n\nTwo clauses need a second look.\n';
+        // The session stops without a result, as it does on a question, a limit or a repository request.
+        await turn(1, { resultFile: report });
+        expect(api.results).toEqual([]);
+
+        await turn(2, { submit: { summary: 'Reviewed.' } });
+        expect(api.results).toEqual([expect.objectContaining({ summary: 'Reviewed.', documentMarkdown: report })]);
+
+        // A continued run submits again in the same session: the accepted result's document is not handed in twice.
+        await turn(3, { submit: { summary: 'Reviewed again.' } });
+        expect(api.results).toHaveLength(2);
+        expect(api.results[1]).not.toHaveProperty('documentMarkdown');
       });
     });
 

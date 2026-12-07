@@ -336,9 +336,9 @@ produces such a document writes it there as markdown before it calls
 - The document is kept as a version of the run, beside its proposals, and the
   run page shows it. A file over 256 KiB is refused with its size, and the
   agent shortens it.
-- The working directory is emptied after every turn. A session that paused (a
-  question, a limit, a repository request) resumes without the file, so the
-  skill writes it as its last step and never counts on an earlier copy.
+- A session that paused (a question, a limit, a repository request) resumes
+  with the file as it left it. Once a result is submitted the copy is gone: a
+  continued run writes its document again.
 - The runner's own secrets are masked in the document, as in everything else it
   reports.
 
