@@ -1238,6 +1238,51 @@ describe('agent runs routes', () => {
       );
     });
 
+    it('offers a select its options and a longtext several lines, and asks for no title when a field is the title', async () => {
+      workflows = [
+        listed({
+          ...fromLink,
+          id: 'release-notes',
+          input: {
+            fields: [
+              { name: 'version', type: 'text', label: 'Version', required: true, title: true },
+              { name: 'channel', type: 'select', label: 'Channel', required: true, options: ['stable', 'beta'] },
+              { name: 'highlights', type: 'longtext', label: 'Highlights', required: false },
+            ],
+          },
+        }),
+      ];
+      mount('/w/acme/agent-runs');
+      const channel = await screen.findByLabelText('Channel');
+      expect(screen.queryByLabelText('Title (optional)')).toBeNull();
+      expect(
+        within(channel)
+          .getAllByRole('option', { hidden: true })
+          .map((option) => option.textContent),
+      ).toEqual(['Choose', 'stable', 'beta']);
+      const start = screen.getByRole('button', { name: 'Start run' });
+
+      fireEvent.change(screen.getByLabelText('Version'), { target: { value: 'Release 4.2' } });
+      expect(start).toBeDisabled();
+      fireEvent.change(channel, { target: { value: 'beta' } });
+      fireEvent.change(screen.getByLabelText('Highlights (optional)'), {
+        target: { value: 'Faster exports.\n\n# Fixes' },
+      });
+      fireEvent.click(start);
+
+      await waitFor(() =>
+        expect(posts).toEqual([
+          {
+            path: '/api/v1/workspaces/ws1/cloud-agent-runs',
+            body: {
+              workflow: 'release-notes',
+              input: { version: 'Release 4.2', channel: 'beta', highlights: 'Faster exports.\n\n# Fixes' },
+            },
+          },
+        ]),
+      );
+    });
+
     it('lists a run that has no issue yet under its workflow, or under its title once it has one', async () => {
       listedRun = started;
       mount('/w/acme/agent-runs');

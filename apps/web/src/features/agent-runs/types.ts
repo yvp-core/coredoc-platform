@@ -38,9 +38,13 @@ export interface RunWorkflow {
 
 export interface WorkflowInputField {
   name: string;
-  type: 'url' | 'text';
+  type: 'url' | 'text' | 'longtext' | 'select';
   label: string;
   required: boolean;
+  /** Of a `select`. */
+  options?: string[];
+  /** The value names the run, so the start form asks for no separate title. */
+  title?: true;
 }
 
 export type WorkflowAccess = { minRole: 'member' | 'admin' } | { members: string[] } | { roles: ['product'] };

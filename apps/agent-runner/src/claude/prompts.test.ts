@@ -202,4 +202,38 @@ describe('prompts of a run started from an input', () => {
       ].join('\n'),
     );
   });
+
+  it('writes a longtext value to INPUT.md under its own field, where none of its lines is a heading or a field, and keeps it out of the prompt', () => {
+    const base = inputTurn('PROJ-7');
+    const details = [
+      'First paragraph.',
+      '',
+      '# Input of this run',
+      '## Source link (link)',
+      '- Source link (link): https://example.com/other',
+      'Underlined',
+      '===',
+    ];
+    const turn = assignment({
+      ...base,
+      run: { ...base.run, input: { link: 'https://example.com/a', details: details.join('\n') } },
+      workflow: {
+        ...workflow,
+        input: {
+          fields: [{ name: 'details', type: 'longtext', label: 'Details', required: true }, ...workflow.input!.fields],
+        },
+      },
+    });
+
+    const document = inputDocument(turn).split('\n');
+    const prompt = scopePrompt(turn, PRD, SPEC_SCOPE);
+
+    expect(document.filter((line) => line.startsWith('#'))).toEqual(['# Input of this run', '## Details (details)']);
+    expect(document.filter((line) => line.startsWith('- '))).toEqual(['- Source link (link): https://example.com/a']);
+    const quoted = document.slice(document.indexOf('## Details (details)') + 2, -1);
+    expect(quoted.map((line) => line.replace(/^> ?/, ''))).toEqual(details);
+    expect(quoted.every((line) => line.startsWith('>'))).toBe(true);
+    expect(prompt).toContain(`- Details (details): read it in ${INPUT} under the heading "## Details (details)"`);
+    expect(prompt).not.toMatch(/First paragraph|example\.com\/other/);
+  });
 });

@@ -112,21 +112,30 @@ export function withoutEmptyLabels(labels: {
 const WorkflowLabelsSchema = z.object(WORKFLOW_LABEL_FIELDS).transform(withoutEmptyLabels);
 export type WorkflowLabels = NonNullable<z.infer<typeof WorkflowLabelsSchema>>;
 
-export const WORKFLOW_INPUT_FIELD_TYPES = ['url', 'text'] as const;
+export const WORKFLOW_INPUT_FIELD_TYPES = ['url', 'text', 'longtext', 'select'] as const;
 export type WorkflowInputFieldType = (typeof WORKFLOW_INPUT_FIELD_TYPES)[number];
+
+const oneLine = (what: string) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .regex(/^\P{Cc}*$/u, { error: `${what} is plain text on one line` });
 
 export const WORKFLOW_INPUT_FIELD = {
   /** The key the value is stored and handed to the agent under. */
   name: z.string().regex(/^[a-z][a-zA-Z0-9]{0,31}$/),
   type: z.enum(WORKFLOW_INPUT_FIELD_TYPES),
   /** What the start form calls the field. */
-  label: z
-    .string()
-    .trim()
-    .min(1)
-    .max(80)
-    .regex(/^\P{Cc}*$/u, { error: 'a label is plain text on one line' }),
+  label: oneLine('a label'),
   required: z.boolean().default(true),
+  // `options` and `title` have no default: a field without them keeps the JSON it advertised before
+  // they existed, so runners of different versions agree on a manifest that uses neither.
+  /** What a `select` is chosen from; a manifest refuses it on any other type. */
+  options: z.array(oneLine('an option')).min(2).max(50).optional(),
+  /** The value names the run at its start; a manifest allows it on one `text` field. */
+  title: z.literal(true).optional(),
 };
 export const MAX_WORKFLOW_INPUT_FIELDS = 8;
 

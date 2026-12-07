@@ -245,7 +245,9 @@ export function ArtifactCards({
         ) : (
           <div key={name} className={INPUT_CARD}>
             <span className="block text-[11px] font-semibold uppercase tracking-[0.05em] text-ink-3">Input</span>
-            <span className="block whitespace-pre-wrap break-words text-[13.5px] text-ink-1">{value}</span>
+            <span className="block max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-[13.5px] text-ink-1">
+              {value}
+            </span>
             <span className="block text-[12px] text-ink-3">{label}</span>
           </div>
         ),

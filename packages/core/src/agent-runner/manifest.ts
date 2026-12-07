@@ -230,8 +230,22 @@ function workflowProblems(id: string, workflow: z.infer<typeof WorkflowSchema>):
       problems.push(`${id}: phase ${phase.id} is not the last one, so it must have gate "acceptance"`);
     }
   });
-  const fields = (workflow.input?.fields ?? []).map((field) => field.name);
+  const inputFields = workflow.input?.fields ?? [];
+  const fields = inputFields.map((field) => field.name);
   if (new Set(fields).size !== fields.length) problems.push(`${id}: input field names must be unique`);
+  for (const { name, type, options, title } of inputFields) {
+    if (type === 'select' && !options) problems.push(`${id}: input field ${name} is a select, so it needs options`);
+    if (type !== 'select' && options) {
+      problems.push(`${id}: input field ${name} has options, which only a select takes`);
+    }
+    if (options && new Set(options).size !== options.length) {
+      problems.push(`${id}: the options of input field ${name} must be different`);
+    }
+    if (title && type !== 'text') problems.push(`${id}: input field ${name} is the title, so it must be a text`);
+  }
+  if (inputFields.filter((field) => field.title).length > 1) {
+    problems.push(`${id}: at most one input field can be the title`);
+  }
   if (workflow.input && workflow.repositories !== RepositoryMode.None) {
     problems.push(`${id}: a workflow that takes an input cannot use repositories yet`);
   }

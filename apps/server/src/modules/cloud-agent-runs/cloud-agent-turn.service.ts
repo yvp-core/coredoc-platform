@@ -302,6 +302,11 @@ export class CloudAgentTurnService {
     const workflows = advertised.map((workflow) => workflow.id);
     // A runner from before inputs would start a run that has no issue as if it had one.
     const withInput = advertised.filter((workflow) => workflow.input).map((workflow) => workflow.id);
+    // A runner from before a field type cannot read an assignment whose workflow has such a field, and
+    // its manifest cannot declare one: `url` and `text` came with inputs, any other type it has to advertise.
+    const fieldTypes = [
+      ...new Set(['url', 'text', ...advertised.flatMap(({ input }) => input?.fields.map(({ type }) => type) ?? [])]),
+    ];
     return this.prisma.$transaction(async (tx) => {
       // One statement: a skip-locked pick plus the lease, so two runners never
       // claim the same turn and neither waits on the other's row.
@@ -315,6 +320,10 @@ export class CloudAgentTurnService {
             AND r.status <> ALL(${[...TERMINAL_RUN_STATUSES, RunStatus.Queued]}::text[])
             AND r.workflow = ANY(${workflows}::text[])
             AND (r.jira_issue_id IS NOT NULL OR r.workflow = ANY(${withInput}::text[]))
+            AND NOT EXISTS (
+              SELECT 1 FROM jsonb_array_elements(r.workflow_shape->'input'->'fields') AS field
+              WHERE field->>'type' <> ALL(${fieldTypes}::text[])
+            )
           ORDER BY t.created_at, t.id
           LIMIT 1
           FOR UPDATE OF t SKIP LOCKED
