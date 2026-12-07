@@ -1892,6 +1892,8 @@ model CloudAgentRunSpecVersion {
   phase        String    @default("scope") @db.VarChar(16)
   /// The turn whose `propose_scope` call wrote it; plain column, turns are pruned.
   turnId       String?   @map("turn_id") @db.Uuid
+  /// The person who wrote it by editing a proposal; null when the agent wrote it.
+  authoredBy   String?   @map("authored_by") @db.VarChar(256)
   title        String    @db.VarChar(200)
   summary      String    @db.Text
   /// Size-capped at 256 KiB.

@@ -10,7 +10,7 @@ import { type AgentTask, isGatedPhase, TASK_STATUS_LABELS, workflowLabels } from
 import { clockTime } from './agent-run-trace';
 import { AnsweredQuestion, QuestionCard } from './QuestionCard';
 import type { ActivityDrawer } from './RunActivityDrawers';
-import { ScopeReviewActions } from './ScopeReview';
+import { editedVersionLabel } from './ScopeReview';
 import type { AgentRunDetail, AgentRunTurnActivity } from './types';
 
 const OUTCOME_NOTES: Record<string, string> = {
@@ -187,8 +187,8 @@ function Item({
       const { spec } = item;
       const labels = workflowLabels(run.workflow);
       return (
-        <Message id={item.id} tone="agent" avatar="AI">
-          <Who label={`${labels.proposal ?? 'Scope'} v${spec.version}`} at={item.at} />
+        <Message id={item.id} tone={spec.authoredBy ? 'you' : 'agent'} avatar={spec.authoredBy ? 'YOU' : 'AI'}>
+          <Who label={`${labels.proposal ?? 'Scope'} ${editedVersionLabel(spec) ?? `v${spec.version}`}`} at={item.at} />
           <div className="font-semibold text-ink-1">{spec.title}</div>
           <IntentMarkdown noRemote text={spec.summary} className="mt-1" />
           {(spec.repositories.length > 0 || spec.candidates.length > 0) && (
@@ -208,15 +208,31 @@ function Item({
                   : `${plural(spec.candidates.length, 'candidate', 'candidates')} for the PRD`)}
             </p>
           )}
-          <button
-            type="button"
-            onClick={() => onOpen({ kind: 'spec', version: spec.version })}
-            className="mt-1.5 text-[13px] text-blue hover:underline"
-          >
-            Open {labels.proposal ?? 'spec'} v{spec.version}
-          </button>
-          {item.reviewable && (
-            <ScopeReviewActions wsId={wsId} runId={run.id} version={spec.version} proposal={labels.proposal} />
+          {item.reviewable ? (
+            // The review is in the drawer, where the document has the width to be read.
+            <div className="mt-2 flex flex-wrap items-center gap-3">
+              <Button size="sm" onClick={() => onOpen({ kind: 'spec', version: spec.version })}>
+                Review v{spec.version}
+              </Button>
+              {item.previousVersion !== null && (
+                <button
+                  type="button"
+                  onClick={() => onOpen({ kind: 'spec', version: spec.version, changes: true })}
+                  className="text-[13px] text-blue hover:underline"
+                >
+                  See what changed since v{item.previousVersion}
+                </button>
+              )}
+              <span className="text-[12.5px] text-ink-3">Read it, comment on it, then accept or request changes.</span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onOpen({ kind: 'spec', version: spec.version })}
+              className="mt-1.5 text-[13px] text-blue hover:underline"
+            >
+              Open {labels.proposal ?? 'spec'} v{spec.version}
+            </button>
           )}
         </Message>
       );

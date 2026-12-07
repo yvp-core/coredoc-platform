@@ -5,6 +5,7 @@ import {
   WORKFLOW_ID_PATTERN,
 } from '@coredoc/core/agent-runner';
 import { z } from 'zod';
+import { MAX_SPEC_MARKDOWN_BYTES } from './cloud-agent-run-scope.service.js';
 import { WorkflowAccessSchema } from './cloud-agent-run-workflows.service.js';
 import { QuestionAudience } from './run-states.js';
 import { WorkflowTriggersSchema } from './run-workflow.js';
@@ -143,6 +144,17 @@ export const RequestScopeChangesSchema = z.object({
     .max(20_000, { error: 'text must be at most 20000 characters' }),
 });
 export type RequestScopeChangesInput = z.infer<typeof RequestScopeChangesSchema>;
+
+/** A reviewer's own text for a proposal, under the proposal's size cap. */
+export const ReviseScopeSchema = z.object({
+  markdown: z
+    .string({ error: 'markdown must be a string' })
+    .min(1, { error: 'markdown must not be empty' })
+    .refine((value) => Buffer.byteLength(value, 'utf8') <= MAX_SPEC_MARKDOWN_BYTES, {
+      error: 'The spec markdown is larger than 256 KiB; shorten it.',
+    }),
+});
+export type ReviseScopeInput = z.infer<typeof ReviseScopeSchema>;
 
 export const ContinueRunSchema = z.object({
   text: z

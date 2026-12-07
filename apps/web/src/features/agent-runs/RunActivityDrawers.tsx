@@ -1,7 +1,7 @@
 /** These drawers read the timeline and activity queries the page already polls. */
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DownloadIcon } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import {
   agentRunActivityQueryOptions,
@@ -14,13 +14,14 @@ import { cn } from '@/lib/utils';
 import { clockTime, skillLabel, type TraceRow, type TraceTone, traceTurns, transcriptPhases } from './agent-run-trace';
 import { IntentDrawer, ResultDrawer, SpecDrawer } from './RunArtifactDrawers';
 import { RunDrawer } from './RunDrawer';
+import type { ReviewDraft } from './ScopeReview';
 import type { AgentRunDetail, AgentRunQuestion } from './types';
 
 /** A trace opened from a turn line expands only that turn. */
 export type ActivityDrawer =
   | { kind: 'trace'; turnId?: string }
   | { kind: 'skills' }
-  | { kind: 'spec'; version?: number }
+  | { kind: 'spec'; version?: number; changes?: boolean }
   | { kind: 'result' }
   | { kind: 'intent' }
   | null;
@@ -255,13 +256,25 @@ export function RunActivityDrawer({
   drawer: ActivityDrawer;
   onClose: () => void;
 }) {
+  // Held here, so a review being written is still there when its drawer is closed and opened again.
+  const [review, setReview] = useState<ReviewDraft | null>(null);
   switch (drawer?.kind) {
     case 'trace':
       return <TraceDrawer wsId={wsId} run={run} turnId={drawer.turnId} onClose={onClose} />;
     case 'skills':
       return <SkillsDrawer wsId={wsId} run={run} onClose={onClose} />;
     case 'spec':
-      return <SpecDrawer wsId={wsId} run={run} version={drawer.version} onClose={onClose} />;
+      return (
+        <SpecDrawer
+          wsId={wsId}
+          run={run}
+          version={drawer.version}
+          changes={drawer.changes}
+          review={review}
+          onReviewChange={setReview}
+          onClose={onClose}
+        />
+      );
     case 'result':
       return <ResultDrawer wsId={wsId} run={run} onClose={onClose} />;
     case 'intent':

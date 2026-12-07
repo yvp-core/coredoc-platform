@@ -145,6 +145,7 @@ export enum CloudAgentRunErrorCode {
   RunTerminal = 'RUN_TERMINAL',
   RunStateConflict = 'RUN_STATE_CONFLICT',
   SpecVersionStale = 'SPEC_VERSION_STALE',
+  SpecUnchanged = 'SPEC_UNCHANGED',
   QuestionAlreadyAnswered = 'QUESTION_ALREADY_ANSWERED',
   QuestionNotFound = 'QUESTION_NOT_FOUND',
   QuestionSlotsChanged = 'QUESTION_SLOTS_CHANGED',

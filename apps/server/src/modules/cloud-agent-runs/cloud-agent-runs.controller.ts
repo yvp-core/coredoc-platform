@@ -46,6 +46,8 @@ import {
   type RequestScopeChangesInput,
   type RenameRunInput,
   RenameRunSchema,
+  type ReviseScopeInput,
+  ReviseScopeSchema,
   type SaveAnswerInput,
   SaveAnswerSchema,
   type SetAudienceInput,
@@ -211,6 +213,22 @@ export class CloudAgentRunsController {
   ) {
     await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
     return this.runs.acceptScope(workspaceId, runId, version, { id: user.id, role });
+  }
+
+  /** The reviewer's own text in place of the proposal's, accepted in the same step. */
+  @Post(':runId/specs/:version/revise')
+  @HttpCode(200)
+  @WorkspaceRole('code')
+  async reviseScope(
+    @Param('workspaceId') workspaceId: string,
+    @Param('runId', ParseUUIDPipe) runId: string,
+    @Param('version', ParseIntPipe) version: number,
+    @Body(new ZodValidationPipe(ReviseScopeSchema)) body: ReviseScopeInput,
+    @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
+  ) {
+    await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
+    return this.runs.reviseScope(workspaceId, runId, version, { id: user.id, role }, body.markdown);
   }
 
   @Post(':runId/specs/:version/request-changes')

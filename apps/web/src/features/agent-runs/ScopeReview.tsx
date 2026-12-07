@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { plural } from '@coredoc/core/browser/format';
+import { createContext, useContext, useId, useRef, useState } from 'react';
 
 import { ApiError } from '@/api/client';
 import { acceptAgentRunScope, requestAgentRunScopeChanges } from '@/api/queries/agent-runs';
@@ -7,7 +8,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { IntentDetails } from '@/features/intent/intent-details';
-import { IntentMarkdown } from '@/features/intent/intent-markdown';
+import { IntentMarkdown, type MarkdownBlockProps } from '@/features/intent/intent-markdown';
+import { cn } from '@/lib/utils';
 
 import { workflowLabels } from './agent-run-presentation';
 import type { AgentRunSpec, RunWorkflow } from './types';
@@ -47,8 +49,22 @@ function errorText(error: unknown, fallback: string): string {
   return error instanceof ApiError ? error.message : fallback;
 }
 
+/** "v3, edited by ana@example.test" for a version a person wrote; null for the agent's. */
+export function editedVersionLabel(spec: AgentRunSpec): string | null {
+  return spec.authoredBy ? `v${spec.version}, edited by ${spec.authoredBy}` : null;
+}
+
 /** Agent-written text is rendered with remote content disabled. */
-export function SpecDocument({ spec, workflow }: { spec: AgentRunSpec; workflow: RunWorkflow }) {
+export function SpecDocument({
+  spec,
+  workflow,
+  commentable = false,
+}: {
+  spec: AgentRunSpec;
+  workflow: RunWorkflow;
+  /** Inside a `ScopeReview`: each block of the specification takes a comment. */
+  commentable?: boolean;
+}) {
   const ordered = [...spec.repositories].sort((a, b) => a.mergeOrder - b.mergeOrder);
   const labels = workflowLabels(workflow);
   return (
@@ -56,6 +72,7 @@ export function SpecDocument({ spec, workflow }: { spec: AgentRunSpec; workflow:
       <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-3">
         <Badge variant={SPEC_STATUS_TONES[spec.status]}>{SPEC_STATUS_LABELS[spec.status]}</Badge>
         {spec.autoAccepted && <span>accepted automatically</span>}
+        {spec.authoredBy && <span>{editedVersionLabel(spec)}</span>}
       </div>
       {spec.reviewText && (
         <div className="rounded-lg bg-blue-wash px-3 py-2 text-[13px] text-ink-2">
@@ -244,32 +261,190 @@ export function SpecDocument({ spec, workflow }: { spec: AgentRunSpec; workflow:
       <Section title={labels.proposal ?? 'Specification'}>
         <IntentMarkdown
           noRemote
+          block={commentable ? CommentableBlock : undefined}
           text={spec.markdown}
-          className="rounded-lg border border-border-soft p-3 text-[13.5px] text-ink-2"
+          className={cn(
+            'rounded-lg border border-border-soft p-3 text-[13.5px] text-ink-2',
+            // Room for the "Comment" control beside each block.
+            commentable && 'pr-24',
+          )}
         />
       </Section>
     </article>
   );
 }
 
+/** What the server takes as the text of a review. */
+const REVIEW_TEXT_LIMIT = 20_000;
+const QUOTE_LIMIT = 300;
+
+interface BlockComment {
+  endLine: number;
+  text: string;
+}
+/** By the first source line of the block each is on. */
+type BlockComments = Record<number, BlockComment>;
+
+/** A review not sent yet. It names its version, so it is not carried over to the next proposal. */
+export interface ReviewDraft {
+  version: number;
+  comments: BlockComments;
+  feedback: string;
+}
+
+const lineRange = (start: number, end: number) => (start === end ? `line ${start}` : `lines ${start}-${end}`);
+
 /**
- * The server refuses anything but the latest proposed version, so a stale review is told so.
- * `proposal` is the workflow's own noun for what is reviewed; null keeps the scope wording.
+ * The comments in document order, then the free text. A quoted block is the agent's text, so
+ * every line of it is a blockquote line and none can read as the reviewer's remark.
  */
-export function ScopeReviewActions({
+function reviewText(markdown: string, comments: BlockComments, feedback: string): string {
+  const source = markdown.split('\n');
+  const parts = Object.entries(comments)
+    .map(([start, comment]) => ({ start: Number(start), ...comment }))
+    .sort((a, b) => a.start - b.start)
+    .map(({ start, endLine, text }) => {
+      const block = source.slice(start - 1, endLine).join('\n');
+      const quote = block.length > QUOTE_LIMIT ? `${block.slice(0, QUOTE_LIMIT)}…` : block;
+      return `On ${lineRange(start, endLine)}:\n\n${quote.replace(/^/gm, '> ')}\n\n${text}`;
+    });
+  if (parts.length === 0) return feedback.trim();
+  if (feedback.trim()) parts.push(`General feedback:\n\n${feedback.trim()}`);
+  return parts.join('\n\n');
+}
+
+const BlockCommentsContext = createContext<{
+  comments: BlockComments;
+  change: (startLine: number, comment: BlockComment | null) => void;
+} | null>(null);
+
+function CommentableBlock({ startLine, endLine, children }: MarkdownBlockProps) {
+  const review = useContext(BlockCommentsContext);
+  /** The text being typed; null while the block shows its saved comment or none. */
+  const [typing, setTyping] = useState<string | null>(null);
+  // Each step replaces the control that had the focus, so the one that takes its place gets it.
+  const refocus = useRef(false);
+  if (!review) return <>{children}</>;
+  const saved = review.comments[startLine];
+  const lines = lineRange(startLine, endLine);
+  const takeFocus = (element: HTMLElement | null) => {
+    if (!element || !refocus.current) return;
+    refocus.current = false;
+    element.focus();
+  };
+  const step = (next: string | null) => {
+    refocus.current = true;
+    setTyping(next);
+  };
+  const save = () => {
+    if (!typing?.trim()) return;
+    review.change(startLine, { endLine, text: typing.trim() });
+    step(null);
+  };
+
+  return (
+    <div className={cn('group relative', (saved || typing !== null) && 'border-l-2 border-blue pl-2')}>
+      {children}
+      {typing !== null ? (
+        <div className="my-1.5 flex flex-col gap-1.5 rounded-lg bg-blue-wash p-2">
+          <Textarea
+            ref={takeFocus}
+            aria-label={`Comment on ${lines}`}
+            value={typing}
+            onChange={(event) => setTyping(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) save();
+            }}
+            placeholder="What should change here?"
+            className="min-h-12 bg-surface"
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" disabled={!typing.trim()} onClick={save}>
+              Save comment
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => step(null)}>
+              Cancel
+            </Button>
+            <span className="text-[12px] text-ink-4">Ctrl or ⌘ + Enter saves. It is sent with the review.</span>
+          </div>
+        </div>
+      ) : saved ? (
+        <div className="my-1.5 rounded-lg bg-blue-wash px-3 py-2 text-[13px] text-ink-2">
+          <div className="text-[12px] font-medium text-blue">Your comment on {lines}, not sent yet</div>
+          <p className="whitespace-pre-wrap">{saved.text}</p>
+          <div className="mt-1 flex gap-1">
+            <Button
+              ref={takeFocus}
+              type="button"
+              size="sm"
+              variant="ghost"
+              aria-label={`Edit the comment on ${lines}`}
+              onClick={() => step(saved.text)}
+            >
+              Edit
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              aria-label={`Remove the comment on ${lines}`}
+              onClick={() => {
+                refocus.current = true;
+                review.change(startLine, null);
+              }}
+            >
+              Remove
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <button
+          ref={takeFocus}
+          type="button"
+          aria-label={`Comment on ${lines}`}
+          onClick={() => step('')}
+          className="absolute -right-[5.5rem] top-0 rounded-md border border-border bg-surface px-1.5 py-0.5 text-[12px] text-ink-3 opacity-0 hover:text-ink-1 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+        >
+          Comment
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The review of the latest proposed version: its comments for the blocks of the document inside,
+ * and a bar that stays in view under it. The server refuses anything but that version, so a stale
+ * review is told so. `proposal` is the workflow's own noun for what is reviewed; null keeps the
+ * scope wording. The draft is the caller's, so it outlives the drawer being closed.
+ */
+export function ScopeReview({
   wsId,
   runId,
-  version,
+  spec,
   proposal,
+  draft,
+  onDraftChange,
+  bar,
+  children,
 }: {
   wsId: string;
   runId: string;
-  version: number;
+  spec: AgentRunSpec;
   proposal: string | null;
+  draft: ReviewDraft | null;
+  onDraftChange: (draft: ReviewDraft | null) => void;
+  /** Off while another version is looked at: the comments are kept, the actions are not offered. */
+  bar: boolean;
+  children: React.ReactNode;
 }) {
+  const { version } = spec;
   const queryClient = useQueryClient();
   const feedbackId = useId();
-  const [feedback, setFeedback] = useState('');
+  const current = draft?.version === version ? draft : { version, comments: {}, feedback: '' };
+  const { comments, feedback } = current;
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['ws', wsId, 'agent-runs', runId] });
     void queryClient.invalidateQueries({ queryKey: ['ws', wsId, 'agent-runs', 'list'] });
@@ -278,56 +453,124 @@ export function ScopeReviewActions({
   const requestChanges = useMutation({
     mutationFn: requestAgentRunScopeChanges,
     onSuccess: () => {
-      setFeedback('');
+      onDraftChange(null);
       refresh();
     },
   });
   const busy = accept.isPending || requestChanges.isPending;
+  const text = reviewText(spec.markdown, comments, feedback);
+  const pending = Object.keys(comments).length;
+  const failure = accept.error
+    ? errorText(accept.error, 'Failed to accept')
+    : requestChanges.error
+      ? errorText(requestChanges.error, 'Failed to request changes')
+      : null;
+  const acceptNow = () => {
+    setConfirming(false);
+    accept.mutate({ wsId, runId, version });
+  };
 
   return (
-    <section
-      aria-label={proposal ? `${proposal} v${version}: accept or request changes` : 'Scope review'}
-      className="flex flex-col gap-3 border-t border-border-soft pt-3"
+    <BlockCommentsContext.Provider
+      value={{
+        comments,
+        change: (startLine, comment) => {
+          const { [startLine]: _before, ...others } = comments;
+          onDraftChange({ ...current, comments: comment ? { ...others, [startLine]: comment } : others });
+        },
+      }}
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={busy} onClick={() => accept.mutate({ wsId, runId, version })}>
-          {accept.isPending ? 'Accepting…' : proposal ? `Accept ${proposal}` : 'Accept scope'}
-        </Button>
-        {accept.error && (
-          <span className="text-[13px] text-danger-text">{errorText(accept.error, 'Failed to accept')}</span>
-        )}
-      </div>
-      <form
-        className="flex flex-col gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (feedback.trim()) requestChanges.mutate({ wsId, runId, version, text: feedback.trim() });
-        }}
-      >
-        <label htmlFor={feedbackId} className="text-[12.5px] text-ink-3">
-          Changes to request
-        </label>
-        <Textarea
-          id={feedbackId}
-          value={feedback}
-          onChange={(event) => setFeedback(event.target.value)}
-          placeholder={
-            proposal
-              ? 'What should the agent change?'
-              : 'What should the agent change in the scope or the specification?'
-          }
-        />
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" size="sm" variant="outline" disabled={!feedback.trim() || busy}>
-            {requestChanges.isPending ? 'Sending…' : 'Request changes'}
-          </Button>
-          {requestChanges.error && (
-            <span className="text-[13px] text-danger-text">
-              {errorText(requestChanges.error, 'Failed to request changes')}
-            </span>
+      {children}
+      {bar && (
+        <section
+          aria-label={proposal ? `${proposal} v${version}: accept or request changes` : 'Scope review'}
+          className="sticky bottom-0 -mx-4 -mb-4 mt-2 flex flex-col gap-2 border-t border-border bg-surface px-4 py-3"
+        >
+          <output className="text-[13px] text-ink-2">
+            {pending > 0 ? (
+              <>
+                <b className="font-semibold text-ink-1">{plural(pending, 'comment')}</b> to send. “Request changes”
+                sends {pending === 1 ? 'it' : 'them'} to the agent{feedback.trim() ? ' with your general feedback' : ''}
+                , and the agent proposes the next version.
+              </>
+            ) : feedback.trim() ? (
+              '“Request changes” sends your general feedback to the agent, and the agent proposes the next version.'
+            ) : (
+              'Accept this version, or say what should change: comment on a block of the document, or add general feedback.'
+            )}
+          </output>
+          {feedbackOpen && (
+            <div className="flex flex-col gap-1">
+              <label htmlFor={feedbackId} className="text-[12.5px] text-ink-3">
+                General feedback
+              </label>
+              <Textarea
+                id={feedbackId}
+                value={feedback}
+                onChange={(event) => onDraftChange({ ...current, feedback: event.target.value })}
+                placeholder={
+                  proposal
+                    ? 'What should the agent change?'
+                    : 'What should the agent change in the scope or the specification?'
+                }
+              />
+            </div>
           )}
-        </div>
-      </form>
-    </section>
+          <div className="flex flex-wrap items-center gap-2">
+            {confirming ? (
+              <>
+                <span className="text-[13px] text-ink-2">
+                  {plural(pending, 'comment is', 'comments are')} not sent to the agent by accepting.
+                </span>
+                <Button size="sm" disabled={busy} onClick={acceptNow}>
+                  Accept without the comments
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
+                  Keep reviewing
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  size="sm"
+                  variant={text ? 'default' : 'outline'}
+                  disabled={!text || text.length > REVIEW_TEXT_LIMIT || busy}
+                  onClick={() => requestChanges.mutate({ wsId, runId, version, text })}
+                >
+                  {requestChanges.isPending ? 'Sending…' : 'Request changes'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant={text ? 'outline' : 'default'}
+                  disabled={busy}
+                  onClick={() => (pending > 0 ? setConfirming(true) : acceptNow())}
+                >
+                  {accept.isPending ? 'Accepting…' : proposal ? `Accept ${proposal}` : 'Accept scope'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-expanded={feedbackOpen}
+                  onClick={() => setFeedbackOpen(!feedbackOpen)}
+                >
+                  {feedbackOpen
+                    ? 'Hide general feedback'
+                    : feedback.trim()
+                      ? 'General feedback (written)'
+                      : 'Add general feedback'}
+                </Button>
+              </>
+            )}
+            {text.length > REVIEW_TEXT_LIMIT && (
+              <span className="text-[13px] text-danger-text">
+                With the quoted blocks this is {text.length.toLocaleString('en-US')} characters, and a review holds{' '}
+                {REVIEW_TEXT_LIMIT.toLocaleString('en-US')}. Shorten a comment or the feedback.
+              </span>
+            )}
+            {failure && <span className="text-[13px] text-danger-text">{failure}</span>}
+          </div>
+        </section>
+      )}
+    </BlockCommentsContext.Provider>
   );
 }

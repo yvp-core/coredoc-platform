@@ -385,7 +385,7 @@ export class CloudAgentRunScopeService {
    * The review commits in its own transaction, so it is made while this one holds the run's lock:
    * nobody can send the proposal back or cancel the run between the decisions and the acceptance.
    * If this transaction is lost after the review committed, accepting again replays the same review
-   * (one idempotency key per run and version) and then accepts.
+   * (one idempotency key per run and reviewed version) and then accepts.
    */
   async acceptLatest(
     workspaceId: string,
@@ -395,27 +395,86 @@ export class CloudAgentRunScopeService {
   ) {
     await this.prisma.$transaction(async (tx) => {
       const { run, spec } = await this.reviewable(tx, workspaceId, runId, version);
-      const proposed = (spec.content as unknown as SpecContent).intentReview;
-      const applied = proposed ? await this.applyIntentReview(run, version, actor, proposed) : null;
-      if (!applied) return this.accept(tx, run, spec, actor.id, this.now());
-      const content = { ...(spec.content as unknown as SpecContent), intentReviewResult: applied };
-      const recorded = await tx.cloudAgentRunSpecVersion.update({
-        where: { id: spec.id },
-        data: { content: content as unknown as Prisma.InputJsonObject },
-      });
-      const refused = applied.decisions.filter((decision) => decision.outcome === IntentReviewOutcome.Refused);
-      await this.accept(tx, run, recorded, actor.id, this.now(), [
-        {
-          type: ServerEventType.RunEvent,
-          payload: {
-            code: refused.length ? RunEventCode.Warning : RunEventCode.IntentReviewed,
-            text: refused.length
-              ? `Product intent: ${applied.decisions.length - refused.length} of ${applied.decisions.length} review decisions were made; ${refused.length} refused (${refused.map((decision) => decision.itemId).join(', ')}).`
-              : `Product intent: ${applied.decisions.length} review decisions were made.`,
-          },
-        },
-      ]);
+      await this.acceptReviewed(tx, run, spec, version, actor);
     }, ACCEPT_WITH_REVIEW_TRANSACTION);
+  }
+
+  /**
+   * The person's own text instead of the proposal's: the proposal is superseded, and a version with
+   * their markdown and everything else of the proposal is accepted in its place, by them.
+   */
+  async reviseLatest(
+    workspaceId: string,
+    runId: string,
+    version: number,
+    actor: { id: string; role: string | undefined },
+    markdown: string,
+  ) {
+    await this.prisma.$transaction(async (tx) => {
+      const { run, spec } = await this.reviewable(tx, workspaceId, runId, version);
+      if (sameText(markdown, spec.markdown)) {
+        throw cloudAgentRunError(
+          CloudAgentRunErrorCode.SpecUnchanged,
+          `The text is the same as scope version ${version}; accept that version instead`,
+        );
+      }
+      const at = this.now();
+      await tx.cloudAgentRunSpecVersion.update({
+        where: { id: spec.id },
+        data: { status: SpecStatus.Superseded, reviewedBy: actor.id, reviewedAt: at },
+      });
+      const edited = await tx.cloudAgentRunSpecVersion.create({
+        data: {
+          workspaceId,
+          runId,
+          version: await nextSpecVersion(tx, run),
+          phase: spec.phase,
+          status: SpecStatus.Proposed,
+          authoredBy: actor.id,
+          title: spec.title,
+          summary: spec.summary,
+          markdown,
+          content: spec.content as Prisma.InputJsonObject,
+          proposedAt: at,
+        },
+      });
+      await this.acceptReviewed(tx, run, edited, version, actor);
+    }, ACCEPT_WITH_REVIEW_TRANSACTION);
+  }
+
+  /**
+   * `reviewed` is the version the person read, and `spec` that version or their edit of it. The
+   * decisions are the reviewed version's either way, so its number keys their review: an edit lost
+   * after its review committed is finished by the same edit, another one or a plain accept, each
+   * replaying that review. An edit's own number never keys one.
+   */
+  private async acceptReviewed(
+    tx: Tx,
+    run: CloudAgentRun,
+    spec: CloudAgentRunSpecVersion,
+    reviewed: number,
+    actor: { id: string; role: string | undefined },
+  ) {
+    const editedFrom = spec.version === reviewed ? undefined : reviewed;
+    const proposed = (spec.content as unknown as SpecContent).intentReview;
+    const applied = proposed ? await this.applyIntentReview(run, reviewed, actor, proposed) : null;
+    if (!applied) return this.accept(tx, run, spec, actor.id, this.now(), [], editedFrom);
+    const content = { ...(spec.content as unknown as SpecContent), intentReviewResult: applied };
+    const recorded = await tx.cloudAgentRunSpecVersion.update({
+      where: { id: spec.id },
+      data: { content: content as unknown as Prisma.InputJsonObject },
+    });
+    const refused = applied.decisions.filter((decision) => decision.outcome === IntentReviewOutcome.Refused);
+    const reviewedEvent = {
+      type: ServerEventType.RunEvent,
+      payload: {
+        code: refused.length ? RunEventCode.Warning : RunEventCode.IntentReviewed,
+        text: refused.length
+          ? `Product intent: ${applied.decisions.length - refused.length} of ${applied.decisions.length} review decisions were made; ${refused.length} refused (${refused.map((decision) => decision.itemId).join(', ')}).`
+          : `Product intent: ${applied.decisions.length} review decisions were made.`,
+      },
+    };
+    await this.accept(tx, run, recorded, actor.id, this.now(), [reviewedEvent], editedFrom);
   }
 
   private async applyIntentReview(
@@ -523,8 +582,8 @@ export class CloudAgentRunScopeService {
   }
 
   /**
-   * Who accepted or sent back each version, by email; null for a member who left and for automatic
-   * acceptance. A rule a version's decisions name keeps its wording only for a reader intent is on
+   * Who accepted or sent back each version, and who wrote one that is a person's edit, by email;
+   * a reviewer is null for a member who left and for automatic acceptance, a writer for the agent. A rule a version's decisions name keeps its wording only for a reader intent is on
    * for and whose access includes the rule's domain (the request's withheld domains, as every intent
    * read); anyone else, and a caller that names no reader, gets its id and version.
    */
@@ -546,7 +605,7 @@ export class CloudAgentRunScopeService {
           ).map((item) => item.id)
         : [],
     );
-    const ids = [...new Set(rows.flatMap((row) => (row.reviewedBy ? [row.reviewedBy] : [])))];
+    const ids = [...new Set(rows.flatMap((row) => [row.reviewedBy, row.authoredBy]).filter((id) => id !== null))];
     const members = ids.length
       ? await this.prisma.workspaceMember.findMany({
           where: { workspaceId, userId: { in: ids } },
@@ -562,7 +621,13 @@ export class CloudAgentRunScopeService {
           readable.has(subject.id) ? subject : { id: subject.id, version: subject.version },
         ),
       };
-      return { ...spec, intentReview, reviewedByEmail: (row.reviewedBy && emails.get(row.reviewedBy)) || null };
+      return {
+        ...spec,
+        intentReview,
+        reviewedByEmail: (row.reviewedBy && emails.get(row.reviewedBy)) || null,
+        // Never null for a person's version: a member who left is named by id, as `acceptedSpec` does.
+        authoredBy: row.authoredBy && (emails.get(row.authoredBy) ?? row.authoredBy),
+      };
     });
   }
 
@@ -590,7 +655,7 @@ export class CloudAgentRunScopeService {
     return { run, spec: latest };
   }
 
-  /** `reviewer` is null for automatic acceptance. */
+  /** `reviewer` is null for automatic acceptance; `editedFrom` is the version the reviewer's own text replaced. */
   private async accept(
     tx: Tx,
     run: CloudAgentRun,
@@ -598,6 +663,7 @@ export class CloudAgentRunScopeService {
     reviewer: string | null,
     at: Date,
     events: Array<{ type: string; payload: Record<string, unknown> }> = [],
+    editedFrom?: number,
   ) {
     await tx.cloudAgentRunSpecVersion.update({
       where: { id: spec.id },
@@ -635,9 +701,12 @@ export class CloudAgentRunScopeService {
           type: ServerEventType.RunEvent,
           payload: {
             code: RunEventCode.ScopeAccepted,
-            text: reviewer
-              ? `Scope version ${spec.version} accepted`
-              : `Scope version ${spec.version} accepted automatically`,
+            text:
+              editedFrom !== undefined
+                ? `Scope version ${spec.version} written by a reviewer from version ${editedFrom} and accepted`
+                : reviewer
+                  ? `Scope version ${spec.version} accepted`
+                  : `Scope version ${spec.version} accepted automatically`,
             version: spec.version,
           },
         },
@@ -654,6 +723,12 @@ export async function nextSpecVersion(tx: Tx, run: Pick<CloudAgentRun, 'id' | 'w
     _max: { version: true },
   });
   return (last._max.version ?? 0) + 1;
+}
+
+/** An edit that changes only line endings changes nothing: they are the browser's, not the person's. */
+function sameText(a: string, b: string): boolean {
+  const lines = (text: string) => text.replace(/\r\n?/g, '\n');
+  return lines(a) === lines(b);
 }
 
 export function projectSpec(row: CloudAgentRunSpecVersion) {
@@ -674,6 +749,7 @@ export function projectSpec(row: CloudAgentRunSpecVersion) {
     intentReviewResult: content.intentReviewResult ?? null,
     proposedAt: row.proposedAt.toISOString(),
     reviewedBy: row.reviewedBy,
+    authoredBy: row.authoredBy,
     reviewedAt: row.reviewedAt?.toISOString() ?? null,
     reviewText: row.reviewText,
     autoAccepted: row.autoAccepted,
