@@ -29,6 +29,17 @@ export class JiraReadFailure extends Error {
   }
 }
 
+/** A create Jira neither confirmed nor refused: the issue may exist. */
+export class JiraCreateUnconfirmed extends JiraReadFailure {
+  constructor() {
+    super(
+      RunFailureCode.JiraError,
+      'Jira did not confirm whether the issue was created. It may exist: search for it before creating it again',
+    );
+    this.name = 'JiraCreateUnconfirmed';
+  }
+}
+
 export interface IssueSearch {
   parent?: string;
   keys?: string[];
@@ -241,6 +252,42 @@ export class CloudAgentRunIssueReader {
         );
       }
       throw error;
+    }
+  }
+
+  /**
+   * A new issue in one of the configured projects, under `parentKey` when given; returns the new key.
+   * Not retried, so never created twice. `JiraCreateUnconfirmed` is the one failure after which the
+   * issue may exist; every other `JiraReadFailure` means Jira created nothing.
+   */
+  async createIssue(
+    workspaceId: string,
+    issue: { projectKey: string; issueType: string; summary: string; parentKey?: string; labels?: string[] },
+  ): Promise<string> {
+    const connector = await this.connector(workspaceId);
+    const { projectKey, parentKey, ...fields } = issue;
+    if (!connector.projects.has(projectKey)) {
+      throw new JiraReadFailure(
+        RunFailureCode.IssueNotReadable,
+        `Project ${projectKey} is outside the Jira connector’s configured projects, so no issue is created there`,
+      );
+    }
+    const parent = parentKey ? await this.readIssue(connector, parentKey, ['project']) : null;
+    try {
+      return (await connector.client.createIssue(projectKey, fields, parent ? String(parent.id) : undefined)).key;
+    } catch (error) {
+      if (isPermanent(error)) {
+        throw new JiraReadFailure(
+          RunFailureCode.IssueNotReadable,
+          `Jira refused to create the issue: the Jira connector may not create issues in ${projectKey}, "${issue.issueType}" is not an issue type there${parentKey ? ` or cannot be a child of ${parentKey}` : ''}, or a value is not valid`,
+        );
+      }
+      // A rate limit and a 409, 413 or 422 are answers to a request Jira did not carry out.
+      if (error instanceof JiraRateLimitError || (error instanceof JiraApiError && error.status < 500)) {
+        throw new JiraReadFailure(RunFailureCode.JiraError, 'Jira did not accept the request, so no issue was created');
+      }
+      // A 5xx, a timeout, a dropped connection or an unreadable answer.
+      throw new JiraCreateUnconfirmed();
     }
   }
 

@@ -170,6 +170,19 @@ export class FakeJira {
         });
         return { id, key };
       },
+      createIssue: async (projectKey: string, issue: { summary: string; issueType: string }, parentId?: string) => {
+        this.record('createIssue', projectKey);
+        const parent = parentId ? this.find(parentId) : undefined;
+        if (parentId && !parent) throw new JiraNotFoundError('Jira API 400 for /rest/api/3/issue');
+        const { id, key } = this.add({
+          key: `${projectKey}-${90_000 + this.issues.size}`,
+          project: projectKey,
+          parent: parent?.key,
+          summary: issue.summary,
+          issueType: issue.issueType,
+        });
+        return { id, key };
+      },
       addComment: async (idOrKey: string, body: unknown) => {
         this.record('addComment', idOrKey);
         const issue = this.find(idOrKey);

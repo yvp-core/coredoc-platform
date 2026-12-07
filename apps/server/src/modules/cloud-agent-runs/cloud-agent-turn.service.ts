@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { HttpStatus, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
+  type AttachIssue,
+  type AttachIssueResponse,
   type ClaimRequest,
   type CompleteTurn,
   type CompleteTurnResponse,
@@ -18,6 +20,8 @@ import {
   RUNNER_PROTOCOL_VERSION,
   type RunnerVersions,
   RunnerVersionsSchema,
+  type SetRunTitle,
+  type SetRunTitleResponse,
   type SubmitResult,
   type SubmitResultResponse,
   ToolAccess,
@@ -26,8 +30,9 @@ import {
 import { TokenPermission } from '../../auth/token-permissions.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { CloudAgentRun, Prisma } from '../../generated/prisma/client.js';
+import { isUniqueViolation } from '../../libs/coerce.js';
 import { CLOUD_AGENT_RUN_ARCHIVE_STORE, type CloudAgentRunArchiveStore } from './cloud-agent-run-archive.store.js';
-import { CloudAgentRunIssueReader, JiraReadFailure } from './cloud-agent-run-issue-reader.js';
+import { CloudAgentRunIssueReader, JiraReadFailure, type ResolvedIssue } from './cloud-agent-run-issue-reader.js';
 import {
   answerForTurn,
   phaseQuestionsPolicy,
@@ -48,6 +53,7 @@ import {
   fromColumn,
   MAX_TURN_ATTEMPTS,
   QuestionsPolicy,
+  RunEventCode,
   RunFailureCode,
   RunnerSeenAction,
   RunPhase,
@@ -58,7 +64,14 @@ import {
   TurnOutcome,
   TurnState,
 } from './run-states.js';
-import { appendRunEvents, CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock, type Tx } from './run-store.js';
+import {
+  appendRunEvents,
+  CLOUD_AGENT_RUNS_CLOCK,
+  type Clock,
+  lockCloudAgentRunCreation,
+  systemClock,
+  type Tx,
+} from './run-store.js';
 import {
   CLOUD_AGENT_RUN_REPORT_CAPS,
   chargeReport,
@@ -67,9 +80,19 @@ import {
   type ReportCaps,
 } from './report-limits.js';
 import { checkRunOwnerAndConnectors } from './run-checks.js';
+import { issueTitleColumn } from './run-queue.js';
 import { failIfBudgetSpent, spendBudgetFailure } from './run-budget.js';
 import { deleteTurnTokens, failRun, lockRun, queueTurn } from './run-transitions.js';
-import { firstPhase, isFinalPhase, isGatedPhase, sessionIdOf, usesRepositories, workflowOf } from './run-workflow.js';
+import {
+  firstPhase,
+  isFinalPhase,
+  isGatedPhase,
+  issueStatusFor,
+  sessionIdOf,
+  usesRepositories,
+  workflowOf,
+} from './run-workflow.js';
+import { jiraOutcomeOf, queueStatusTransition, StatusEvent } from './jira-outcome.js';
 import { recordRunnerSeen, startupProblemText } from './runner-seen.js';
 import {
   type FencedTurn,
@@ -165,7 +188,16 @@ export class CloudAgentTurnService {
         state: TurnState.Queued,
         run: {
           status: { notIn: [...TERMINAL_RUN_STATUSES] },
-          ...(workflows ? { workflow: { in: workflows.map((workflow) => workflow.id) } } : {}),
+          ...(workflows
+            ? {
+                workflow: { in: workflows.map((workflow) => workflow.id) },
+                // As in the claim: a run without an issue is for runners that know the workflow's input.
+                OR: [
+                  { jiraIssueId: { not: null } },
+                  { workflow: { in: workflows.filter((workflow) => workflow.input).map((workflow) => workflow.id) } },
+                ],
+              }
+            : {}),
         },
       },
     });
@@ -213,7 +245,8 @@ export class CloudAgentTurnService {
       // The PRD is read fresh every turn: the final phase checks its acceptance criteria against it.
       const [repositories, prd, eligible] = await Promise.all([
         withRepositories ? this.implement.repositoriesFor(run, assignment.turn.kind) : [],
-        this.jira.readPrd(run.workspaceId, run.jiraIssueId),
+        // A run started from an input has no issue, so no PRD, until its first phase attaches one.
+        run.jiraIssueId === null ? null : this.jira.readPrd(run.workspaceId, run.jiraIssueId),
         withRepositories ? this.scope.eligibleRepositories(run.workspaceId) : null,
       ]);
       const readable = [...(eligible?.resolved ?? [])]
@@ -223,7 +256,7 @@ export class CloudAgentTurnService {
       if (isFinalPhase(run, assignment.turn.kind)) {
         return {
           ...assignment,
-          prd: { markdown: prd.markdown },
+          prd: prd && { markdown: prd.markdown },
           repositories,
           acceptedSpec,
           // For read_repo only: the final phase never lists base-branch candidates.
@@ -232,7 +265,7 @@ export class CloudAgentTurnService {
             : null,
         };
       }
-      if (prd.issueKey !== assignment.run.issueKey) {
+      if (prd && prd.issueKey !== assignment.run.issueKey) {
         // The key changes when an issue moves between projects; the id is the identity.
         await this.prisma.cloudAgentRun.updateMany({
           where: { id: assignment.run.id, workspaceId: run.workspaceId },
@@ -241,13 +274,13 @@ export class CloudAgentTurnService {
       }
       return {
         ...assignment,
-        run: { ...assignment.run, issueKey: prd.issueKey },
-        prd: { markdown: prd.markdown },
+        run: { ...assignment.run, issueKey: prd?.issueKey ?? assignment.run.issueKey },
+        prd: prd && { markdown: prd.markdown },
         repositories,
         // What an earlier phase's reviewer accepted; null in a workflow's first phase.
         acceptedSpec,
         branchScan: withRepositories
-          ? { epicKey: prd.epicKey, repositories: readable, maxReads: run.maxRepositories }
+          ? { epicKey: prd?.epicKey ?? null, repositories: readable, maxReads: run.maxRepositories }
           : null,
       };
     } catch (error) {
@@ -265,7 +298,10 @@ export class CloudAgentTurnService {
   /** The next claimable turn; `refused` when its run failed a check under the claim and another may be tried. */
   private async claimNext(runner: RunnerPrincipal, request: ClaimRequest): Promise<ClaimedTurn | 'refused' | null> {
     const at = this.now();
-    const workflows = (request.versions.manifest?.workflows ?? []).map((workflow) => workflow.id);
+    const advertised = request.versions.manifest?.workflows ?? [];
+    const workflows = advertised.map((workflow) => workflow.id);
+    // A runner from before inputs would start a run that has no issue as if it had one.
+    const withInput = advertised.filter((workflow) => workflow.input).map((workflow) => workflow.id);
     return this.prisma.$transaction(async (tx) => {
       // One statement: a skip-locked pick plus the lease, so two runners never
       // claim the same turn and neither waits on the other's row.
@@ -278,6 +314,7 @@ export class CloudAgentTurnService {
             AND t.state = ${TurnState.Queued}
             AND r.status <> ALL(${[...TERMINAL_RUN_STATUSES, RunStatus.Queued]}::text[])
             AND r.workflow = ANY(${workflows}::text[])
+            AND (r.jira_issue_id IS NOT NULL OR r.workflow = ANY(${withInput}::text[]))
           ORDER BY t.created_at, t.id
           LIMIT 1
           FOR UPDATE OF t SKIP LOCKED
@@ -335,6 +372,7 @@ export class CloudAgentTurnService {
         run: {
           id: run.id,
           issueKey: run.issueKey,
+          input: run.input as Record<string, string> | null,
           questionsPolicy: phaseQuestionsPolicy(run, claimed.kind),
           scopeAcceptancePolicy: fromColumn(ScopeAcceptancePolicy, run.scopeAcceptancePolicy),
           model: run.model,
@@ -454,6 +492,7 @@ export class CloudAgentTurnService {
       lease,
       {
         when: 'gated',
+        needsIssue: true,
         wrongPhase: 'propose_scope is available only in a phase that ends with a proposal.',
         charge: { report: { proposals: 1 }, overCap: 'This turn sent too many proposals; the run has ended.' },
       },
@@ -486,7 +525,7 @@ export class CloudAgentTurnService {
   async submitResult(lease: TurnLease, result: SubmitResult): Promise<SubmitResultResponse> {
     return this.toolCall<SubmitResultResponse>(
       lease,
-      { when: 'final', wrongPhase: 'submit_result is available only in the final phase.' },
+      { when: 'final', needsIssue: true, wrongPhase: 'submit_result is available only in the final phase.' },
       (error, stop) => ({ accepted: false, errors: [error], stop }),
       async (tx, turn) => {
         const run = await tx.cloudAgentRun.findFirstOrThrow({
@@ -512,6 +551,113 @@ export class CloudAgentTurnService {
         return this.repositoryRequests.request(tx, run, turn.id, request, eligibility, this.now());
       },
     );
+  }
+
+  /**
+   * The issue the first phase of a run started from an input found or created. From here the run is
+   * a run of that issue, and its newest; the branch stays as it is.
+   */
+  async attachIssue(lease: TurnLease, request: AttachIssue): Promise<AttachIssueResponse> {
+    const { workspaceId } = lease.runner;
+    const rejected = (error: string, stop = false): AttachIssueResponse => ({ accepted: false, errors: [error], stop });
+    const attaching = async (
+      tx: Tx,
+    ): Promise<{ refusal: AttachIssueResponse } | { turn: FencedTurn; run: CloudAgentRun }> => {
+      const { turn, stopped } = await this.fenceOpen(tx, lease);
+      if (stopped) return { refusal: rejected('The run has ended; stop.', true) };
+      const run = (await lockRun(tx, workspaceId, turn.run_id))!;
+      if (!startsFromInput(run, turn.kind)) return { refusal: rejected(notFromInput('attach_issue')) };
+      return { turn, run };
+    };
+    // Checked once before Jira is asked anything: a turn that may not attach reads no issue.
+    const allowed = await this.prisma.$transaction(attaching);
+    if ('refusal' in allowed) return allowed.refusal;
+    let issue: ResolvedIssue;
+    try {
+      issue = await this.jira.resolveIssue(workspaceId, request.issueKey);
+    } catch (error) {
+      if (!(error instanceof JiraReadFailure)) throw error;
+      return rejected(error.message);
+    }
+    const taken = `${issue.issueKey} already has an active agent run`;
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        // As a start does: one open run per issue is decided under the workspace's creation lock.
+        await lockCloudAgentRunCreation(tx, workspaceId);
+        const fenced = await attaching(tx);
+        if ('refusal' in fenced) return fenced.refusal;
+        const { turn, run } = fenced;
+        if (run.jiraIssueId === issue.issueId) return { accepted: true, issueKey: issue.issueKey, stop: false };
+        if (run.jiraIssueId !== null) {
+          return rejected(`This run is attached to ${run.issueKey}; an attached issue cannot be changed`);
+        }
+        const open = await tx.cloudAgentRun.findFirst({
+          where: { workspaceId, jiraIssueId: issue.issueId, status: { notIn: [...TERMINAL_RUN_STATUSES] } },
+          select: { id: true },
+        });
+        if (open) return rejected(taken);
+        const earlierRuns = await tx.cloudAgentRun.count({ where: { workspaceId, jiraIssueId: issue.issueId } });
+        const at = this.now();
+        const settings = await tx.agentRunSettings.findUnique({ where: { workspaceId } });
+        await tx.cloudAgentRun.update({
+          where: { id: run.id },
+          data: {
+            jiraIssueId: issue.issueId,
+            issueKey: issue.issueKey,
+            issueTitle: issueTitleColumn(issue.title),
+            jiraConnectorId: issue.jiraConnectorId,
+            // The issue's earlier runs are superseded by this one, as by a run started from the issue.
+            runOrdinal: earlierRuns + 1,
+            // Promotion queued nothing for a run without an issue.
+            jiraOutcome: queueStatusTransition(
+              jiraOutcomeOf(run),
+              StatusEvent.Started,
+              issueStatusFor(settings, run.workflow, settings?.startedStatus),
+              at,
+            ) as unknown as Prisma.InputJsonObject,
+          },
+        });
+        await appendRunEvents(
+          tx,
+          { workspaceId, runId: run.id, turnId: turn.id },
+          [
+            {
+              type: ServerEventType.RunEvent,
+              payload: {
+                code: RunEventCode.IssueAttached,
+                text: `Attached Jira issue ${issue.issueKey}`,
+                issueKey: issue.issueKey,
+              },
+            },
+          ],
+          at,
+        );
+        return { accepted: true, issueKey: issue.issueKey, stop: false };
+      });
+    } catch (error) {
+      // The partial unique index backs the locked check up.
+      if (isUniqueViolation(error)) return rejected(taken);
+      throw error;
+    }
+  }
+
+  /** Names a run nobody named: a title a person gave, at the start or since, is kept. */
+  async setRunTitle(lease: TurnLease, { title }: SetRunTitle): Promise<SetRunTitleResponse> {
+    const { workspaceId } = lease.runner;
+    return this.prisma.$transaction(async (tx) => {
+      const { turn, stopped } = await this.fenceOpen(tx, lease);
+      if (stopped) return { accepted: false, errors: ['The run has ended; stop.'], stop: true };
+      const run = (await lockRun(tx, workspaceId, turn.run_id))!;
+      if (!startsFromInput(run, turn.kind)) {
+        return { accepted: false, errors: [notFromInput('set_run_title')], stop: false };
+      }
+      if (run.displayTitle !== null) return { accepted: true, title: run.displayTitle, stop: false };
+      // A raw update, as a person's rename is: `@updatedAt` would move the run's last change.
+      await tx.$executeRaw`
+        UPDATE cloud_agent_runs SET display_title = ${title}
+        WHERE id = ${run.id}::uuid AND workspace_id = ${workspaceId}::uuid`;
+      return { accepted: true, title, stop: false };
+    });
   }
 
   /**
@@ -559,11 +705,17 @@ export class CloudAgentTurnService {
   /**
    * An agent tool call made during the turn: refused when the run has ended,
    * outside the tool's phases, or over the turn's report caps. `gated` is a phase that
-   * ends with a proposal, `final` the one that ends with the result, `agent` either.
+   * ends with a proposal, `final` the one that ends with the result, `agent` either. `needsIssue`
+   * refuses a phase's outcome while a run started from an input has no issue attached.
    */
   private toolCall<T>(
     lease: TurnLease,
-    rules: { when: 'gated' | 'final' | 'agent'; wrongPhase: string; charge?: { report: Report; overCap: string } },
+    rules: {
+      when: 'gated' | 'final' | 'agent';
+      wrongPhase: string;
+      needsIssue?: boolean;
+      charge?: { report: Report; overCap: string };
+    },
     refuse: (message: string, stop: boolean) => T,
     call: (tx: Tx, turn: FencedTurn) => Promise<T>,
   ): Promise<T> {
@@ -572,12 +724,15 @@ export class CloudAgentTurnService {
       if (stopped) return refuse('The run has ended; stop.', true);
       const run = await tx.cloudAgentRun.findUniqueOrThrow({
         where: { id: turn.run_id },
-        select: { workflowShape: true },
+        select: { workflowShape: true, jiraIssueId: true },
       });
       const final = isFinalPhase(run, turn.kind);
       const gated = isGatedPhase(run, turn.kind);
       const inPhase = rules.when === 'gated' ? gated : rules.when === 'final' ? final : gated || final;
       if (!inPhase) return refuse(rules.wrongPhase, false);
+      if (rules.needsIssue && run.jiraIssueId === null) {
+        return refuse('This run has no issue yet. Attach the issue with attach_issue first, then call again.', false);
+      }
       if (rules.charge && (await chargeReport(tx, turn, rules.charge.report, this.caps, this.now()))) {
         return refuse(rules.charge.overCap, true);
       }
@@ -746,6 +901,15 @@ export class CloudAgentTurnService {
 }
 
 const MAX_OUTCOME_LESS_TURNS = 2;
+
+/** A run started from an input finds or creates its issue, and may name itself, in its first phase. */
+function startsFromInput(run: CloudAgentRun, phase: string): boolean {
+  return run.input !== null && phase === firstPhase(workflowOf(run));
+}
+
+function notFromInput(tool: string): string {
+  return `${tool} is available only in the first phase of a run started from an input.`;
+}
 
 function nudge(questionsPolicy: string, gated: boolean): string {
   const tool = gated ? 'propose_scope' : 'submit_result';

@@ -193,6 +193,8 @@ let deletes: string[] = [];
 let assignRefusal: { status: number; code: string; message: string } | null = null;
 let membersStatus = 200;
 let listedTitle: string | null = null;
+/** What the listed run differs in from the default one. */
+let listedRun: Record<string, unknown> = {};
 
 beforeEach(() => {
   agentRunsEnabled = true;
@@ -217,6 +219,7 @@ beforeEach(() => {
   assignRefusal = null;
   membersStatus = 200;
   listedTitle = null;
+  listedRun = {};
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -374,7 +377,9 @@ beforeEach(() => {
               status: membersStatus,
             });
       if (path === '/api/v1/workspaces/ws1/cloud-agent-runs')
-        return new Response(JSON.stringify({ runs: [run({ displayTitle: listedTitle })], nextOffset: listNextOffset }));
+        return new Response(
+          JSON.stringify({ runs: [run({ displayTitle: listedTitle, ...listedRun })], nextOffset: listNextOffset }),
+        );
       if (path === '/api/v1/workspaces/ws1/cloud-agent-runs/workflows')
         return new Response(JSON.stringify({ workflows }));
       if (path === '/api/v1/workspaces/ws1/cloud-agent-runs/settings')
@@ -1188,6 +1193,81 @@ describe('agent runs routes', () => {
       mount(`/w/acme/agent-runs/${RUN_ID}`);
       await screen.findByRole('heading', { name: 'PROJ-7' });
       expect(screen.queryByRole('region', { name: 'Consultants' })).toBeNull();
+    });
+  });
+
+  describe('a workflow that starts from an input', () => {
+    const fromLink = {
+      id: 'from-link',
+      title: 'From a link',
+      repositories: 'none',
+      delivery: 'none',
+      input: {
+        fields: [
+          { name: 'link', type: 'url', label: 'Source link', required: true },
+          { name: 'comment', type: 'text', label: 'Comment', required: false },
+        ],
+      },
+    };
+    const started = {
+      issueKey: null,
+      workflow: { ...DEFAULT_WORKFLOW, ...fromLink },
+      input: { link: 'https://example.com/a', comment: 'First draft' },
+    };
+
+    it('asks for the workflow’s fields in place of an issue key, and starts once the required ones are filled', async () => {
+      workflows = [listed(fromLink)];
+      mount('/w/acme/agent-runs');
+      const link = await screen.findByLabelText('Source link');
+      expect(screen.queryByLabelText('Jira issue key')).toBeNull();
+      const start = screen.getByRole('button', { name: 'Start run' });
+
+      fireEvent.change(screen.getByLabelText('Comment (optional)'), { target: { value: ' ' } });
+      expect(start).toBeDisabled();
+      fireEvent.change(link, { target: { value: ' https://example.com/a ' } });
+      expect(start).toBeEnabled();
+      fireEvent.click(start);
+
+      await waitFor(() =>
+        expect(posts).toEqual([
+          {
+            path: '/api/v1/workspaces/ws1/cloud-agent-runs',
+            body: { workflow: 'from-link', input: { link: 'https://example.com/a' } },
+          },
+        ]),
+      );
+    });
+
+    it('lists a run that has no issue yet under its workflow, or under its title once it has one', async () => {
+      listedRun = started;
+      mount('/w/acme/agent-runs');
+      const cell = (await screen.findByRole('link', { name: 'From a link' })).closest('td')!;
+      expect(cell).not.toHaveTextContent('null');
+
+      cleanup();
+      listedTitle = 'Order exports';
+      mount('/w/acme/agent-runs');
+      expect(await screen.findByRole('link', { name: 'Order exports' })).toBeInTheDocument();
+    });
+
+    it('heads the run page with the workflow until the run has a title or an issue, and shows what it started from', async () => {
+      detail = run({ ...started, issueUrl: null });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+
+      expect(await screen.findByRole('heading', { name: 'From a link' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Open Source link' })).toHaveAttribute('href', 'https://example.com/a');
+      expect(screen.getByText('First draft')).toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: /in Jira/ })).toBeNull();
+      expect(document.body).not.toHaveTextContent('null');
+    });
+
+    it('keeps the input beside the Jira issue once the agent attached one', async () => {
+      detail = run({ ...started, issueKey: 'PROJ-7', issueUrl: 'https://example.atlassian.net/browse/PROJ-7' });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+
+      expect(await screen.findByRole('heading', { name: 'PROJ-7' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Open PROJ-7 in Jira' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Open Source link' })).toBeInTheDocument();
     });
   });
 

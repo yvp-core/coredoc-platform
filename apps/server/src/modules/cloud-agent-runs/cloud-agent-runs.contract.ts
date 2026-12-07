@@ -29,7 +29,10 @@ export const StartRunSchema = z.object({
     .string({ error: 'issueKey must be a string' })
     .trim()
     .transform((value) => value.toUpperCase())
-    .pipe(z.string().regex(ISSUE_KEY_RE, { error: 'issueKey must look like PROJ-123' })),
+    .pipe(z.string().regex(ISSUE_KEY_RE, { error: 'issueKey must look like PROJ-123' }))
+    .optional(),
+  /** By field name, for a workflow that declares an input; the workflow's fields decide what is valid. */
+  input: z.record(z.string(), z.string(), { error: 'input must be an object of text values' }).optional(),
   /** Overrides both phases' policy. */
   questionsPolicy: z.enum(QuestionsPolicy).optional(),
   scopeAcceptancePolicy: z.enum(ScopeAcceptancePolicy).optional(),

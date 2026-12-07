@@ -3,10 +3,12 @@ import { readFile } from 'node:fs/promises';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import {
   type AssignedRepository,
+  AttachIssueRequestSchema,
   PhaseGate,
   ProposeScopeRequestSchema,
   ReadRepoRequestSchema,
   RequestRepoRequestSchema,
+  SetRunTitleRequestSchema,
   SubmitResultRequestSchema,
 } from '@coredoc/core/agent-runner';
 import type { TurnIO } from '../runner.js';
@@ -18,6 +20,8 @@ export interface RunControlState {
   submitted: boolean;
   repositoryRequested?: boolean;
   entrySkillInvoked?: boolean;
+  /** The first phase of a run started from an input: it attaches the run's issue and may title the run. */
+  startsFromInput?: boolean;
   /** Gated phases: the file the agent writes the specification to; its content is what is proposed. */
   specPath?: string;
   /** Gated phases with a branch scan: repositories with an epic branch, each to be included or dropped. */
@@ -188,6 +192,44 @@ export function runControlServer(
       }
     },
   );
+  const attachIssue = tool(
+    'attach_issue',
+    'Attach the Jira issue this run is for, by its key, once you have found or created it. The run is that issue’s run from then on; an attached issue cannot be changed. Errors say why an issue cannot be attached.',
+    AttachIssueRequestSchema.shape,
+    async (args) => {
+      const answer = await io.attachIssue(args);
+      if (!answer.accepted) return rejected('attach_issue', answer.errors);
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: `${answer.issueKey} is this run’s issue now. This turn’s files were prepared before it was attached: read the issue yourself if you need it.`,
+          },
+        ],
+      };
+    },
+  );
+  const setRunTitle = tool(
+    'set_run_title',
+    'Give this run a short title, the name people see it under. A title a person already gave the run is kept.',
+    SetRunTitleRequestSchema.shape,
+    async (args) => {
+      const answer = await io.setRunTitle(args);
+      if (!answer.accepted) return rejected('set_run_title', answer.errors);
+      const kept = answer.title !== args.title.trim();
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: kept
+              ? `The run already has the title “${answer.title}”, which is kept.`
+              : `The run’s title is “${answer.title}”.`,
+          },
+        ],
+      };
+    },
+  );
+  const starting = state.startsFromInput ? [attachIssue, setRunTitle] : [];
   const reading = state.readRepository ? [readRepo] : [];
   const saving = state.saveProgress ? [saveProgress] : [];
   const feedback = state.readPullFeedback ? [readPrFeedback] : [];
@@ -198,8 +240,8 @@ export function runControlServer(
     alwaysLoad: true,
     tools:
       gate === PhaseGate.None
-        ? [...reading, ...feedback, ...saving, ...requesting, submitResult]
-        : [...reading, proposeScope],
+        ? [...starting, ...reading, ...feedback, ...saving, ...requesting, submitResult]
+        : [...starting, ...reading, proposeScope],
   });
 }
 

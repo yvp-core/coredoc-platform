@@ -1065,4 +1065,20 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
     expect((await get(`/${titled.id}/questions`).expect(200)).body.run.name).toBe('Acme report review');
     expect((await get(`/${untitled.id}/questions`).expect(200)).body.run.name).toBe('Export schedule');
   });
+
+  it('names a run that has no issue yet by its workflow, until it is given a title', async () => {
+    const run = await createRun(NO_REPOSITORY);
+    await prisma.cloudAgentRun.update({ where: { id: run.id }, data: { jiraIssueId: null, issueKey: null } });
+    await ask(run.id, 'clarification', 'answered', 2_000 + seed);
+    const listed = async () =>
+      ((await get('?limit=100').expect(200)).body.runs as Array<{ id: string; name: string | null }>).find(
+        ({ id }) => id === run.id,
+      )?.name;
+
+    expect(await listed()).toBe('Review');
+    expect((await get(`/${run.id}/questions`).expect(200)).body.run.name).toBe('Review');
+
+    await prisma.cloudAgentRun.update({ where: { id: run.id }, data: { displayTitle: 'Export schedule review' } });
+    expect(await listed()).toBe('Export schedule review');
+  });
 });

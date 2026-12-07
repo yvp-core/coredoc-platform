@@ -72,3 +72,21 @@ describe('workflow shape labels', () => {
     expect(WorkflowShapeSchema.safeParse({ ...DEFAULT_WORKFLOW_SHAPE, labels }).success).toBe(false);
   });
 });
+
+describe('workflow shape input', () => {
+  it('keeps the declared fields, required by default', () => {
+    const parsed = WorkflowShapeSchema.parse({
+      ...DEFAULT_WORKFLOW_SHAPE,
+      input: { fields: [{ name: 'link', type: 'url', label: 'Source link' }] },
+    });
+    expect(parsed.input).toEqual({ fields: [{ name: 'link', type: 'url', label: 'Source link', required: true }] });
+  });
+
+  it.each([
+    ['no fields', { fields: [] }],
+    ['an unknown type', { fields: [{ name: 'link', type: 'file', label: 'Source link' }] }],
+    ['a label on two lines', { fields: [{ name: 'link', type: 'url', label: 'Source\nlink' }] }],
+  ])('refuse %s', (_case, input) => {
+    expect(WorkflowShapeSchema.safeParse({ ...DEFAULT_WORKFLOW_SHAPE, input }).success).toBe(false);
+  });
+});

@@ -210,10 +210,18 @@ export class JiraClient {
     });
   }
 
-  async createChildIssue(
+  createChildIssue(
     parentId: string,
     projectKey: string,
     issue: { summary: string; issueType: string; description?: unknown; labels?: string[] },
+  ): Promise<{ id: string; key: string }> {
+    return this.createIssue(projectKey, issue, parentId);
+  }
+
+  async createIssue(
+    projectKey: string,
+    issue: { summary: string; issueType: string; description?: unknown; labels?: string[] },
+    parentId?: string,
   ): Promise<{ id: string; key: string }> {
     const res = asRecord(
       await this.request('/rest/api/3/issue', {
@@ -221,7 +229,7 @@ export class JiraClient {
         body: {
           fields: {
             project: { key: projectKey },
-            parent: { id: parentId },
+            ...(parentId ? { parent: { id: parentId } } : {}),
             issuetype: { name: issue.issueType },
             summary: issue.summary,
             ...(issue.description !== undefined ? { description: issue.description } : {}),

@@ -134,6 +134,7 @@ export class CloudAgentRunJiraOutcomes {
       WITH due AS (
         SELECT id FROM cloud_agent_runs
         WHERE status = ${RunStatus.Delivering}
+          AND jira_issue_id IS NOT NULL
           AND jira_outcome->'done'->>'state' = 'pending'
           AND (jira_outcome->'done'->>'nextAttemptAt')::timestamptz <= ${at}
         ORDER BY created_at, id
@@ -160,6 +161,7 @@ export class CloudAgentRunJiraOutcomes {
       WITH due AS (
         SELECT id FROM cloud_agent_runs
         WHERE status = ${RunStatus.Failed}
+          AND jira_issue_id IS NOT NULL
           AND COALESCE(jira_outcome->'failure'->>'state', 'pending') = 'pending'
           AND COALESCE((jira_outcome->'failure'->>'nextAttemptAt')::timestamptz, '-infinity'::timestamptz) <= ${at}
         ORDER BY created_at, id
@@ -189,6 +191,7 @@ export class CloudAgentRunJiraOutcomes {
       WITH due AS (
         SELECT id FROM cloud_agent_runs
         WHERE status IN (${RunStatus.AwaitingAnswer}, ${RunStatus.AwaitingScopeAcceptance})
+          AND jira_issue_id IS NOT NULL
           AND jira_outcome->'waiting'->>'state' = 'pending'
           AND (jira_outcome->'waiting'->>'nextAttemptAt')::timestamptz <= ${at}
         ORDER BY created_at, id
@@ -211,7 +214,7 @@ export class CloudAgentRunJiraOutcomes {
 
   private async postWaiting(workspaceId: string, runId: string): Promise<void> {
     const run = await this.prisma.cloudAgentRun.findFirst({ where: { id: runId, workspaceId } });
-    if (!run?.waitingSince || jiraOutcomeOf(run).waiting?.state !== 'pending') return;
+    if (!run?.waitingSince || !hasIssue(run) || jiraOutcomeOf(run).waiting?.state !== 'pending') return;
     const waitsFor =
       run.status === RunStatus.AwaitingAnswer
         ? 'answer'
@@ -293,6 +296,7 @@ export class CloudAgentRunJiraOutcomes {
         WITH due AS (
           SELECT id FROM cloud_agent_runs
           WHERE jira_outcome->'transitions'->${event}::text->>'state' = 'pending'
+            AND jira_issue_id IS NOT NULL
             AND (jira_outcome->'transitions'->${event}::text->>'nextAttemptAt')::timestamptz <= ${at}
           ORDER BY created_at, id
           LIMIT ${BATCH}
@@ -317,7 +321,7 @@ export class CloudAgentRunJiraOutcomes {
   private async applyStatusTransition(workspaceId: string, runId: string, event: StatusEvent): Promise<void> {
     const run = await this.prisma.cloudAgentRun.findFirst({ where: { id: runId, workspaceId } });
     const queued = run ? jiraOutcomeOf(run).transitions?.[event] : undefined;
-    if (!run || queued?.state !== 'pending') return;
+    if (!run || !hasIssue(run) || queued?.state !== 'pending') return;
     const status = queued.status;
     try {
       const target = await this.issueTarget(run);
@@ -416,7 +420,7 @@ export class CloudAgentRunJiraOutcomes {
   private async postDone(workspaceId: string, runId: string): Promise<void> {
     const run = await this.prisma.cloudAgentRun.findFirst({ where: { id: runId, workspaceId } });
     const outcome = run ? jiraOutcomeOf(run).done : undefined;
-    if (!run || run.status !== RunStatus.Delivering || outcome?.state !== 'pending') return;
+    if (!run || !hasIssue(run) || run.status !== RunStatus.Delivering || outcome?.state !== 'pending') return;
     try {
       const target = await this.issueTarget(run);
       if (!target) {
@@ -452,7 +456,7 @@ export class CloudAgentRunJiraOutcomes {
   private async postFailure(workspaceId: string, runId: string): Promise<void> {
     const run = await this.prisma.cloudAgentRun.findFirst({ where: { id: runId, workspaceId } });
     const state = run ? (jiraOutcomeOf(run).failure?.state ?? 'pending') : null;
-    if (!run || run.status !== RunStatus.Failed || state !== 'pending') return;
+    if (!run || !hasIssue(run) || run.status !== RunStatus.Failed || state !== 'pending') return;
     try {
       const target = await this.issueTarget(run);
       if (!target) {
@@ -488,7 +492,7 @@ export class CloudAgentRunJiraOutcomes {
   }
 
   /** The issue as Jira has it now, or null when it moved out of the configured projects. */
-  private async issueTarget(run: CloudAgentRun): Promise<IssueTarget | null> {
+  private async issueTarget(run: RunWithIssue): Promise<IssueTarget | null> {
     const state = await this.connector.state(run.workspaceId);
     if (state.status !== 'active')
       throw new ConnectorUnavailable('The workspace’s Jira connector is missing or paused.');
@@ -521,7 +525,7 @@ export class CloudAgentRunJiraOutcomes {
    */
   private postOnce(
     client: JiraClient,
-    run: CloudAgentRun,
+    run: RunWithIssue,
     marker: string,
     build: (marker: string) => unknown,
   ): Promise<string | null> {
@@ -535,10 +539,7 @@ export class CloudAgentRunJiraOutcomes {
   }
 
   /** Never fails the run: problems after the done comment are recorded as warnings. */
-  private async transition(
-    target: IssueTarget,
-    run: CloudAgentRun,
-  ): Promise<NonNullable<RunJiraOutcome['transition']>> {
+  private async transition(target: IssueTarget, run: RunWithIssue): Promise<NonNullable<RunJiraOutcome['transition']>> {
     const settings = await this.prisma.agentRunSettings.findUnique({ where: { workspaceId: run.workspaceId } });
     const status = issueStatusFor(settings, run.workflow, settings?.doneStatus);
     if (!status) return { outcome: 'not_configured' };
@@ -692,13 +693,19 @@ export class CloudAgentRunJiraOutcomes {
       where: { workspaceId: run.workspaceId },
       select: { failedStatus: true, workflowTriggers: true },
     });
-    const status = issueStatusFor(settings, run.workflow, settings?.failedStatus);
+    const status = hasIssue(run) ? issueStatusFor(settings, run.workflow, settings?.failedStatus) : null;
     return queueStatusTransition(outcome, StatusEvent.Failed, status, at);
   }
 
   private retry<T>(call: () => Promise<T>): Promise<T> {
     return withRetries(call, transientJira, this.retryDelay);
   }
+}
+
+type RunWithIssue = CloudAgentRun & { jiraIssueId: string };
+
+function hasIssue(run: CloudAgentRun): run is RunWithIssue {
+  return run.jiraIssueId !== null;
 }
 
 function warning(text: string): NewRunEvent {

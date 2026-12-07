@@ -351,28 +351,52 @@ describe('agent Google tools', () => {
     expect(sent.some(({ url }) => url.pathname === `/v1/documents/${id}:batchUpdate`)).toBe(true);
   });
 
-  it.each([
-    [
-      'create_file in',
-      (t: AgentGoogleTools, r: never) =>
-        t.createFile(
-          { name: 'Notes', parentId: 'outsideFolder', mimeType: DOC_TYPE, content: '# Notes' },
-          {} as never,
-          r,
-        ),
-    ],
-    [
-      'search_files in',
-      (t: AgentGoogleTools, r: never) => t.searchFiles({ parentId: 'outsideFolder' }, {} as never, r),
-    ],
-  ])('%s a folder outside the shared drive is refused after looking up only the folder', async (_case, call) => {
+  it('create_file in a folder outside the shared drive is refused after looking up only the folder', async () => {
     const { tools, sent } = fakeGoogle();
 
-    const result = await call(tools, turn());
+    const result = await tools.createFile(
+      { name: 'Notes', parentId: 'outsideFolder', mimeType: DOC_TYPE, content: '# Notes' },
+      {} as never,
+      turn(),
+    );
 
     expect(result.isError).toBe(true);
     expect(body(result)).toContain('outside it');
     expect(sent.map(({ method, url }) => `${method} ${url.pathname}`)).toEqual(['GET /drive/v3/files/outsideFolder']);
+  });
+
+  it('search_files lists a shared folder outside the shared drive, without limiting the call to the drive', async () => {
+    const { tools, sent } = fakeGoogle();
+
+    const result = await tools.searchFiles({ parentId: 'outsideFolder' }, {} as never, turn());
+
+    expect(result.isError).toBeFalsy();
+    const list = sent.find(({ url }) => url.pathname === '/drive/v3/files')!;
+    expect(list.url.searchParams.get('corpora')).toBe('allDrives');
+    expect(list.url.searchParams.has('driveId')).toBe(false);
+    expect(list.url.searchParams.get('q')).toContain("'outsideFolder' in parents");
+    expect(list.url.searchParams.get('fields')).toContain('shortcutDetails(targetId,targetMimeType)');
+  });
+
+  it('search_files without a folder, or in a folder of the shared drive, stays inside the shared drive', async () => {
+    const { tools, sent } = fakeGoogle();
+
+    await tools.searchFiles({ query: 'spec' }, {} as never, turn());
+    await tools.searchFiles({ parentId: 'folder' }, {} as never, turn());
+
+    const lists = sent.filter(({ url }) => url.pathname === '/drive/v3/files');
+    expect(lists.map(({ url }) => url.searchParams.get('corpora'))).toEqual(['drive', 'drive']);
+    expect(lists.map(({ url }) => url.searchParams.get('driveId'))).toEqual([DRIVE, DRIVE]);
+  });
+
+  it('search_files refuses a parent outside the shared drive that is not a folder', async () => {
+    const { tools, sent } = fakeGoogle();
+
+    const result = await tools.searchFiles({ parentId: 'mine' }, {} as never, turn());
+
+    expect(result.isError).toBe(true);
+    expect(body(result)).toContain('lists a folder');
+    expect(sent.map(({ method, url }) => `${method} ${url.pathname}`)).toEqual(['GET /drive/v3/files/mine']);
   });
 
   it('create_file makes an empty spreadsheet and refuses one given content', async () => {

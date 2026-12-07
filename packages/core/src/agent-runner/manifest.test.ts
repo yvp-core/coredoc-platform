@@ -31,6 +31,8 @@ const review = {
   ],
 };
 
+const link = { name: 'link', type: 'url', label: 'Source link' };
+
 const v2 = (workflows: Record<string, unknown>) => JSON.stringify({ version: 2, workflows });
 
 describe('resolveManifest', () => {
@@ -113,6 +115,40 @@ describe('resolveManifest', () => {
     expect(workflowShape(plain)).not.toHaveProperty('labels');
   });
 
+  it('keeps a workflow’s input, required unless it says otherwise, and puts it in the advertised shape', () => {
+    const input = {
+      fields: [
+        { name: 'link', type: 'url', label: ' Source link ' },
+        { name: 'comment', type: 'text', label: 'Comment', required: false },
+      ],
+    };
+    const [workflow] = resolveManifest(v2({ 'from-link': { ...review, input } }), DEFAULT_PLUGIN).workflows;
+    const resolved = {
+      fields: [
+        { name: 'link', type: 'url', label: 'Source link', required: true },
+        { name: 'comment', type: 'text', label: 'Comment', required: false },
+      ],
+    };
+    expect(workflow?.input).toEqual(resolved);
+    expect(workflowShape(workflow!).input).toEqual(resolved);
+  });
+
+  it('advertises a workflow without an input with the shape it had before inputs', () => {
+    const workflow = resolveManifest(v2({ x: review }), DEFAULT_PLUGIN).workflows[0]!;
+    expect(JSON.stringify(workflowShape(workflow))).toBe(
+      '{"id":"x","title":"Document review","repositories":"none","delivery":"none",' +
+        '"tools":{"jira":[],"google":["read","write"],"intent":[]},' +
+        '"phases":[{"id":"review","gate":"acceptance"},{"id":"record","gate":"none","model":"claude-sonnet-5-5","effort":"low"}]}',
+    );
+  });
+
+  it('refuses an input on a workflow that uses repositories', () => {
+    const workflow = { ...review, repositories: 'write', input: { fields: [link] } };
+    expect(() => resolveManifest(v2({ x: workflow }), DEFAULT_PLUGIN)).toThrow(
+      'x: a workflow that takes an input cannot use repositories yet',
+    );
+  });
+
   it.each([
     ['not JSON', '{version: 1'],
     ['an unknown key', '{"version":1,"phase":{}}'],
@@ -163,6 +199,18 @@ describe('resolveManifest', () => {
     ['a candidates label over 80 characters', v2({ x: { ...review, labels: { candidates: 'x'.repeat(81) } } })],
     ['a label on two lines', v2({ x: { ...review, labels: { proposal: 'Review\nrecord' } } })],
     ['a label that is not text', v2({ x: { ...review, labels: { proposal: 1 } } })],
+    ['an input without fields', v2({ x: { ...review, input: { fields: [] } } })],
+    [
+      'an input field named twice',
+      v2({ x: { ...review, input: { fields: [link, { ...link, label: 'Other link' }] } } }),
+    ],
+    ['an input field of an unknown type', v2({ x: { ...review, input: { fields: [{ ...link, type: 'file' }] } } })],
+    ['an input field with an unknown key', v2({ x: { ...review, input: { fields: [{ ...link, max: 10 }] } } })],
+    ['an input field name with a dash', v2({ x: { ...review, input: { fields: [{ ...link, name: 'the-link' }] } } })],
+    [
+      'more than 8 input fields',
+      v2({ x: { ...review, input: { fields: Array.from({ length: 9 }, (_, i) => ({ ...link, name: `link${i}` })) } } }),
+    ],
   ])('rejects %s', (_case, text) => {
     expect(() => resolveManifest(text, DEFAULT_PLUGIN)).toThrow(/manifest/i);
   });

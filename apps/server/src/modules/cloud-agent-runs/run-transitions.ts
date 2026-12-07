@@ -51,7 +51,7 @@ export async function setRunStatus(
       activeSince: nowActive ? (wasActive ? run.activeSince : at) : null,
       waitingSince: WAITING_STATUSES.includes(to) ? at : null,
       // Nobody started a run a status started, so nobody watches it: Jira tells the issue's people it waits.
-      ...(WAITING_STATUSES.includes(to) && run.trigger === RunTrigger.JiraStatus
+      ...(WAITING_STATUSES.includes(to) && run.trigger === RunTrigger.JiraStatus && run.jiraIssueId !== null
         ? { jiraOutcome: queueWaitingComment(jiraOutcomeOf(run), at) as unknown as Prisma.InputJsonObject }
         : {}),
       ...(isTerminalRunStatus(to) ? { finishedAt: at } : {}),
@@ -90,7 +90,8 @@ export async function cancelRun(tx: Tx, run: CloudAgentRun, at: Date): Promise<v
     where: { workspaceId: run.workspaceId },
     select: { cancelledStatus: true, workflowTriggers: true },
   });
-  const status = issueStatusFor(settings, run.workflow, settings?.cancelledStatus);
+  // A run without an issue has nothing to move.
+  const status = run.jiraIssueId === null ? null : issueStatusFor(settings, run.workflow, settings?.cancelledStatus);
   const jiraOutcome = queueStatusTransition(jiraOutcomeOf(run), StatusEvent.Cancelled, status, at);
   await endRun(tx, run, RunStatus.Cancelled, at, { jiraOutcome });
 }

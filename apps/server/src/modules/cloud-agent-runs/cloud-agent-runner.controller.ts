@@ -15,6 +15,8 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import {
+  type AttachIssue,
+  AttachIssueRequestSchema,
   ClaimRequestSchema,
   CompleteTurnRequestSchema,
   EventBatchSchema,
@@ -30,6 +32,8 @@ import {
   RUNNER_LEASE_HEADER,
   type RunnerStartupProblem,
   RunnerStartupProblemSchema,
+  type SetRunTitle,
+  SetRunTitleRequestSchema,
   type SubmitResult,
   SubmitResultRequestSchema,
   type ClaimRequest,
@@ -187,6 +191,33 @@ export class CloudAgentRunnerController {
     @Body(new ZodValidationPipe(RequestRepoRequestSchema)) body: RequestRepo,
   ) {
     return this.turns.requestRepo(turnLease(request, turnId, lease), body);
+  }
+
+  /** Refusals come back in the body (`accepted: false`) for the agent to fix. */
+  @Post('turns/:turnId/attach-issue')
+  @HttpCode(200)
+  @WorkspaceRole('admin')
+  @RequirePermission(TokenPermission.AgentRunnerRun)
+  attachIssue(
+    @Req() request: RunnerRequest,
+    @Param('turnId', ParseUUIDPipe) turnId: string,
+    @Headers(RUNNER_LEASE_HEADER) lease: string | undefined,
+    @Body(new ZodValidationPipe(AttachIssueRequestSchema)) body: AttachIssue,
+  ) {
+    return this.turns.attachIssue(turnLease(request, turnId, lease), body);
+  }
+
+  @Post('turns/:turnId/title')
+  @HttpCode(200)
+  @WorkspaceRole('admin')
+  @RequirePermission(TokenPermission.AgentRunnerRun)
+  setRunTitle(
+    @Req() request: RunnerRequest,
+    @Param('turnId', ParseUUIDPipe) turnId: string,
+    @Headers(RUNNER_LEASE_HEADER) lease: string | undefined,
+    @Body(new ZodValidationPipe(SetRunTitleRequestSchema)) body: SetRunTitle,
+  ) {
+    return this.turns.setRunTitle(turnLease(request, turnId, lease), body);
   }
 
   /** Before the runner's first push of the run branch to a repository. */

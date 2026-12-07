@@ -65,6 +65,8 @@ interface SessionScript {
   /** `read_repo` calls before proposing; each answer lands in the record's `reads`. */
   readRepo?: Array<{ key: string; branch?: string }>;
   pluginErrors?: Array<{ plugin: string; type: string; message: string }>;
+  /** Run-control calls before the proposals; each answer lands in the record's `control`. */
+  control?: Array<{ name: string; arguments: Record<string, unknown> }>;
   propose?: ProposeScopeRequest[];
   /** Lists the run-control tools the session is offered into the record's `tools`. */
   listTools?: boolean;
@@ -94,6 +96,8 @@ function fakeQuery(
     prompt: string;
     options: Options;
     prd?: string;
+    input?: string;
+    control: Array<{ isError: boolean; text: string }>;
     accepted?: string;
     npmrc?: string;
     workNpmrc?: boolean;
@@ -120,6 +124,8 @@ function fakeQuery(
         readPathsAlive: [] as boolean[],
         cloneDepth: undefined as string | undefined,
         prd: undefined as string | undefined,
+        input: undefined as string | undefined,
+        control: [] as Array<{ isError: boolean; text: string }>,
         accepted: undefined as string | undefined,
         /** spec.md as the session finds it, before it writes anything. */
         spec: undefined as string | undefined,
@@ -149,6 +155,8 @@ function fakeQuery(
 
       const prdPath = join(options.cwd!, 'PRD.md');
       if (existsSync(prdPath)) record.prd = await readFile(prdPath, 'utf8');
+      const inputPath = join(options.cwd!, 'INPUT.md');
+      if (existsSync(inputPath)) record.input = await readFile(inputPath, 'utf8');
       const acceptedPath = join(options.cwd!, 'ACCEPTED.md');
       if (existsSync(acceptedPath)) record.accepted = await readFile(acceptedPath, 'utf8');
       const earlierSpec = join(options.cwd!, 'spec.md');
@@ -215,6 +223,20 @@ function fakeQuery(
 
       for (const tool of script.subagentCalls ?? []) {
         record.subagentDenials.push(await subagentToolCall(options, tool, sessionId));
+      }
+
+      if (script.control?.length) {
+        const server = options.mcpServers!.agent_run as { instance: { connect(transport: unknown): Promise<void> } };
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        await server.instance.connect(serverTransport);
+        const client = new Client({ name: 'fake-claude-code-control', version: '0' });
+        await client.connect(clientTransport);
+        for (const call of script.control) {
+          const answer = await client.callTool(call);
+          const content = answer.content as Array<{ text: string }>;
+          record.control.push({ isError: Boolean(answer.isError), text: content.map((part) => part.text).join('\n') });
+        }
+        await client.close();
       }
 
       if (script.propose?.length) {
@@ -845,6 +867,108 @@ describe('Claude executor in the runner loop', () => {
     });
   });
 
+  describe('a run started from an input', () => {
+    const manifest = resolveManifest(
+      JSON.stringify({
+        version: 2,
+        workflows: {
+          'from-link': {
+            title: 'From a link',
+            repositories: 'none',
+            delivery: 'none',
+            plugins: [{ path: '/opt/acme/plugins/intake' }],
+            mcpServers: { notes: { url: 'https://tools.acme.example/mcp' } },
+            input: { fields: [{ name: 'link', type: 'url', label: 'Source link' }] },
+            phases: [
+              { id: 'draft', gate: 'acceptance', entrySkill: 'intake:draft' },
+              { id: 'record', gate: 'none', entrySkill: 'intake:record' },
+            ],
+          },
+        },
+      }),
+      PLUGIN,
+    );
+    const workflow = workflowShape(manifest.workflows[0]!);
+    const session = (kind: string) => ({
+      plugins: [{ name: 'intake', path: '/opt/acme/plugins/intake' }],
+      initSkills: ['intake:draft', 'intake:record'],
+      skills: [`intake:${kind}`],
+    });
+    const inputTurn = (overrides: Partial<TurnAssignment> = {}) =>
+      assignment({
+        turn: { ...assignment().turn, kind: 'draft' },
+        run: { ...assignment().run, issueKey: null, input: { link: 'https://example.com/a' } },
+        workflow,
+        prd: null,
+        ...overrides,
+      });
+
+    it('works from INPUT.md in place of a PRD, and its first phase attaches the issue and titles the run', async () => {
+      const turn = inputTurn();
+      api.attachErrors = ['PROJ-7 already has an active agent run'];
+      const { done, seen } = runTurn(
+        turn,
+        {
+          ...session('draft'),
+          listTools: true,
+          control: [
+            { name: 'attach_issue', arguments: { issueKey: 'PROJ-7' } },
+            { name: 'attach_issue', arguments: { issueKey: 'proj-8' } },
+            { name: 'set_run_title', arguments: { title: 'Order exports' } },
+          ],
+          propose: [{ ...proposal, repositories: [] }],
+        },
+        { manifest },
+      );
+      await expect(done).resolves.toBe('completed');
+      const [first] = seen;
+      expect(first!.prd).toBeUndefined();
+      expect(first!.input).toContain('- Source link (link): https://example.com/a');
+      expect(first!.prompt).toContain(join(first!.options.cwd!, 'INPUT.md'));
+      expect(first!.tools).toEqual(['attach_issue', 'propose_scope', 'set_run_title']);
+      expect(first!.control.map(({ isError }) => isError)).toEqual([true, false, false]);
+      expect(first!.control[0]!.text).toContain('PROJ-7 already has an active agent run');
+      expect(api.attached).toEqual(['PROJ-8']);
+      expect(api.titles).toEqual(['Order exports']);
+      // A deployment's own server is told no issue rather than a made-up one.
+      expect((first!.options.mcpServers!.notes as { headers: object }).headers).toEqual({
+        'X-Coredoc-Run-Id': turn.run.id,
+        'X-Coredoc-Workflow': 'from-link',
+        'X-Coredoc-Phase': 'draft',
+      });
+    });
+
+    it('tells the agent when a person’s title was kept', async () => {
+      api.keptTitle = 'Named by a person';
+      const { done, seen } = runTurn(
+        inputTurn(),
+        { ...session('draft'), control: [{ name: 'set_run_title', arguments: { title: 'Order exports' } }] },
+        { manifest },
+      );
+      await expect(done).resolves.toBe('completed');
+      expect(seen[0]!.control).toEqual([
+        { isError: false, text: 'The run already has the title “Named by a person”, which is kept.' },
+      ]);
+    });
+
+    it('offers neither tool after its first phase', async () => {
+      const turn = inputTurn({
+        turn: { ...assignment().turn, kind: 'record' },
+        run: { ...assignment().run, input: { link: 'https://example.com/a' } },
+        prd: assignment().prd,
+      });
+      const { done, seen } = runTurn(
+        turn,
+        { ...session('record'), listTools: true, submit: { summary: 'Recorded.' } },
+        { manifest },
+      );
+      await expect(done).resolves.toBe('completed');
+      expect(seen[0]!.tools).toEqual(['submit_result']);
+      expect(seen[0]!.prd).toContain('Customers need order exports.');
+      expect(seen[0]!.input).toBeUndefined();
+    });
+  });
+
   it('a scope turn’s first prompt carries the run’s notes under their heading', async () => {
     const turn = assignment({ run: { ...assignment().run, notes: 'Build on feat/PROJ-1-exports.' } });
     const { done, seen } = runTurn(turn, { propose: [proposal] });
@@ -1257,6 +1381,12 @@ describe('Claude executor in the runner loop', () => {
         throw new Error('no session may run');
       },
       requestRepo: async () => {
+        throw new Error('no session may run');
+      },
+      attachIssue: async () => {
+        throw new Error('no session may run');
+      },
+      setRunTitle: async () => {
         throw new Error('no session may run');
       },
     };

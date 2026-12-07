@@ -32,6 +32,15 @@ export interface RunWorkflow {
   phases: WorkflowPhase[];
   /** The workflow's own words for its gated phase; absent ones keep the default wording. */
   labels?: { proposal?: string; candidates?: string };
+  /** What a run of the workflow starts from in place of a Jira issue; absent for one that starts from an issue. */
+  input?: { fields: WorkflowInputField[] };
+}
+
+export interface WorkflowInputField {
+  name: string;
+  type: 'url' | 'text';
+  label: string;
+  required: boolean;
 }
 
 export type WorkflowAccess = { minRole: 'member' | 'admin' } | { members: string[] } | { roles: ['product'] };
@@ -76,8 +85,11 @@ export type QuestionsPolicy = 'pause' | 'assume';
 
 export interface AgentRun {
   id: string;
-  issueKey: string;
-  /** The name a person gave the run; null shows the issue key. */
+  /** Null while a run started from its workflow's input has no issue attached yet. */
+  issueKey: string | null;
+  /** The values the run started with, by field name; null for a run started from an issue. */
+  input: Record<string, string> | null;
+  /** The name the run was given; null shows the issue key. */
   displayTitle: string | null;
   workflow: RunWorkflow;
   status: RunStatus;

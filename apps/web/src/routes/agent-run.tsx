@@ -31,6 +31,7 @@ import {
   currentTasks,
   isTerminalStatus,
   phaseLabel,
+  runName,
   spendText,
   statusLabel,
   statusTone,
@@ -205,7 +206,7 @@ function RenameAction({ wsId, run }: { wsId: string; run: AgentRunDetail }) {
         id={titleId}
         value={title}
         maxLength={255}
-        placeholder={run.issueKey}
+        placeholder={run.issueKey ?? run.workflow.title}
         className="w-[220px]"
         onChange={(event) => setTitle(event.target.value)}
       />
@@ -339,10 +340,10 @@ function RunPage({
   return (
     <>
       <PageHead
-        title={run.displayTitle ?? run.issueKey}
+        title={runName(run)}
         sub={
           <>
-            {run.displayTitle && <span className="font-mono">{run.issueKey}</span>}
+            {run.displayTitle && run.issueKey && <span className="font-mono">{run.issueKey}</span>}
             <Badge variant={statusTone(run.status, run.failureCode)}>
               {statusLabel(run.status, run.phase, run.workflow, run.failureCode)}
             </Badge>

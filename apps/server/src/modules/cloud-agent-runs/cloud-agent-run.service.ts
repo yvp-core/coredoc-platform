@@ -1,5 +1,5 @@
-import { HttpException, HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
-import { DEFAULT_WORKFLOW_ID, RepositoryMode } from '@coredoc/core/agent-runner';
+import { BadRequestException, HttpException, HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
+import { DEFAULT_WORKFLOW_ID, RepositoryMode, type WorkflowShape } from '@coredoc/core/agent-runner';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { AgentRunSettings, CloudAgentRun, CloudAgentRunTurn } from '../../generated/prisma/client.js';
 import { GithubRepositoryResolver } from '../../libs/github/github-repository-resolver.service.js';
@@ -19,6 +19,7 @@ import { CloudAgentRunSettingsService } from './cloud-agent-run-settings.service
 import { CloudAgentRunWorkflows, type WorkflowActor } from './cloud-agent-run-workflows.service.js';
 import type { StartRunInput } from './cloud-agent-runs.contract.js';
 import { assignedConsultants } from './run-consultants.js';
+import { parseRunInput } from './run-input.js';
 import {
   cloudAgentRunError,
   CloudAgentRunErrorCode,
@@ -91,17 +92,19 @@ export class CloudAgentRunService {
         HttpStatus.BAD_REQUEST,
       );
     }
-    const issue = await this.resolveIssue(workspaceId, input.issueKey);
+    const runInput = startInput(workflow, input);
+    const issue = input.issueKey ? await this.resolveIssue(workspaceId, input.issueKey) : null;
     const seeds = await this.manualSeeds(workspaceId, input.repositoryKeys ?? [], settings.maxRepositories);
 
-    const runId = await this.createLocked(workspaceId, issue.issueKey, async (tx) => {
-      await this.refuseOpenRun(tx, workspaceId, issue.issueId, issue.issueKey);
+    const runId = await this.createLocked(workspaceId, issue?.issueKey ?? null, async (tx) => {
+      if (issue) await this.refuseOpenRun(tx, workspaceId, issue.issueId, issue.issueKey);
       return this.createAndPromote(tx, workspaceId, settings, {
-        jiraIssueId: issue.issueId,
-        issueKey: issue.issueKey,
-        issueTitle: issue.title,
+        jiraIssueId: issue?.issueId ?? null,
+        issueKey: issue?.issueKey ?? null,
+        issueTitle: issue?.title ?? null,
+        input: runInput,
         displayTitle: input.displayTitle ?? null,
-        jiraConnectorId: issue.jiraConnectorId,
+        jiraConnectorId: issue?.jiraConnectorId ?? null,
         trigger: RunTrigger.Manual,
         startedBy: actorId,
         runOwnerId: actorId,
@@ -126,6 +129,7 @@ export class CloudAgentRunService {
     if (!previous) throw runNotFound();
     // The workflow as the runners define it now, not the previous run's copy.
     const workflow = await this.workflows.startable(workspaceId, previous.workflow, actor);
+    const runInput = rerunInput(workflow, previous);
 
     const runId = await this.createLocked(workspaceId, previous.issueKey, async (tx) => {
       const current = await tx.cloudAgentRun.findUniqueOrThrow({
@@ -138,11 +142,14 @@ export class CloudAgentRunService {
           'Only a done, failed or cancelled run can be re-run',
         );
       }
-      await this.refuseOpenRun(tx, workspaceId, previous.jiraIssueId, previous.issueKey);
+      if (previous.jiraIssueId !== null && previous.issueKey !== null) {
+        await this.refuseOpenRun(tx, workspaceId, previous.jiraIssueId, previous.issueKey);
+      }
       return this.createAndPromote(tx, workspaceId, settings, {
         jiraIssueId: previous.jiraIssueId,
         issueKey: previous.issueKey,
         issueTitle: previous.issueTitle,
+        input: runInput,
         displayTitle: previous.displayTitle,
         jiraConnectorId: previous.jiraConnectorId,
         trigger: RunTrigger.Rerun,
@@ -278,7 +285,7 @@ export class CloudAgentRunService {
       orderBy: { createdAt: 'asc' },
       select: { baseUrl: true },
     });
-    if (!connector?.baseUrl) return null;
+    if (!connector?.baseUrl || run.issueKey === null) return null;
     try {
       return `${normalizeJiraBaseUrl(connector.baseUrl)}/browse/${encodeURIComponent(run.issueKey)}`;
     } catch {
@@ -388,11 +395,17 @@ export class CloudAgentRunService {
       if (run.status !== seen.status || run.continuations !== seen.continuations) {
         throw cloudAgentRunError(CloudAgentRunErrorCode.RunStateConflict, 'The run changed; reload it and try again');
       }
-      await this.refuseOpenRun(tx, workspaceId, run.jiraIssueId, run.issueKey);
-      const newer = await tx.cloudAgentRun.findFirst({
-        where: { workspaceId, jiraIssueId: run.jiraIssueId, runOrdinal: { gt: run.runOrdinal } },
-        select: { id: true },
-      });
+      // Runs without an issue are not runs of one issue: none of them stands in another's way.
+      if (run.jiraIssueId !== null && run.issueKey !== null) {
+        await this.refuseOpenRun(tx, workspaceId, run.jiraIssueId, run.issueKey);
+      }
+      const newer =
+        run.jiraIssueId === null
+          ? null
+          : await tx.cloudAgentRun.findFirst({
+              where: { workspaceId, jiraIssueId: run.jiraIssueId, runOrdinal: { gt: run.runOrdinal } },
+              select: { id: true },
+            });
       if (newer) {
         throw cloudAgentRunError(
           CloudAgentRunErrorCode.RunSuperseded,
@@ -506,7 +519,7 @@ export class CloudAgentRunService {
     return settings;
   }
 
-  private async createLocked(workspaceId: string, issueKey: string, create: (tx: Tx) => Promise<string>) {
+  private async createLocked(workspaceId: string, issueKey: string | null, create: (tx: Tx) => Promise<string>) {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await lockCloudAgentRunCreation(tx, workspaceId);
@@ -514,7 +527,7 @@ export class CloudAgentRunService {
       }, CREATION_TRANSACTION);
     } catch (error) {
       // The partial unique index backs the locked check up.
-      if (isUniqueViolation(error)) throw activeRunExists(issueKey);
+      if (issueKey !== null && isUniqueViolation(error)) throw activeRunExists(issueKey);
       throw error;
     }
   }
@@ -620,6 +633,7 @@ export class CloudAgentRunService {
       workflow: workflowOf(run),
       notes: run.notes,
       issueKey: run.issueKey,
+      input: run.input as Record<string, string> | null,
       displayTitle: run.displayTitle,
       status: run.status,
       phase: run.phase,
@@ -698,6 +712,43 @@ function continuationInput(
       ? `Make the changes in the run branch and call submit_result again. Its pull requests are open and are updated, not reopened: ${pulls.join(', ')}. read_pr_feedback reads the review comments on them.`
       : 'Finish the work and call submit_result.';
   return `A person continued this run after it ${stopped}.${message}\n\n${closing}`;
+}
+
+/**
+ * What a new run keeps of the request's `input`: a workflow that declares none starts from an issue
+ * and takes none; one that declares an input starts from it, from an issue, or from both.
+ */
+function startInput(workflow: WorkflowShape, input: StartRunInput): Record<string, string> | null {
+  if (!workflow.input) {
+    if (input.input) throw new BadRequestException(`Workflow "${workflow.id}" takes no input`);
+    if (!input.issueKey) throw new BadRequestException('issueKey must be a string');
+    return null;
+  }
+  if (!input.input && input.issueKey) return null;
+  const parsed = parseRunInput(workflow.input, input.input ?? {});
+  if ('errors' in parsed) throw new BadRequestException(parsed.errors[0]);
+  return parsed.values;
+}
+
+/**
+ * A run that has its issue starts from it again, whatever its input was. One without an issue starts
+ * from its input alone, so the input must still be what the workflow takes.
+ */
+function rerunInput(workflow: WorkflowShape, previous: CloudAgentRun): Record<string, string> | null {
+  const stored = previous.input as Record<string, string> | null;
+  if (previous.jiraIssueId !== null) return stored;
+  if (!workflow.input) {
+    throw new BadRequestException(
+      `Workflow "${workflow.id}" no longer takes an input, so a run without an issue cannot be re-run; start a new run`,
+    );
+  }
+  const parsed = parseRunInput(workflow.input, stored ?? {});
+  if ('errors' in parsed) {
+    throw new BadRequestException(
+      `This run’s input no longer fits workflow "${workflow.id}" (${parsed.errors.join('; ')}); start a new run`,
+    );
+  }
+  return parsed.values;
 }
 
 function activeRunExists(issueKey: string) {

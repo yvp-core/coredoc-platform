@@ -37,7 +37,7 @@ import { type TurnExecutor, type TurnIO, type TurnResult, TurnAbandoned } from '
 import { deliver } from '../delivery/deliver.js';
 import { failedOutcome as failed, reportingFailures, TurnFailure } from '../turn-failure.js';
 import { classifyModelFailure } from './model-failure.js';
-import { implementPrompt, runPreamble, scopePrompt } from './prompts.js';
+import { implementPrompt, inputDocument, runPreamble, scopePrompt, startsFromInput } from './prompts.js';
 import { QuestionBridge } from './question-bridge.js';
 import { RUN_CONTROL_SERVER, type RunControlState, runControlServer } from './run-control.js';
 import { sessionEnvironment } from './session-environment.js';
@@ -198,7 +198,8 @@ export class ClaudeExecutor implements TurnExecutor {
     const turnGit = new TurnGit({
       git,
       scanner: new SecretScanner(this.options.scannerPluginPath),
-      issueKey: turn.run.issueKey,
+      // A run started from an input may still have no issue; its commits then go by the run, like its branch.
+      issueKey: turn.run.issueKey ?? `run-${turn.run.id.slice(0, 8)}`,
       branch: turn.run.branch,
       turnNumber: turn.turn.ordinal,
       tmp: paths.tmp,
@@ -209,8 +210,7 @@ export class ClaudeExecutor implements TurnExecutor {
     const clones = await turnGit.prepare(turn.repositories, paths.work);
     const specPath = join(paths.work, 'SPEC.md');
     await writeFile(specPath, turn.acceptedSpec?.markdown ?? '(The server sent no accepted specification.)\n', 'utf8');
-    const prdPath = join(paths.work, 'PRD.md');
-    await writeFile(prdPath, turn.prd?.markdown ?? '(The server sent no PRD.)\n', 'utf8');
+    const prdPath = await writeTaskSource(turn, paths.work);
 
     const resume = sessionExists(paths, turn.run.sessionId);
     const firstPrompt = implementPrompt(
@@ -387,8 +387,7 @@ export class ClaudeExecutor implements TurnExecutor {
   private async unpushedTurn(turn: TurnAssignment, io: TurnIO, paths: TurnPaths): Promise<TurnResult> {
     const { workflow, phase } = this.phase(turn);
     const final = phase.gate === PhaseGate.None;
-    const prdPath = join(paths.work, 'PRD.md');
-    await writeFile(prdPath, turn.prd?.markdown ?? '(The server sent no PRD.)\n', 'utf8');
+    const prdPath = await writeTaskSource(turn, paths.work);
 
     // Read-only, so the git identity carries no author.
     const git = new Git(
@@ -430,6 +429,7 @@ export class ClaudeExecutor implements TurnExecutor {
           specPath,
           candidateKeys: candidates?.listings.map(({ key }) => key) ?? [],
         };
+    control.startsFromInput = startsFromInput(turn);
     if (branchScan) control.readRepository = repositoryReader(git, branchScan, paths.work);
     const questions = new QuestionBridge(turn, io);
     if (io.checkpoint.aborted) throw new TurnAbandoned();
@@ -767,7 +767,7 @@ export class ClaudeExecutor implements TurnExecutor {
       'X-Coredoc-Run-Id': turn.run.id,
       'X-Coredoc-Workflow': workflow.id,
       'X-Coredoc-Phase': turn.turn.kind,
-      'X-Coredoc-Issue': turn.run.issueKey,
+      ...(turn.run.issueKey ? { 'X-Coredoc-Issue': turn.run.issueKey } : {}),
     };
     for (const [name, server] of Object.entries(workflow.mcpServers)) {
       mcpServers[name] =
@@ -933,6 +933,18 @@ function spendOf(result: SessionOutcome['result'], turn: TurnAssignment): TurnRe
     costUsd: Math.max(0, Math.round((result.total_cost_usd - turn.run.priorSessionSpendUsd) * 1e6) / 1e6),
     sdkTurns: result.num_turns,
   };
+}
+
+/** PRD.md, or INPUT.md for a run that started from an input and has no issue, so no PRD, yet. */
+async function writeTaskSource(turn: TurnAssignment, work: string): Promise<string> {
+  if (turn.prd === null && turn.run.input !== null) {
+    const inputPath = join(work, 'INPUT.md');
+    await writeFile(inputPath, inputDocument(turn), 'utf8');
+    return inputPath;
+  }
+  const prdPath = join(work, 'PRD.md');
+  await writeFile(prdPath, turn.prd?.markdown ?? '(The server sent no PRD.)\n', 'utf8');
+  return prdPath;
 }
 
 function promptClone(clone: Clone) {

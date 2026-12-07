@@ -76,6 +76,11 @@ export function workflowLabels(workflow: RunWorkflow | undefined): {
   return { proposal: workflow?.labels?.proposal || null, candidates: workflow?.labels?.candidates || null };
 }
 
+/** What a run is called: its title, else its issue, else, while it has neither, its workflow. */
+export function runName(run: Pick<AgentRun, 'displayTitle' | 'issueKey' | 'workflow'>): string {
+  return run.displayTitle ?? run.issueKey ?? run.workflow.title;
+}
+
 /** True for a phase that ends with a proposal a person accepts or sends back. */
 export function isGatedPhase(workflow: RunWorkflow | undefined, phase: string): boolean {
   return workflow?.phases.find((candidate) => candidate.id === phase)?.gate === 'acceptance';
