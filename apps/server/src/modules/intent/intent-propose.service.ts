@@ -36,7 +36,7 @@ import {
   type IntentDimensionValue,
   type RuleVariant,
 } from '@coredoc/core';
-import { IntentAuditEntityKind, IntentItemAuthority, Prisma } from '../../generated/prisma/client.js';
+import { IntentAuditEntityKind, IntentItemAuthority, IntentSourceKind, Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { visibleItems, withheldIntentDomains } from './intent-access.js';
 import type { ProposeIntentItemsInput, ProposedIntentItemInput } from './contract/index.js';
@@ -118,6 +118,16 @@ export interface ProposeResponse {
   hints?: ProposeHint[];
 }
 
+/** One row per item and run, however many times the run proposes it. */
+const RUN_SOURCE_LOCAL_ID = 'proposed';
+
+interface ProposingRun {
+  id: string;
+  displayTitle: string | null;
+  issueKey: string | null;
+  issueTitle: string | null;
+}
+
 /** A suggestion after server-side resolution: graph facts plus the caller's reason. */
 interface ResolvedSuggestion {
   target: ResolvedAnchorTarget;
@@ -131,7 +141,13 @@ export class IntentProposeService {
     private readonly anchorTargets: IntentAnchorTargetService,
   ) {}
 
-  async propose(workspaceId: string, actor: IntentActor, input: ProposeIntentItemsInput): Promise<ProposeResponse> {
+  /** `turnId` is the agent turn whose token made the call; its run becomes a source of every item written. */
+  async propose(
+    workspaceId: string,
+    actor: IntentActor,
+    input: ProposeIntentItemsInput,
+    turnId?: string,
+  ): Promise<ProposeResponse> {
     // The ledger FIRST, before any graph work. Anchor resolution refuses rather
     // than degrades (see `intent-anchor-target.ts`), so a replay of a committed
     // key whose node has since vanished would fail with `anchor_node_missing`
@@ -162,6 +178,12 @@ export class IntentProposeService {
       },
       async (tx) => {
         await this.validateContextConditions(tx, workspaceId, input);
+        const turn = turnId
+          ? await tx.cloudAgentRunTurn.findFirst({
+              where: { id: turnId, workspaceId },
+              select: { run: { select: { id: true, displayTitle: true, issueKey: true, issueTitle: true } } },
+            })
+          : null;
         const results: ProposedItemResult[] = [];
         const audits: IntentAuditRecord[] = [];
         // Every title too long for an id is named in one refusal, so a caller fixes them in one round.
@@ -176,6 +198,7 @@ export class IntentProposeService {
             proposal,
             index,
             suggestions.get(index) ?? [],
+            turn?.run,
           ).catch((error: unknown) => {
             if (!(error instanceof IntentPublicException) || error.publicError.code !== IntentErrorCode.IdWouldTruncate)
               throw error;
@@ -285,6 +308,7 @@ export class IntentProposeService {
     proposal: ProposedIntentItemInput,
     index: number,
     suggestions: readonly ResolvedSuggestion[],
+    run: ProposingRun | undefined,
   ): Promise<{ result: ProposedItemResult; audits: IntentAuditRecord[] }> {
     const path = ['items', String(index)];
     const attachment = await this.resolveAttachment(tx, workspaceId, proposal, path);
@@ -323,7 +347,7 @@ export class IntentProposeService {
           updatedBy: actor.id,
         },
       });
-      await this.writeSources(tx, workspaceId, plan.itemId, proposal);
+      await this.writeSources(tx, workspaceId, plan.itemId, proposal, run);
       const anchorAudits = await this.writeAnchors(tx, workspaceId, plan.itemId, actor, suggestions);
 
       return {
@@ -358,7 +382,7 @@ export class IntentProposeService {
     const before = await tx.intentItem.findUniqueOrThrow({
       where: { workspaceId_id: { workspaceId, id: plan.itemId } },
     });
-    const retainedSourceCount = await this.writeSources(tx, workspaceId, plan.itemId, proposal);
+    const retainedSourceCount = await this.writeSources(tx, workspaceId, plan.itemId, proposal, run);
     const anchorAudits = await this.writeAnchors(tx, workspaceId, plan.itemId, actor, suggestions);
     const version = await updateItemWithVersion(tx, {
       workspaceId,
@@ -461,6 +485,7 @@ export class IntentProposeService {
       where: {
         workspaceId,
         item: visibleItems(),
+        kind: { not: IntentSourceKind.run },
         OR: proposal.sources.map((source) => ({ ref: source.ref, localId: source.localId })),
       },
       select: { itemId: true },
@@ -816,9 +841,26 @@ export class IntentProposeService {
     workspaceId: string,
     itemId: string,
     proposal: ProposedIntentItemInput,
+    run: ProposingRun | undefined,
   ): Promise<number> {
+    if (run) {
+      await tx.intentItemSource.createMany({
+        data: [
+          {
+            workspaceId,
+            itemId,
+            kind: IntentSourceKind.run,
+            ref: run.id,
+            localId: RUN_SOURCE_LOCAL_ID,
+            title: (run.displayTitle ?? run.issueKey ?? run.issueTitle)?.slice(0, 200) ?? null,
+          },
+        ],
+        skipDuplicates: true,
+      });
+    }
+    // The run's row is the server's: a proposal neither counts it nor replaces it.
     const stored = await tx.intentItemSource.findMany({
-      where: { workspaceId, itemId },
+      where: { workspaceId, itemId, kind: { not: IntentSourceKind.run } },
       select: { ref: true, localId: true },
     });
     const proposed = new Set(proposal.sources.map(sourceIdentity));
@@ -826,7 +868,13 @@ export class IntentProposeService {
 
     for (const source of proposal.sources) {
       await tx.intentItemSource.deleteMany({
-        where: { workspaceId, itemId, ref: source.ref, localId: source.localId },
+        where: {
+          workspaceId,
+          itemId,
+          ref: source.ref,
+          localId: source.localId,
+          kind: { not: IntentSourceKind.run },
+        },
       });
       await tx.intentItemSource.create({
         data: {

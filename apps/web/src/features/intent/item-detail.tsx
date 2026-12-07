@@ -34,7 +34,13 @@ import {
   kindLabel,
   stripSourceRefs,
 } from './intent-presentation.js';
-import type { IntentContextMatch, IntentGraphEvidence, IntentItemAnchor, IntentTransition } from './types.js';
+import {
+  INTENT_RUN_SOURCE_KIND,
+  type IntentContextMatch,
+  type IntentGraphEvidence,
+  type IntentItemAnchor,
+  type IntentTransition,
+} from './types.js';
 
 /** Everything the anchor rows need from the panel, in one prop rather than five. */
 interface IntentAnchorRefreshState {
@@ -184,7 +190,7 @@ export function IntentItemDetail({
           match.sources.map((source) => (
             <div key={`${source.ref}\n${source.localId}`} className="flex items-baseline gap-2 py-1 text-[13px]">
               <span className="rounded border border-border-soft px-[5px] text-[11px] uppercase tracking-[0.03em] text-ink-4">
-                {source.kind}
+                {source.kind === INTENT_RUN_SOURCE_KIND ? 'Agent run' : source.kind}
               </span>
               <IntentSourceLabel source={source} />
             </div>

@@ -35,6 +35,7 @@ export function WorkspaceIntent() {
         domain: next.domainId ?? undefined,
         feature: next.featureId ?? undefined,
         item: itemId ?? undefined,
+        run: search.run,
       },
       replace: true,
     });
@@ -73,6 +74,7 @@ export function WorkspaceIntent() {
           selection={selection}
           selectedItemId={selectedItemId}
           onFocus={onFocus}
+          proposedByRunId={search.run}
         />
       </div>
       {tab === 'releases' && (

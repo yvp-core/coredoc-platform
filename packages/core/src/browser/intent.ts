@@ -51,6 +51,12 @@ export enum IntentSourceKind {
 }
 
 /**
+ * The source the server adds to an item an agent run proposed; `ref` is the run
+ * id. Read-only: no request may name it, so it is not an `IntentSourceKind`.
+ */
+export const INTENT_RUN_SOURCE_KIND = 'run';
+
+/**
  * One clause of an item's `appliesWhen`; clauses are joined with AND
  * (intent-dimensions spec, item-level context conditions).
  */
@@ -436,7 +442,7 @@ export interface IntentDocumentDomain extends IntentNodeCounts {
 /* --------------------------------------------------------------- context --- */
 
 export interface IntentItemSource {
-  kind: IntentSourceKind;
+  kind: IntentSourceKind | typeof INTENT_RUN_SOURCE_KIND;
   ref: string;
   localId: string;
   revision: string | null;

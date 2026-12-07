@@ -699,6 +699,106 @@ describe.skipIf(!TEST_DATABASE_URL)('intent module (PostgreSQL integration)', ()
       expect(await prisma.intentItemSource.count({ where: { workspaceId, itemId: 'dec-single-currency' } })).toBe(2);
     });
 
+    it('records the calling turn’s run as one source of every item it writes, and takes it from nobody else', async () => {
+      const turnIn = async (inWorkspace: string) => {
+        const run = await prisma.cloudAgentRun.create({
+          data: {
+            workspaceId: inWorkspace,
+            displayTitle: 'Loyalty rules',
+            trigger: 'manual',
+            runOwnerId: OWNER.id,
+            status: 'running',
+            phase: 'scope',
+            scopeQuestionsPolicy: 'pause',
+            scopeAcceptancePolicy: 'required',
+            runOrdinal: 1,
+            branch: `coredoc/${RUN}`,
+            workflowShape: {},
+            sessionIds: {},
+            maxSpendUsd: 10,
+            maxActiveSeconds: 3600,
+            waitingLimitSeconds: 3600,
+            maxTurnDurationSeconds: 600,
+            maxRepositories: 3,
+          },
+        });
+        const turn = await prisma.cloudAgentRunTurn.create({
+          data: { workspaceId: inWorkspace, runId: run.id, ordinal: 1, kind: 'scope' },
+        });
+        return { runId: run.id, turnId: turn.id };
+      };
+      const { runId, turnId } = await turnIn(workspaceId);
+      const other = await prisma.workspace.create({ data: { name: `intent-far-${RUN}`, slug: `intent-far-${RUN}` } });
+      const foreign = await turnIn(other.id);
+
+      const rule = (id: string, title: string) => ({
+        id,
+        kind: 'business_rule',
+        title,
+        statement: `${title}.`,
+        sources: [{ kind: 'issue', ref: 'tracker/LOY-1', localId: id }],
+      });
+      const fromTurn = async (turn: string, items: unknown[], key?: string) => {
+        const result = await tools.intentPropose(
+          proposeBody(items, key),
+          {} as never,
+          {
+            workspaceId,
+            user: { id: OWNER.id },
+            userWorkspaceRole: 'owner',
+            mcpAuthKind: McpAuthKind.Jwt,
+            serviceTokenTurnId: turn,
+          } as unknown as Request,
+        );
+        return JSON.parse((result as { content: { text: string }[] }).content[0]!.text);
+      };
+      const runSources = (ref: string) =>
+        prisma.intentItemSource.findMany({
+          where: { workspaceId, kind: 'run', ref },
+          select: { itemId: true, title: true },
+          orderBy: { itemId: 'asc' },
+        });
+
+      // A person's proposal, and one made with a turn of another workspace, carry no run.
+      await proposeItems(proposeBody([rule('br-loy-points', 'Points expire after a year')]), 201);
+      await fromTurn(foreign.turnId, [rule('br-loy-foreign', 'Tiers reset in January')]);
+      expect(await prisma.intentItemSource.count({ where: { workspaceId, kind: 'run' } })).toBe(0);
+
+      // The turn updates the person's candidate and creates one of its own; a replay and a second call add nothing.
+      const batch = [rule('br-loy-points', 'Points expire after two years'), rule('br-loy-tiers', 'Three tiers')];
+      const key = nextKey('propose');
+      const first = await fromTurn(turnId, batch, key);
+      expect(await fromTurn(turnId, batch, key)).toEqual(first);
+      const again = await fromTurn(turnId, [rule('br-loy-tiers', 'Three tiers, by yearly spend')]);
+      expect(again.items[0]).toMatchObject({
+        outcome: 'updated_candidate',
+        retainedSourceCount: 0,
+      });
+      expect(await runSources(runId)).toEqual([
+        { itemId: 'br-loy-points', title: 'Loyalty rules' },
+        { itemId: 'br-loy-tiers', title: 'Loyalty rules' },
+      ]);
+      expect(await runSources(foreign.runId)).toEqual([]);
+
+      const listed = await api()
+        .get(`${base()}/items`)
+        .query({ sourceKind: 'run', sourceRef: runId, authorities: 'candidate' })
+        .expect(200);
+      expect(listed.body.items.map((item: { id: string }) => item.id).sort()).toEqual([
+        'br-loy-points',
+        'br-loy-tiers',
+      ]);
+
+      // An agent cannot name a run itself.
+      const claimed = {
+        ...rule('br-loy-claimed', 'Claimed'),
+        sources: [{ kind: 'run', ref: foreign.runId, localId: 'proposed' }],
+      };
+      expect((await proposeItems(proposeBody([claimed]))).status).toBe(400);
+
+      await prisma.workspace.delete({ where: { id: other.id } });
+    });
+
     it('never mutates an accepted item: the proposal becomes a separate candidate', async () => {
       await proposeItems(
         proposeBody([

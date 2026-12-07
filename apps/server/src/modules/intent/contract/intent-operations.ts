@@ -536,7 +536,7 @@ export const ListIntentItemsQuerySchema = z
     production: z.enum(['true', 'false']).optional(),
     effectivity: z.enum(['effective', 'planned', 'withdrawn', 'not_effective', 'unknown']).optional(),
     sourceRef: z.string().min(1).max(2048).optional(),
-    sourceKind: z.enum(['spec', 'issue', 'adr', 'manual']).optional(),
+    sourceKind: z.enum(['spec', 'issue', 'adr', 'manual', 'run']).optional(),
     search: z.string().trim().min(1).max(200).optional(),
     authorities: z
       .string()

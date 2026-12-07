@@ -16,6 +16,7 @@
  */
 
 import {
+  INTENT_RUN_SOURCE_KIND,
   INTENT_VERSION_CONFLICT_CODE,
   IntentReviewAction,
   IntentReviewOutcome,
@@ -312,7 +313,10 @@ const sourceSignature = (source: IntentItemSource): string =>
  * as a one-click choice rather than silently picking a winner.
  */
 export function sharedProvenanceSource(sourceLists: readonly (readonly IntentItemSource[])[]): IntentSharedSource {
-  const nonEmpty = sourceLists.filter((list) => list.length > 0);
+  // The agent run that proposed a candidate is where it came from, never what authorizes it.
+  const nonEmpty = sourceLists
+    .map((list) => list.filter((source) => source.kind !== INTENT_RUN_SOURCE_KIND))
+    .filter((list) => list.length > 0);
   if (nonEmpty.length === 0) return { state: 'none' };
 
   const first = nonEmpty[0][0];
@@ -337,7 +341,7 @@ export function applyProvenanceSource(
 ): IntentProvenanceForm {
   return {
     ...form,
-    ...(touched.kind === true ? {} : { kind: source.kind }),
+    ...(touched.kind === true || source.kind === INTENT_RUN_SOURCE_KIND ? {} : { kind: source.kind }),
     ...(touched.ref === true ? {} : { ref: source.ref }),
     ...(touched.localId === true ? {} : { localId: source.localId }),
     ...(touched.revision === true ? {} : { revision: source.revision ?? '' }),

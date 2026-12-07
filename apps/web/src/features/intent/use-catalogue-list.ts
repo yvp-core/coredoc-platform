@@ -21,7 +21,12 @@ import {
 } from './intent-panel-state.js';
 import { canonicalPreviewContext, messageOf } from './intent-presentation.js';
 import type { IntentEffectivity, ReleaseSelectionItem } from './release-types.js';
-import type { DimensionValueSelection, IntentItemKind, IntentItemSummary } from './types.js';
+import {
+  INTENT_RUN_SOURCE_KIND,
+  type DimensionValueSelection,
+  type IntentItemKind,
+  type IntentItemSummary,
+} from './types.js';
 
 /** The delivery selection's confirmation bound. */
 const DELIVERY_SELECTION_LIMIT = 200;
@@ -31,6 +36,8 @@ interface CatalogueListInput {
   selection: IntentTreeSelection;
   deliverySelection: ReleaseSelectionItem[];
   onDeliverySelectionChange: Dispatch<SetStateAction<ReleaseSelectionItem[]>>;
+  /** The source filter starts on this agent run. */
+  proposedByRunId?: string;
 }
 
 export function useCatalogueList({
@@ -38,10 +45,13 @@ export function useCatalogueList({
   selection,
   deliverySelection,
   onDeliverySelectionChange,
+  proposedByRunId,
 }: CatalogueListInput) {
   const [filter, setFilter] = useState<IntentItemFilter>(DEFAULT_INTENT_ITEM_FILTER);
   const [effectivity, setEffectivity] = useState<IntentEffectivity | ''>('');
-  const [source, setSource] = useState<IntentSourceOption | null>(null);
+  const [source, setSource] = useState<IntentSourceOption | null>(
+    proposedByRunId ? { kind: INTENT_RUN_SOURCE_KIND, ref: proposedByRunId, title: 'Agent run', url: null } : null,
+  );
   const [search, setSearch] = useState('');
   useEffect(() => {
     const timer = setTimeout(() => setSearch(filter.search.trim()), 250);

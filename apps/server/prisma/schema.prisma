@@ -1277,6 +1277,8 @@ enum IntentSourceKind {
   issue
   adr
   manual
+  /// Written only by the server, for an item an agent run proposed; `ref` is the run id.
+  run
 }
 
 /// Authority transitions additionally admit `import`: an import records
