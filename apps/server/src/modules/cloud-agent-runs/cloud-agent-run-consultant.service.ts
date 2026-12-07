@@ -3,8 +3,10 @@ import { RepositoryMode } from '@coredoc/core/agent-runner';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { CloudAgentRun, CloudAgentRunQuestion, Prisma } from '../../generated/prisma/client.js';
 import {
+  asQuestions,
   CloudAgentRunQuestionService,
   consultantIndexes,
+  consultantText,
   openSlotsOutside,
   projectQuestion,
   savedAnswers,
@@ -79,11 +81,13 @@ function shownAnswer(answer: QuestionAnswer, toShown: Map<string, string>): Ques
 /**
  * A record as the consultant sees it, open or closed: only the consultant's questions, each with
  * its index in the record, answers aligned to them, and how many of the record's other questions
- * are still open. The team's questions and answers are never shown. Options are mixed and unmarked
- * (consultant-options.ts), answers in the same labels.
+ * are still open. The team's questions and answers are never shown, nor the team's pieces of a
+ * question's text (`consultantText`). Options are mixed and unmarked (consultant-options.ts), answers
+ * in the same labels.
  */
-function projectRecord(row: CloudAgentRunQuestion) {
+export function projectRecord(row: CloudAgentRunQuestion) {
   const { requestId, state, questions, askedAt, answeredAt } = projectQuestion(row);
+  const stored = asQuestions(row);
   const indexes = consultantIndexes(row);
   const answers = savedAnswers(row);
   const views = indexes.map((index) => consultantOptions(requestId, index, questions[index]!));
@@ -92,7 +96,7 @@ function projectRecord(row: CloudAgentRunQuestion) {
     state,
     questions: indexes.map((index, i) => {
       const { audience: _audience, ...question } = questions[index]!;
-      return { index, ...question, options: views[i]!.options };
+      return { index, ...question, question: consultantText(stored[index]!.question), options: views[i]!.options };
     }),
     answers:
       answers &&

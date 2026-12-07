@@ -584,7 +584,14 @@ Then, under **Settings → Agent runs** (workspace admins):
    a consultant. It does not limit the consultant: a consultant answers only
    a question a responder handed to them, on a run an admin assigned them to,
    and that assignment is their whole grant. The run page shows who answered
-   each question and who accepted or sent back each proposal.
+   each question and who accepted or sent back each proposal. On a run that
+   works on no repository, the agent hands a question to the consultant
+   itself by ending its text with `[consultant]`. It can also wrap pieces of
+   a question's text in `[team]…[/team]`, such as its own reference numbers:
+   the team sees those pieces without the markers, and the consultant does
+   not see them at all, on any question the consultant sees. The stored text
+   keeps the tag and the markers, so the answer reaches the agent under the
+   text it asked.
 
 Each runner token shows its runner's last report, on the settings page and on
 the **Agent runs** page:

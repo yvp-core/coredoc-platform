@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { CloudAgentRunQuestion } from '../../generated/prisma/client.js';
 import {
+  consultantText,
   decidedAnswers,
   projectAsked,
   projectQuestion,
   savedAnswers,
   sdkAnswers,
+  teamEventPayload,
+  teamText,
   withAudience,
 } from './cloud-agent-run-questions.service.js';
 
@@ -142,5 +145,69 @@ describe('question audience', () => {
       { labels: ['Detailed'], other: undefined, answeredBy: null, answeredAt: null },
       { labels: ['CSV'], other: undefined, answeredBy: null, answeredAt: null },
     ]);
+  });
+});
+
+describe("the team's pieces of a question's text", () => {
+  const STORED =
+    '[team](2/5)[/team] Night rule [team](A-1)[/team] counts the hours. Is this right? [team](Q-3)[/team] [consultant]';
+
+  it('shows the team every piece without its markers', () => {
+    expect(teamText(STORED)).toBe('(2/5) Night rule (A-1) counts the hours. Is this right? (Q-3)');
+  });
+
+  it('shows the consultant none of the pieces, nor the whitespace before each', () => {
+    expect(consultantText(STORED)).toBe('Night rule counts the hours. Is this right?');
+  });
+
+  it.each([
+    ['A [team](A-1)[/team] B [team](A-2)[/team] C', 'A (A-1) B (A-2) C', 'A B C'],
+    ['A[team](A-1)[/team] B', 'A(A-1) B', 'A B'],
+    ['A \n [team](A-1)[/team]\tB', 'A \n (A-1)\tB', 'A\tB'],
+    ['Is this right? [TEAM](Q-3)[/Team][consultant]', 'Is this right? (Q-3)', 'Is this right?'],
+    ['A [team]x\ny[/team] B', 'A x\ny B', 'A B'],
+  ])('reads %j as %j for the team and %j for the consultant', (stored, team, consultant) => {
+    expect(teamText(stored)).toBe(team);
+    expect(consultantText(stored)).toBe(consultant);
+  });
+
+  it.each([
+    ['A [team](A-1) B'],
+    ['A (A-1)[/team] B'],
+    ['A [team](A-1) [team](A-2) B'],
+    ['A [/team](A-1)[team] B'],
+  ])('leaves the stray or unclosed marker of %j as plain text', (stored) => {
+    expect(teamText(stored)).toBe(stored);
+    expect(consultantText(stored)).toBe(stored);
+  });
+
+  it('takes the shortest piece, never one that holds another marker', () => {
+    expect(teamText('A [team]x [team]y[/team] B')).toBe('A [team]x y B');
+    expect(consultantText('A [team]x [team]y[/team] B')).toBe('A [team]x B');
+  });
+
+  it('keeps the stored text, so the answers go back to the agent under the text it asked', () => {
+    const asked = { ...QUESTIONS[0]!, question: STORED };
+    const tagged = withAudience(asked);
+    const record = row('answered', [{ labels: ['Compact'] }, { labels: ['CSV'] }]);
+    record.questions = [tagged, QUESTIONS[1]] as never;
+
+    expect(tagged).toEqual({ ...asked, audience: 'consultant' });
+    expect(projectAsked(tagged).question).toBe('(2/5) Night rule (A-1) counts the hours. Is this right? (Q-3)');
+    expect(projectQuestion(record).questions[0]!.question).not.toContain('[team]');
+    expect(sdkAnswers(record)).toEqual({ [STORED]: 'Compact', 'Which formats?': 'CSV' });
+    expect(record.questions).toEqual([tagged, QUESTIONS[1]]);
+  });
+
+  it("shows the team the summary of the agent's AskUserQuestion call without any marker, even a cut one", () => {
+    const summary = 'User has answered your questions: "[team](2/5)[/team] Night rule [team](A-';
+    expect(teamEventPayload('tool', { name: 'AskUserQuestion', summary, isError: false })).toEqual({
+      name: 'AskUserQuestion',
+      summary: 'User has answered your questions: "(2/5) Night rule (A-',
+      isError: false,
+    });
+    const other = { name: 'Read', summary: '[team] 3 lines', isError: false };
+    expect(teamEventPayload('tool', other)).toBe(other);
+    expect(teamEventPayload('message', { text: '[team]x[/team]' })).toEqual({ text: '[team]x[/team]' });
   });
 });

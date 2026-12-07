@@ -31,10 +31,40 @@ export const ASSUME_ANSWER =
 /** A stored question: as the agent asked it, plus `audience` when it is the consultant's. */
 type StoredQuestion = AskedQuestion & { audience?: QuestionAudience.Consultant };
 
-const asQuestions = (row: CloudAgentRunQuestion) => row.questions as unknown as StoredQuestion[];
+/** The questions of a record as stored: the text as the agent asked it, tags and markers kept. */
+export const asQuestions = (row: CloudAgentRunQuestion) => row.questions as unknown as StoredQuestion[];
 
 /** The agent marks a question for the consultant by ending its text with this tag. */
 const CONSULTANT_TAG = /\s*\[consultant\]\s*$/i;
+
+/**
+ * The agent marks a piece of a question's text as the team's only: `[team]…[/team]`. The shortest
+ * piece wins and holds no other marker, so a stray or unclosed marker stays plain text.
+ */
+const TEAM_PIECE = /\[team\]((?:(?!\[\/?team\])[\s\S])*?)\[\/team\]/gi;
+/** The same piece with the whitespace before it, which goes with it from the consultant's text. */
+const TEAM_PIECE_AND_SPACE = /\s*\[team\](?:(?!\[\/?team\])[\s\S])*?\[\/team\]/gi;
+
+/** The text the team sees: without the tag, the team's pieces without their markers. */
+export function teamText(text: string): string {
+  return text.replace(CONSULTANT_TAG, '').replace(TEAM_PIECE, '$1');
+}
+
+/** The text the consultant sees: without the tag, and without the team's pieces at all. */
+export function consultantText(text: string): string {
+  return text.replace(CONSULTANT_TAG, '').replace(TEAM_PIECE_AND_SPACE, '').trim();
+}
+
+/**
+ * A tool row of the agent's AskUserQuestion call quotes the asked text in its summary, cut to a
+ * length that may split a piece, so the team sees that summary without any marker.
+ */
+export function teamEventPayload(type: string, payload: Prisma.JsonValue): Prisma.JsonValue {
+  if (type !== 'tool' || typeof payload !== 'object' || payload === null || Array.isArray(payload)) return payload;
+  const { name, summary } = payload;
+  if (name !== 'AskUserQuestion' || typeof summary !== 'string') return payload;
+  return { ...payload, summary: summary.replace(/\[\/?team\]/gi, '') };
+}
 
 /** The stored text keeps the tag: the answers go back to the agent keyed by the text it asked. */
 export function withAudience(question: AskedQuestion): StoredQuestion {
@@ -45,11 +75,11 @@ export function isConsultantQuestion(question: StoredQuestion): boolean {
   return question.audience === QuestionAudience.Consultant;
 }
 
-/** A question as every API shows it: without the tag, with its audience. */
+/** A question as the team sees it: its text as `teamText`, with its audience. */
 export function projectAsked({ audience, ...question }: StoredQuestion) {
   return {
     ...question,
-    question: question.question.replace(CONSULTANT_TAG, ''),
+    question: teamText(question.question),
     audience: audience ?? QuestionAudience.Team,
   };
 }
