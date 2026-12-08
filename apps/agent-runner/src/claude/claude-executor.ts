@@ -370,13 +370,18 @@ export class ClaudeExecutor implements TurnExecutor {
     }
   }
 
-  private async uploadState(paths: TurnPaths, io: TurnIO, control: RunControlState): Promise<TurnOutcome | null> {
+  private async uploadState(
+    paths: TurnPaths,
+    io: TurnIO,
+    control: RunControlState,
+    handedIn = control.submitted,
+  ): Promise<TurnOutcome | null> {
     // Every archive is packed here: none carries a submitted result's file. One too large to submit is kept too, so
     // the agent can still shorten it; the archive's own limit bounds it.
     const keptResult = join(paths.state, RESULT_FILE);
     await rm(keptResult, { force: true });
     const written =
-      control.resultPath && !control.submitted ? statSync(control.resultPath, { throwIfNoEntry: false }) : undefined;
+      control.resultPath && !handedIn ? statSync(control.resultPath, { throwIfNoEntry: false }) : undefined;
     if (written?.isFile()) await copyFile(control.resultPath!, keptResult);
     const archive = await packStateArchive(paths.state);
     const cap = this.options.maxArchiveBytes ?? MAX_STATE_ARCHIVE_BYTES;
@@ -398,7 +403,8 @@ export class ClaudeExecutor implements TurnExecutor {
     control: RunControlState,
     outcome: TurnOutcome,
   ): Promise<TurnOutcome> {
-    if (outcome.kind === 'failed') await this.uploadState(paths, io, control).catch(() => undefined);
+    // The server records a result's document only when its turn completes unfailed, so a failed turn's file is kept.
+    if (outcome.kind === 'failed') await this.uploadState(paths, io, control, false).catch(() => undefined);
     return outcome;
   }
 

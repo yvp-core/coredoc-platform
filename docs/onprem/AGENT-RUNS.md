@@ -297,6 +297,7 @@ manifest declares the workflows itself, and a person starting a run picks one:
 | `mcpServers` | Optional. MCP servers you run yourself, given to this workflow's sessions beside the platform's: up to ten, as `"<name>": { "url": "https://…", "headers": { … } }` over HTTP. This is how a workflow gets tools the platform does not ship, without a platform change: the server holds the credentials of the system behind it and decides what a run may do there. A header value is literal, or `env:<VARIABLE>` for a key of the runner Secret, which is read at start-up and masked in what the runner reports; an unset variable is a start-up problem. The runner adds `X-Coredoc-Run-Id`, `X-Coredoc-Workflow`, `X-Coredoc-Phase` and `X-Coredoc-Issue` to every request, so the server knows which run is calling; a manifest cannot set `X-Coredoc-*` headers itself. A name is lowercase letters, digits, `-` and `_`, cannot contain `coredoc` or be `agent_run`, and can be `jira` or `google` only in a workflow that does not grant that tool family. Add the server's host to the runner's egress (§7). A server can instead be a program in the runner image, which Claude Code starts for each session and speaks to over stdio: `"<name>": { "command": "…", "args": [ … ], "env": { … } }`, with `env:<VARIABLE>` values read and masked like header values. Install it at build time (§3) and name it by absolute path: a launcher such as `npx` is refused, and the program is started from `/`, not from the repository checkout. It gets no `X-Coredoc-*` values, its credentials sit in the runner pod beside the agent, and the hosts it calls belong in the runner's egress. |
 | `input` | Optional. What a run of the workflow takes at start in place of a Jira issue: `"input": { "fields": [ … ] }` with one to eight fields, each `{ "name", "type", "label", "required" }`. `name` starts with a lowercase letter, holds letters and digits only, is at most 32 characters and is unique in the workflow; `type` is `url`, `text`, `longtext` or `select`; `label` is what the start form calls the field, one line of at most 80 characters; `required` is `true` when left out. A `select` also needs `"options"`, 2 to 50 different one-line strings of at most 80 characters each, and no other type takes them. One field, of type `text`, may have `"title": true`: its value names the run. Any other key is refused. Needs `repositories: "none"`: a manifest that gives an input to a workflow with repositories does not parse. See *Starting a run from an input* below. |
 | `phases` | One to eight, run in order, each in its own Claude Code session. Every phase needs an `entrySkill`; `model` and `effort` are optional, as in §3.1. A phase with gate `acceptance` ends with `propose_scope` and waits for a person to accept or send it back (or is accepted automatically under that policy). The last phase has gate `none` and ends with `submit_result`; every earlier phase has gate `acceptance`. Phase ids are at most 16 characters; `delivery` is reserved. A phase may limit what it calls on the workflow's own servers with `mcpTools`: `"mcpTools": { "<server>": ["<tool>", …] }` names the only tools of that `mcpServers` entry the phase's session, and its subagents, may call; every other tool of that server is refused there, an empty list refuses them all, and a server the phase does not name is not limited. Use it on every phase before the last when a server can write: such a phase reads text people wrote, and without the list only the entry skill's wording keeps it from writing before a person accepted the proposal. It is a list of what is allowed, so a tool the server adds later is refused until you name it. It limits tool calls, not the pod: a stdio server's credentials stay within reach of the agent's shell. |
+| `labels` | Optional. The words the run page uses for what the workflow produces: `"labels": { "proposal": "…", "candidates": "…", "result": "…" }`, each optional and plain text on one line. `proposal`, at most 40 characters, names what a phase with gate `acceptance` proposes, in place of "Spec"; `candidates`, at most 80, is the heading over a proposal's candidates; `result`, at most 40, names the document a result hands in, in place of "Result" (see *The result file* below). An absent or empty label keeps the default wording. Any other key is refused. |
 
 The server learns a workspace's workflows from what its runner tokens report,
 so a new workflow appears after the first claim of a runner whose image has it.
@@ -334,11 +335,19 @@ produces such a document writes it there as markdown before it calls
 - No file, or an empty one, is a result without a document. A phase that only
   changes code needs none.
 - The document is kept as a version of the run, beside its proposals, and the
-  run page shows it. A file over 256 KiB is refused with its size, and the
-  agent shortens it.
+  run page shows it under the workflow's `labels.result`, or as "Result"
+  without one. A file over 256 KiB is refused with its size, and the agent
+  shortens it.
+- A continued run can hand in another document; each is its own version. The
+  run detail lists them without their text, and
+  `GET /api/v1/workspaces/<workspace-id>/cloud-agent-runs/<run-id>/result-documents`
+  returns them with it, oldest first, as `versions` (each with `version`,
+  `phase`, `title`, `submittedAt` and `markdown`), to anyone who can open the
+  run.
 - A session that paused (a question, a limit, a repository request) resumes
   with the file as it left it. Once a result is submitted the copy is gone: a
-  continued run writes its document again.
+  continued run writes its document again. A turn that fails after its submit
+  recorded no result, so its file is kept for the continued run.
 - The runner's own secrets are masked in the document, as in everything else it
   reports.
 
