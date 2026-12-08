@@ -433,8 +433,8 @@ Until the run has an issue:
   workflow with `"prd": false` keeps `INPUT.md` alone, and gets no PRD.
 - Nothing is written to Jira for the run: no status change, no comment when it
   waits, fails or is cancelled.
-- Any number of such runs can be open at once; the one open run per issue rule
-  starts with the issue.
+- Any number of such runs can be open at once, each in a change of its own;
+  a re-run waits for the open run of its change, as below.
 - The run is listed under its title, or under the workflow's title while it has
   none. Its branch is `coredoc/run-<first 8 characters of the run id>`.
 - `propose_scope` and `submit_result` are refused, and so are
@@ -446,8 +446,9 @@ and the run it repeats, and a run that attaches an issue together with that
 issue's earlier runs form one change: the run page of each lists the others,
 with a link to every proposal that was accepted and every result document
 among them. A run without an issue that was never re-run is alone in its
-change. The rules above and the one open run per issue rule do not change: they
-still go by the issue.
+change. A change has one open run at a time, with or without an issue: a run is
+not re-run or continued while another run of its change is open
+(`ACTIVE_RUN_EXISTS`), and only the newest run of a change is continued.
 
 A run gets what the earlier runs of its change wrote. Every turn of a run,
 except a delivery turn, finds in its working directory, beside `PRD.md` or
@@ -746,8 +747,8 @@ session from the last state archive.
 - After the 30-day archive retention (§10), or after a secret-scan block, the
   session starts fresh from the accepted specification and the message.
 - Refused: a cancelled or still-running run (`RUN_NOT_CONTINUABLE`; re-run
-  it instead), another open run of the issue (`ACTIVE_RUN_EXISTS`), a newer run
-  of the issue (`RUN_SUPERSEDED`), a done run without a message
+  it instead), another open run of the change (`ACTIVE_RUN_EXISTS`), a newer run
+  of the change (`RUN_SUPERSEDED`), a done run without a message
   (`TEXT_REQUIRED`), and a run, failed or done, whose pull request was merged
   or closed (`PULL_REQUEST_CLOSED`; start a new run). When that check cannot reach
   GitHub, or a repository no longer resolves, the refusal is

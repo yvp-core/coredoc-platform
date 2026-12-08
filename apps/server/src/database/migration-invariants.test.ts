@@ -8,6 +8,10 @@ const HAND_WRITTEN_PARTIAL_INDEXES = [
   { name: 'push_jobs_one_active_push_per_repo', migration: '20260804000000_cloud_push_reliability' },
   // ACTIVE_RUN_EXISTS: one non-terminal cloud agent run per workspace and Jira issue.
   { name: 'cloud_agent_runs_one_open_run_per_issue', migration: '20261010120000_cloud_agent_runs' },
+  {
+    name: 'cloud_agent_runs_one_open_run_per_change',
+    migration: '20261210120000_cloud_agent_run_one_open_per_change',
+  },
   { name: 'cloud_agent_run_turns_one_pending_turn_per_run', migration: '20261010120000_cloud_agent_runs' },
   { name: 'cloud_agent_run_questions_one_open_per_run', migration: '20261013120000_cloud_agent_run_questions' },
 ];

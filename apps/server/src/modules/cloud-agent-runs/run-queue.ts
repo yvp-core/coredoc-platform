@@ -66,16 +66,15 @@ export async function createRun(
   at: Date,
 ): Promise<CloudAgentRun> {
   const { jiraIssueId, issueKey } = input;
-  // Without an issue there is nothing to count runs by or to name the branch after; attaching one sets the ordinal.
+  // Without an issue there is nothing to name the branch after.
   const id = issueKey === null ? randomUUID() : undefined;
-  const ordinal =
-    jiraIssueId === null ? 1 : (await tx.cloudAgentRun.count({ where: { workspaceId, jiraIssueId } })) + 1;
   // Read under the creation lock, as the ordinal is: an issue's runs never end up in two changes.
   const ofIssue =
     jiraIssueId === null
       ? null
       : await tx.cloudAgentRun.findFirst({ where: { workspaceId, jiraIssueId }, select: { changeId: true } });
   const changeId = ofIssue?.changeId ?? input.changeId;
+  const ordinal = changeId ? (await tx.cloudAgentRun.count({ where: { workspaceId, changeId } })) + 1 : 1;
   const status = input.failure ? RunStatus.Failed : RunStatus.Queued;
   const run = await tx.cloudAgentRun.create({
     data: {

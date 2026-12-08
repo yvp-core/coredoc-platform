@@ -99,7 +99,13 @@ export class CloudAgentRunService {
     const seeds = await this.manualSeeds(workspaceId, input.repositoryKeys ?? [], settings.maxRepositories);
 
     const runId = await this.createLocked(workspaceId, issue?.issueKey ?? null, async (tx) => {
-      if (issue) await this.refuseOpenRun(tx, workspaceId, issue.issueId, issue.issueKey);
+      const ofIssue = issue
+        ? await tx.cloudAgentRun.findFirst({
+            where: { workspaceId, jiraIssueId: issue.issueId },
+            select: { changeId: true },
+          })
+        : null;
+      if (ofIssue) await this.refuseOpenRun(tx, workspaceId, ofIssue.changeId, issue?.issueKey ?? null);
       return this.createAndPromote(tx, workspaceId, settings, {
         jiraIssueId: issue?.issueId ?? null,
         issueKey: issue?.issueKey ?? null,
@@ -145,9 +151,7 @@ export class CloudAgentRunService {
           'Only a done, failed or cancelled run can be re-run',
         );
       }
-      if (previous.jiraIssueId !== null && previous.issueKey !== null) {
-        await this.refuseOpenRun(tx, workspaceId, previous.jiraIssueId, previous.issueKey);
-      }
+      await this.refuseOpenRun(tx, workspaceId, current.changeId, previous.issueKey);
       return this.createAndPromote(tx, workspaceId, settings, {
         jiraIssueId: previous.jiraIssueId,
         issueKey: previous.issueKey,
@@ -442,21 +446,15 @@ export class CloudAgentRunService {
       if (run.status !== seen.status || run.continuations !== seen.continuations) {
         throw cloudAgentRunError(CloudAgentRunErrorCode.RunStateConflict, 'The run changed; reload it and try again');
       }
-      // Runs without an issue are not runs of one issue: none of them stands in another's way.
-      if (run.jiraIssueId !== null && run.issueKey !== null) {
-        await this.refuseOpenRun(tx, workspaceId, run.jiraIssueId, run.issueKey);
-      }
-      const newer =
-        run.jiraIssueId === null
-          ? null
-          : await tx.cloudAgentRun.findFirst({
-              where: { workspaceId, jiraIssueId: run.jiraIssueId, runOrdinal: { gt: run.runOrdinal } },
-              select: { id: true },
-            });
+      await this.refuseOpenRun(tx, workspaceId, run.changeId, run.issueKey);
+      const newer = await tx.cloudAgentRun.findFirst({
+        where: { workspaceId, changeId: run.changeId, runOrdinal: { gt: run.runOrdinal } },
+        select: { id: true },
+      });
       if (newer) {
         throw cloudAgentRunError(
           CloudAgentRunErrorCode.RunSuperseded,
-          `${run.issueKey} has a newer run; continue that one instead`,
+          `${run.issueKey ?? 'This change'} has a newer run; continue that one instead`,
         );
       }
 
@@ -578,14 +576,14 @@ export class CloudAgentRunService {
       }, CREATION_TRANSACTION);
     } catch (error) {
       // The partial unique index backs the locked check up.
-      if (issueKey !== null && isUniqueViolation(error)) throw activeRunExists(issueKey);
+      if (isUniqueViolation(error)) throw activeRunExists(issueKey);
       throw error;
     }
   }
 
-  private async refuseOpenRun(tx: Tx, workspaceId: string, jiraIssueId: string, issueKey: string) {
+  private async refuseOpenRun(tx: Tx, workspaceId: string, changeId: string, issueKey: string | null) {
     const open = await tx.cloudAgentRun.findFirst({
-      where: { workspaceId, jiraIssueId, status: { notIn: [...TERMINAL_RUN_STATUSES] } },
+      where: { workspaceId, changeId, status: { notIn: [...TERMINAL_RUN_STATUSES] } },
       select: { id: true },
     });
     if (open) throw activeRunExists(issueKey);
@@ -822,8 +820,11 @@ function rerunInput(workflow: WorkflowShape, previous: CloudAgentRun): Record<st
   return parsed.values;
 }
 
-function activeRunExists(issueKey: string) {
-  return cloudAgentRunError(CloudAgentRunErrorCode.ActiveRunExists, `${issueKey} already has an active agent run`);
+function activeRunExists(issueKey: string | null) {
+  return cloudAgentRunError(
+    CloudAgentRunErrorCode.ActiveRunExists,
+    `${issueKey ?? 'This change'} already has an active agent run`,
+  );
 }
 
 function runNotFound() {
