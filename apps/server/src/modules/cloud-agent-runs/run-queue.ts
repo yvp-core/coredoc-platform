@@ -34,6 +34,8 @@ export interface NewRun {
   startedBy: string | null;
   runOwnerId: string;
   previousRunId?: string;
+  /** The change of the run a re-run repeats. A run of an issue that has runs joins theirs whatever this says. */
+  changeId?: string;
   workflow: WorkflowShape;
   scopeQuestionsPolicy: QuestionsPolicy;
   implementQuestionsPolicy: QuestionsPolicy;
@@ -68,10 +70,18 @@ export async function createRun(
   const id = issueKey === null ? randomUUID() : undefined;
   const ordinal =
     jiraIssueId === null ? 1 : (await tx.cloudAgentRun.count({ where: { workspaceId, jiraIssueId } })) + 1;
+  // Read under the creation lock, as the ordinal is: an issue's runs never end up in two changes.
+  const ofIssue =
+    jiraIssueId === null
+      ? null
+      : await tx.cloudAgentRun.findFirst({ where: { workspaceId, jiraIssueId }, select: { changeId: true } });
+  const changeId = ofIssue?.changeId ?? input.changeId;
   const status = input.failure ? RunStatus.Failed : RunStatus.Queued;
   const run = await tx.cloudAgentRun.create({
     data: {
       ...(id ? { id } : {}),
+      // Left out, the column's default makes a new change.
+      ...(changeId ? { changeId } : {}),
       workspaceId,
       jiraIssueId: input.jiraIssueId,
       issueKey: input.issueKey,

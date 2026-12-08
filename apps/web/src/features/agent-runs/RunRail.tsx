@@ -11,11 +11,12 @@ import {
   WrenchIcon,
 } from 'lucide-react';
 
+import { Link } from '@tanstack/react-router';
 import { plural } from '@coredoc/core/browser/format';
 import { cn } from '@/lib/utils';
 
 import { durationText, jiraOutcomeLines, type RunStage } from './agent-run-page';
-import { workflowLabels } from './agent-run-presentation';
+import { runName, statusLabel, workflowLabels } from './agent-run-presentation';
 import { clockTime } from './agent-run-trace';
 import type { ActivityDrawer } from './RunActivityDrawers';
 import { SPEC_STATUS_LABELS } from './ScopeReview';
@@ -147,6 +148,51 @@ function inputCards(run: AgentRunDetail): Array<{ name: string; label: string; v
       href: field?.type === 'url' && /^https?:\/\//i.test(value) ? value : null,
     };
   });
+}
+
+/** The other runs of the run's change, each with its accepted proposals and result documents. */
+export function ChangeCard({ slug, run }: { slug: string; run: AgentRunDetail }) {
+  const runs = run.changeRuns ?? [];
+  if (runs.length === 0) return null;
+  const documents = run.changeDocuments ?? [];
+  return (
+    <section aria-label="Other runs of this change" className={INPUT_CARD}>
+      <h2 className="text-[11px] font-semibold uppercase tracking-[0.05em] text-ink-3">Same change</h2>
+      <ul className="mt-1 flex flex-col gap-2">
+        {runs.map((other) => {
+          const labels = workflowLabels(other.workflow);
+          return (
+            <li key={other.id} className="min-w-0">
+              <Link
+                to="/w/$slug/agent-runs/$runId"
+                params={{ slug, runId: other.id }}
+                className="block truncate text-[13.5px] font-semibold text-ink-1 hover:underline"
+              >
+                {runName(other)}
+              </Link>
+              <span className="block truncate text-[12px] text-ink-3">
+                {other.workflow.title} · {statusLabel(other.status, undefined, other.workflow, other.failureCode)}
+              </span>
+              {documents
+                .filter((document) => document.runId === other.id)
+                .map((document) => (
+                  <Link
+                    key={document.version}
+                    to="/w/$slug/agent-runs/$runId"
+                    params={{ slug, runId: other.id }}
+                    search={document.kind === 'spec' ? { spec: document.version } : { result: document.version }}
+                    className="block truncate text-[12px] text-ink-2 hover:underline"
+                  >
+                    {document.kind === 'spec' ? (labels.proposal ?? 'Spec') : (labels.result ?? 'Result')} v
+                    {document.version} · {document.title}
+                  </Link>
+                ))}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
 }
 
 function specSub(latest: AgentRunSpec, versions: readonly AgentRunSpec[]): string | null {

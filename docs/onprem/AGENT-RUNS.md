@@ -419,6 +419,14 @@ Until the run has an issue:
   `jira_update_issue` and `jira_create_child_issue`. Requests to the workflow's
   own `mcpServers` carry no `X-Coredoc-Issue` header.
 
+Runs of one piece of work are shown together. The runs of one issue, a re-run
+and the run it repeats, and a run that attaches an issue together with that
+issue's earlier runs form one change: the run page of each lists the others,
+with a link to every proposal that was accepted and every result document
+among them. A run without an issue that was never re-run is alone in its
+change. The rules above and the one open run per issue rule do not change: they
+still go by the issue.
+
 The first phase of the run, and no other phase, has three more tools:
 
 | Tool | Effect |

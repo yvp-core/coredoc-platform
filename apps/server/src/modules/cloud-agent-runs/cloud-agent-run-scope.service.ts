@@ -44,6 +44,7 @@ export const MAX_SPEC_MARKDOWN_BYTES = 256 * 1024;
 const NOT_A_PROPOSAL = [SpecStatus.Draft, SpecStatus.Result];
 
 const RESULT_DOCUMENT = { version: true, phase: true, title: true, proposedAt: true } as const;
+const CHANGE_DOCUMENTS_CAP = 100;
 
 export interface SpecRepository {
   key: string;
@@ -579,6 +580,25 @@ export class CloudAgentRunScopeService {
       select: RESULT_DOCUMENT,
     });
     return rows.map(({ proposedAt, ...row }) => ({ ...row, submittedAt: proposedAt.toISOString() }));
+  }
+
+  /**
+   * The accepted proposals and result documents of the given runs, newest first, without their text
+   * or anything a proposal says about a product rule.
+   */
+  async documentsOf(workspaceId: string, runIds: string[]) {
+    if (runIds.length === 0) return [];
+    const rows = await this.prisma.cloudAgentRunSpecVersion.findMany({
+      where: { workspaceId, runId: { in: runIds }, status: { in: [SpecStatus.Accepted, SpecStatus.Result] } },
+      orderBy: [{ proposedAt: 'desc' }, { id: 'desc' }],
+      take: CHANGE_DOCUMENTS_CAP,
+      select: { ...RESULT_DOCUMENT, runId: true, status: true },
+    });
+    return rows.map(({ proposedAt, status, phase: _phase, ...row }) => ({
+      ...row,
+      kind: status === SpecStatus.Result ? ('result' as const) : ('spec' as const),
+      submittedAt: proposedAt.toISOString(),
+    }));
   }
 
   /** The same documents with their text. */
