@@ -602,8 +602,16 @@ describe.skipIf(!TEST_DATABASE_URL)('starting cloud agent runs: Jira trigger and
     expect(after.get(queued[1]!.id)).toMatchObject({ status: 'queued', currentTurn: null });
   });
 
-  it('while unavailable, starting and switching on are refused with the reasons, and queued runs stay queued', async () => {
+  it('while GitHub is paused, runs that use repositories are refused or stay queued, and a run that uses none starts past them', async () => {
     const { id } = await workspace({ settings: { maxStartedRuns: 1 } });
+    const documents = {
+      ...DEFAULT_WORKFLOW,
+      id: 'documents',
+      title: 'Documents',
+      repositories: 'none',
+      delivery: 'none',
+    };
+    await advertiseWorkflows(prisma, id, [DEFAULT_WORKFLOW, documents as typeof DEFAULT_WORKFLOW]);
     await start(id, { issueKey: 'ORD-51' }).expect(201);
     const { body: waiting } = await start(id, { issueKey: 'ORD-52' }).expect(201);
     expect(waiting.status).toBe('queued');
@@ -614,17 +622,33 @@ describe.skipIf(!TEST_DATABASE_URL)('starting cloud agent runs: Jira trigger and
     });
     const view = await settings(id);
     expect(view.availability).toEqual({
-      available: false,
-      reasons: [expect.objectContaining({ code: 'github_connector_inactive' })],
+      available: true,
+      reasons: [],
+      repositoryReasons: [expect.objectContaining({ code: 'github_connector_inactive' })],
     });
 
     const refused = await start(id, { issueKey: 'ORD-53' }).expect(400);
-    expect(refused.body.code).toBe('AGENT_RUNS_UNAVAILABLE');
+    expect(refused.body).toMatchObject({
+      code: 'AGENT_RUNS_UNAVAILABLE',
+      message: 'This workflow uses repositories, which need GitHub: The GitHub connector is paused.',
+    });
+    const { body: withoutRepositories } = await start(id, { workflow: 'documents', issueKey: 'ORD-54' }).expect(201);
+    expect(withoutRepositories.status).toBe('queued');
 
     const started = (await runs(id)).find((run) => run.status === 'running')!;
     await finish(started.id);
     await trigger();
-    expect((await runs(id)).find((run) => run.id === waiting.id)).toMatchObject({ status: 'queued' });
+    const after = new Map((await runs(id)).map((run) => [run.id, run.status]));
+    expect(after.get(waiting.id)).toBe('queued');
+    expect(after.get(withoutRepositories.id)).toBe('running');
+
+    await prisma.deliveryConnector.updateMany({
+      where: { workspaceId: id, provider: 'github' },
+      data: { status: 'active' },
+    });
+    await finish(withoutRepositories.id);
+    await trigger();
+    expect((await runs(id)).find((run) => run.id === waiting.id)).toMatchObject({ status: 'running' });
   });
 
   it('while the license is expired nothing is created or promoted; queued runs start after renewal', async () => {

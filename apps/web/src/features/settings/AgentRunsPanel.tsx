@@ -251,11 +251,20 @@ function AvailabilitySection({ settings }: { settings: AgentRunSettings }) {
   return (
     <div className="flex flex-col gap-2 text-[13px] text-ink-3">
       {availability.available ? (
-        <p>Runs can start: object storage, encryption key, connectors and license are in place.</p>
+        <p>Runs can start: object storage, encryption key, Jira connector and license are in place.</p>
       ) : (
         <>
           <p className="text-ink-2">Runs cannot start until these are fixed; queued runs wait:</p>
           <ReasonList reasons={availability.reasons} />
+        </>
+      )}
+      {availability.repositoryReasons.length > 0 && (
+        <>
+          <p className="text-ink-2">
+            Workflows that use repositories cannot start until these are fixed; their queued runs wait. Other workflows
+            are not affected:
+          </p>
+          <ReasonList reasons={availability.repositoryReasons} />
         </>
       )}
       <p>

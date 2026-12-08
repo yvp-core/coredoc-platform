@@ -59,7 +59,7 @@ beforeEach(() => {
     maxAutoContinuations: 3,
     model: null,
     google: { configured: false, sharedDriveId: null },
-    availability: { available: true, reasons: [] },
+    availability: { available: true, reasons: [], repositoryReasons: [] },
     trigger: { ready: false, projectKeys: ['ORD'], reasons: [] },
     repositories: [],
     runnerTokens: [],
@@ -194,7 +194,8 @@ describe('AgentRunsPanel', () => {
       runOwner: { userId: 'u1', email: 'admin@x.test', valid: true },
       availability: {
         available: false,
-        reasons: [{ code: 'github_connector_inactive', message: 'The GitHub connector is paused.' }],
+        reasons: [{ code: 'jira_connector_inactive', message: 'The Jira connector is paused.' }],
+        repositoryReasons: [{ code: 'github_connector_inactive', message: 'The GitHub connector is paused.' }],
       },
       trigger: {
         ready: false,
@@ -208,7 +209,11 @@ describe('AgentRunsPanel', () => {
     };
     mount();
 
-    expect(await screen.findByText('The GitHub connector is paused.')).toBeInTheDocument();
+    expect(await screen.findByText('The Jira connector is paused.')).toBeInTheDocument();
+    // GitHub is listed apart: it stops only the workflows that use repositories.
+    expect(screen.getByText(/Workflows that use repositories cannot start/).nextElementSibling).toHaveTextContent(
+      'The GitHub connector is paused.',
+    );
     expect(screen.getByText(/nothing is searched/)).toBeInTheDocument();
     const rows = within(screen.getByRole('region', { name: 'Repositories' })).getAllByRole('row');
     expect(rows.map((row) => row.textContent)).toEqual([

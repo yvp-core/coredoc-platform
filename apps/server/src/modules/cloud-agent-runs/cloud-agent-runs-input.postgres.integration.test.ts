@@ -879,4 +879,49 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
     await sweep.tick();
     expect(jira.appliedOn(issueKey)).toEqual(['41']);
   });
+
+  it('runs a workflow without repositories in a workspace that has no GitHub connector, and refuses one with repositories for GitHub', async () => {
+    const withRepositories: WorkflowShape = {
+      ...FROM_ISSUE,
+      id: 'with-repositories',
+      title: 'Issue to pull requests',
+      repositories: RepositoryMode.Write,
+      delivery: DeliveryKind.PullRequest,
+    };
+    await advertise([withRepositories]);
+    const workflows = async () =>
+      (await api().get(`${runsBase()}/workflows`).set('Authorization', human(MEMBER)).expect(200)).body
+        .workflows as Array<{ id: string; startable: boolean; reason: string | null }>;
+    const github = await prisma.deliveryConnector.findFirstOrThrow({ where: { workspaceId, provider: 'github' } });
+    await prisma.deliveryConnector.delete({ where: { id: github.id } });
+    try {
+      const needsGithub = 'This workflow uses repositories, which need GitHub: No GitHub connector is configured.';
+      expect((await workflows()).filter(({ id }) => id === 'from-link' || id === withRepositories.id)).toEqual([
+        expect.objectContaining({ id: 'from-link', startable: true, reason: null }),
+        expect.objectContaining({ id: withRepositories.id, startable: false, reason: needsGithub }),
+      ]);
+
+      const { body: run } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+      expect(run.status).toBe('running');
+      const turn = await claimTurn();
+      expect(turn.body).toMatchObject({ run: { id: run.id }, repositories: [], branchScan: null });
+      await complete(turn).expect(200);
+      expect((await detail(run.id)).failureCode).toBeNull();
+
+      const refused = await start({ workflow: withRepositories.id, issueKey: newIssue() }).expect(400);
+      expect(refused.body).toMatchObject({ code: 'AGENT_RUNS_UNAVAILABLE', message: needsGithub });
+    } finally {
+      await prisma.deliveryConnector.create({
+        data: {
+          workspaceId,
+          provider: 'github',
+          displayName: 'GitHub',
+          credentialsEncrypted: encrypt('ghp_read_only'),
+          config: { repos: [] },
+        },
+      });
+    }
+    const connected = await start({ workflow: withRepositories.id, issueKey: newIssue() }).expect(201);
+    expect(connected.body.status).toBe('running');
+  });
 });

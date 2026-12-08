@@ -3,8 +3,9 @@
  * and promotion see one consistent order across all processes.
  */
 import { randomUUID } from 'node:crypto';
-import type { WorkflowShape } from '@coredoc/core/agent-runner';
+import { RepositoryMode, type WorkflowShape } from '@coredoc/core/agent-runner';
 import type { AgentRunSettings, CloudAgentRun, Prisma } from '../../generated/prisma/client.js';
+import { activeGithubConnectors } from '../../libs/github/github-repository-resolver.service.js';
 import { FAILURE_MESSAGES } from './failure-codes.js';
 import { jiraOutcomeOf, queueStatusTransition, StatusEvent } from './jira-outcome.js';
 import {
@@ -144,8 +145,15 @@ export async function promoteQueuedRuns(
   });
   const free = settings.maxStartedRuns - started;
   if (free <= 0) return [];
+  // Without an active GitHub connector the runs that use repositories keep waiting, as its first
+  // turn would fail each of them; the runs that use none go ahead of them.
+  const github = await tx.deliveryConnector.count({ where: activeGithubConnectors(workspaceId) });
   const queued = await tx.cloudAgentRun.findMany({
-    where: { workspaceId, status: RunStatus.Queued },
+    where: {
+      workspaceId,
+      status: RunStatus.Queued,
+      ...(github > 0 ? {} : { workflowShape: { path: ['repositories'], equals: RepositoryMode.None } }),
+    },
     orderBy: [{ queuedAt: 'asc' }, { id: 'asc' }],
     take: free,
     select: {

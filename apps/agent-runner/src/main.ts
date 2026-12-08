@@ -14,7 +14,7 @@ import { type PackageRegistry, packageRegistries } from './package-registries.js
 import { secretMasker } from './mask-secrets.js';
 import { RunnerApiClient } from './runner-api.js';
 import { Runner, type StartupProblem, type StartupReport } from './runner.js';
-import { RunnerStartupProblemCode, resolveManifest } from '@coredoc/core/agent-runner';
+import { RepositoryMode, RunnerStartupProblemCode, resolveManifest } from '@coredoc/core/agent-runner';
 
 // Local development only (set by the dev compose service): Claude subscription tokens instead of an API key,
 // one token or several as `label:token,label:token`.
@@ -27,14 +27,14 @@ const REQUIRED = [
   'COREDOC_API_URL',
   'COREDOC_WORKSPACE_ID',
   'COREDOC_RUNNER_TOKEN',
-  'COREDOC_GITHUB_TOKEN',
-  'COREDOC_GIT_AUTHOR_EMAIL',
   ...(DEV_SUBSCRIPTION ? [] : (['ANTHROPIC_API_KEY'] as const)),
 ] as const;
+/** The bot account: required as well when a workflow of the manifest uses repositories, unused otherwise. */
+const BOT_REQUIRED = ['COREDOC_GITHUB_TOKEN', 'COREDOC_GIT_AUTHOR_EMAIL'] as const;
 const NOT_CONFIGURED_REMINDER_MS = 5 * 60_000;
 
-/** Read only after the missing-settings wait below, so always set. */
-function required(name: (typeof REQUIRED)[number]): string {
+/** Read only after the missing-settings wait below, so always set; a bot setting is empty when no workflow needs the bot. */
+function required(name: (typeof REQUIRED)[number] | (typeof BOT_REQUIRED)[number]): string {
   return process.env[name]?.trim() ?? '';
 }
 
@@ -85,7 +85,10 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 
 // An unenrolled runner (no token yet) waits instead of exiting, so a restart
 // policy does not turn it into a crash loop. Settings are read once: a restart picks up new ones.
-const missing = REQUIRED.filter((name) => !process.env[name]?.trim());
+// Only a workflow that uses repositories clones, pushes or opens pull requests; an invalid manifest
+// falls back to the default workflow, which does.
+const needsBot = loaded.manifest.workflows.some((workflow) => workflow.repositories !== RepositoryMode.None);
+const missing = [...REQUIRED, ...(needsBot ? BOT_REQUIRED : [])].filter((name) => !process.env[name]?.trim());
 if (missing.length > 0) {
   const notConfigured = `not configured: ${missing.join(', ')} not set; claiming nothing. Create a runner token in Settings → Agent runs, set the missing variables and restart the runner.`;
   log(notConfigured);
@@ -156,11 +159,13 @@ const runner = new Runner({
     subscriptionKeys,
     modelBaseUrl: process.env.ANTHROPIC_BASE_URL?.trim() || undefined,
     // A fine-grained token with the Write role only; commits use the bot's no-reply address.
-    bot: {
-      token: botToken,
-      name: process.env.COREDOC_GIT_AUTHOR_NAME?.trim() || 'Coredoc agent',
-      email: required('COREDOC_GIT_AUTHOR_EMAIL'),
-    },
+    bot: botToken
+      ? {
+          token: botToken,
+          name: process.env.COREDOC_GIT_AUTHOR_NAME?.trim() || 'Coredoc agent',
+          email: required('COREDOC_GIT_AUTHOR_EMAIL'),
+        }
+      : undefined,
     hostEnv: process.env,
     packageRegistries: registries,
     log,
@@ -180,7 +185,9 @@ const runner = new Runner({
       ? { versions, problem: manifestProblem }
       : registryProblem
         ? { versions, problem: { code: RunnerStartupProblemCode.RegistryConfigInvalid, detail: registryProblem } }
-        : checkRunnerStartup({ ...claudeCheck, github: new GithubApi({ token: botToken }), githubApiUrl }),
+        : needsBot
+          ? checkRunnerStartup({ ...claudeCheck, github: new GithubApi({ token: botToken }), githubApiUrl })
+          : checkClaudeStartup(claudeCheck),
   log,
 });
 

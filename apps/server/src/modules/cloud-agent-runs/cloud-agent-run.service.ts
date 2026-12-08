@@ -342,6 +342,7 @@ export class CloudAgentRunService {
     const seen = await this.prisma.cloudAgentRun.findFirst({ where: { id: runId, workspaceId } });
     if (!seen) throw runNotFound();
     await this.workflows.assertAllowed(workspaceId, seen.workflow, actor);
+    await this.workflows.assertAvailable(workspaceId, workflowOf(seen));
     if (seen.status !== RunStatus.Failed && seen.status !== RunStatus.Done) {
       throw cloudAgentRunError(
         CloudAgentRunErrorCode.RunNotContinuable,
@@ -385,6 +386,7 @@ export class CloudAgentRunService {
   async continueAutomatically(seen: CloudAgentRun, text: string, autoContinue: AutoContinueState): Promise<boolean> {
     try {
       const settings = await this.startableSettings(seen.workspaceId);
+      await this.workflows.assertAvailable(seen.workspaceId, workflowOf(seen));
       await this.reopen(seen, settings, { by: null, text, autoContinue });
       return true;
     } catch (error) {
