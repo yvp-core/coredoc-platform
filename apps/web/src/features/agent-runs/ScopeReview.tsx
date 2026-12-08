@@ -15,6 +15,7 @@ import { workflowLabels } from './agent-run-presentation';
 import type { AgentRunSpec, RunWorkflow } from './types';
 
 export const SPEC_STATUS_LABELS: Record<AgentRunSpec['status'], string> = {
+  draft: 'Draft',
   proposed: 'Proposed',
   accepted: 'Accepted',
   changes_requested: 'Changes requested',
@@ -22,6 +23,7 @@ export const SPEC_STATUS_LABELS: Record<AgentRunSpec['status'], string> = {
 };
 
 const SPEC_STATUS_TONES = {
+  draft: 'neutral',
   proposed: 'info',
   accepted: 'ok',
   changes_requested: 'warn',

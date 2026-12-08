@@ -14,7 +14,7 @@ import { Segmented } from '@/components/ui/segmented';
 import { IntentMarkdown } from '@/features/intent/intent-markdown';
 import { cn } from '@/lib/utils';
 
-import { specVersions } from './agent-run-page';
+import { isProposal, newestSpecVersion, specVersions } from './agent-run-page';
 import { workflowLabels } from './agent-run-presentation';
 import { lineDiff } from './line-diff';
 import { RunDrawer } from './RunDrawer';
@@ -120,14 +120,16 @@ export function SpecDrawer({
   onClose: () => void;
 }) {
   const latest = run.latestSpec;
-  const versions = useQuery(agentRunSpecsQueryOptions(wsId, run.id, latest?.version));
+  const versions = useQuery(agentRunSpecsQueryOptions(wsId, run.id, newestSpecVersion(run)));
   const [selected, setSelected] = useState<number | undefined>(version);
   const [changes, setChanges] = useState(openOnChanges);
   const all = specVersions(run, versions.data ?? []).reverse();
-  const shown = all.find((spec) => spec.version === (selected ?? latest?.version)) ?? all[0];
-  // Proposals and result documents share version numbers, so the one before is the next in this list.
-  const previous = shown ? all[all.indexOf(shown) + 1] : undefined;
-  const reviewable = run.status === 'awaiting_scope_acceptance' && all[0]?.status === 'proposed' ? all[0] : undefined;
+  const newest = all.find(isProposal);
+  const shown = all.find((spec) => spec.version === (selected ?? latest?.version)) ?? newest ?? all[0];
+  // Proposals and result documents share version numbers, so the one before is the next proposal in
+  // this list. A draft is passed over: a reviewer compares with what was last proposed.
+  const previous = shown ? all.slice(all.indexOf(shown) + 1).find(isProposal) : undefined;
+  const reviewable = run.status === 'awaiting_scope_acceptance' && newest?.status === 'proposed' ? newest : undefined;
   const reviewing = shown !== undefined && shown === reviewable;
   const body =
     shown && previous && changes ? (
@@ -158,7 +160,10 @@ export function SpecDrawer({
               <Segmented
                 value={String(shown.version)}
                 onChange={(value) => setSelected(Number(value))}
-                items={all.map((spec) => ({ value: String(spec.version), label: `v${spec.version}` }))}
+                items={all.map((spec) => ({
+                  value: String(spec.version),
+                  label: isProposal(spec) ? `v${spec.version}` : `v${spec.version} draft`,
+                }))}
               />
             )}
             {previous && <ChangesToggle since={previous.version} on={changes} onChange={setChanges} />}

@@ -7,6 +7,7 @@ import {
   repositoryAnswerProblem,
   repositoryDecisionText,
 } from './cloud-agent-run-repository-requests.service.js';
+import { draftsAskedAbout } from './cloud-agent-run-scope.service.js';
 import type { AnswerSlot, QuestionAnswer } from './cloud-agent-runs.contract.js';
 import {
   activeStatusOf,
@@ -14,6 +15,7 @@ import {
   CloudAgentRunErrorCode,
   fromColumn,
   isTerminalRunStatus,
+  QUESTION_PARKS_ITS_TURN,
   QuestionAudience,
   QuestionKind,
   QuestionsPolicy,
@@ -224,8 +226,7 @@ export async function settleTurnQuestions(tx: Tx, run: CloudAgentRun, turnId: st
       workspaceId: run.workspaceId,
       runId: run.id,
       askedInTurnId: turnId,
-      kind: QuestionKind.Clarification,
-      state: { in: [QuestionState.Open, QuestionState.Answered] },
+      ...QUESTION_PARKS_ITS_TURN,
     },
   });
   if (asked.length === 0) return false;
@@ -251,7 +252,11 @@ export async function answerForTurn(tx: Tx, workspaceId: string, turnId: string)
  * The team's view of a question. `slots` are its stored answers one per question, null where none
  * is saved, each with who saved it and when (absent on answers stored before slots were stamped).
  */
-export function projectQuestion(row: CloudAgentRunQuestion, emails: Map<string, string> = new Map()) {
+export function projectQuestion(
+  row: CloudAgentRunQuestion,
+  emails: Map<string, string> = new Map(),
+  draftVersion: number | null = null,
+) {
   const slots = asSlots(row);
   return {
     requestId: row.requestId,
@@ -278,6 +283,7 @@ export function projectQuestion(row: CloudAgentRunQuestion, emails: Map<string, 
     answeredAt: row.answeredAt?.toISOString() ?? null,
     answeredBy: row.answeredBy,
     askedInTurnId: row.askedInTurnId,
+    draftVersion,
   };
 }
 
@@ -455,7 +461,8 @@ export class CloudAgentRunQuestionService {
         })
       : [];
     const emails = new Map(members.map((member) => [member.userId, member.email]));
-    return rows.map((row) => projectQuestion(row, emails));
+    const drafts = await draftsAskedAbout(this.prisma, workspaceId, runId);
+    return rows.map((row) => projectQuestion(row, emails, drafts.get(row.requestId) ?? null));
   }
 }
 

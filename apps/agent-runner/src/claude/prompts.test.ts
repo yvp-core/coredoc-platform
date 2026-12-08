@@ -114,6 +114,16 @@ describe('prompts when the entry skill owns the method', () => {
   });
 });
 
+describe('a question about the draft', () => {
+  const rule = 'call mcp__agent_run__propose_scope first, then ask';
+
+  it('is preceded by the draft only where a person answers and the phase proposes', () => {
+    expect(runPreamble(scopeTurn())).toContain(rule);
+    expect(runPreamble(scopeTurn(QuestionsPolicy.Assume))).not.toContain(rule);
+    expect(runPreamble(implementTurn())).not.toContain(rule);
+  });
+});
+
 describe('prompts of a run started from an input', () => {
   const INPUT = '/work/INPUT.md';
   const workflow: TurnAssignment['workflow'] = {

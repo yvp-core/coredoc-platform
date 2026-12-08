@@ -134,7 +134,8 @@ interface SpecRepository {
 
 export interface AgentRunSpec {
   version: number;
-  status: 'proposed' | 'accepted' | 'changes_requested' | 'superseded';
+  /** `draft` is a draft a question was asked about: read beside the question, never reviewed. */
+  status: 'draft' | 'proposed' | 'accepted' | 'changes_requested' | 'superseded';
   title: string;
   summary: string;
   markdown: string;
@@ -212,6 +213,8 @@ export interface AgentRunQuestion {
   answeredBy: string | null;
   /** The turn that asked; absent from servers that predate it. */
   askedInTurnId?: string | null;
+  /** The draft the agent saved in the turn that asked, when the question is about one. */
+  draftVersion?: number | null;
 }
 
 interface AgentRunAssumption {

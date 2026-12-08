@@ -1854,6 +1854,66 @@ describe('agent runs routes', () => {
     });
   });
 
+  describe('a question about a draft', () => {
+    const draft = () => spec(2, 'draft', { markdown: '# Plan\n\nTwo ways forward.' });
+
+    it('opens the draft from the open question, read only and never as a proposal', async () => {
+      specs = [spec(1, 'changes_requested', { reviewText: 'Cover billing too.' }), draft()];
+      const asked = { ...openQuestion(), draftVersion: 2 };
+      detail = run({ status: 'awaiting_answer', currentTurn: null, openQuestion: asked, questions: [asked] });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      expect(await screen.findByText('Scope v1')).toBeInTheDocument();
+      expect(screen.queryByText('Scope v2')).toBeNull();
+
+      fireEvent.click(within(card).getByRole('button', { name: 'Draft v2' }));
+      const drawer = await screen.findByRole('dialog', { name: 'Spec' });
+      const document = await within(drawer).findByRole('article', { name: 'Spec v2' });
+      expect(within(document).getByText('Draft')).toBeInTheDocument();
+      expect(within(document).getByText('Two ways forward.')).toBeInTheDocument();
+      expect(within(drawer).getByRole('button', { name: 'v2 draft' })).toBeInTheDocument();
+      expect(within(drawer).queryByRole('button', { name: 'Accept scope' })).toBeNull();
+      expect(within(drawer).queryByRole('button', { name: /^Comment on/ })).toBeNull();
+    });
+
+    it('stays beside the answered question while the proposal after it is reviewed against the last proposal', async () => {
+      specs = [spec(1, 'changes_requested', { reviewText: 'Cover billing too.' }), draft(), spec(3, 'proposed')];
+      const answered = {
+        ...openQuestion(),
+        state: 'answered',
+        answers: [{ labels: ['Blue'] }, { labels: ['CSV'] }],
+        answeredAt: '2026-10-10T09:30:00.000Z',
+        answeredBy: 'u1',
+        draftVersion: 2,
+      };
+      detail = run({
+        status: 'awaiting_scope_acceptance',
+        currentTurn: null,
+        latestSpec: specs[2],
+        questions: [answered],
+      });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      expect(await screen.findByRole('button', { name: 'See what changed since v1' })).toBeInTheDocument();
+      expect(screen.queryByText('Scope v2')).toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Draft v2' }));
+      const drawer = await screen.findByRole('dialog', { name: 'Spec' });
+      expect(await within(drawer).findByRole('article', { name: 'Spec v2' })).toBeInTheDocument();
+      expect(within(drawer).queryByRole('button', { name: 'Accept scope' })).toBeNull();
+
+      fireEvent.click(within(drawer).getByRole('button', { name: 'v3' }));
+      expect(within(drawer).getByRole('button', { name: 'Accept scope' })).toBeInTheDocument();
+      expect(within(drawer).getByRole('button', { name: 'Changes since v1' })).toBeInTheDocument();
+    });
+
+    it('has no link on a question that is about no draft', async () => {
+      detail = run({ status: 'awaiting_answer', openQuestion: openQuestion(), questions: [openQuestion()] });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      expect(within(card).queryByRole('button', { name: /^Draft v/ })).toBeNull();
+    });
+  });
+
   describe('result documents', () => {
     const document = (version: number, title: string, markdown: string) => ({
       version,

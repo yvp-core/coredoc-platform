@@ -445,6 +445,68 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
     });
   });
 
+  describe('a question about a draft', () => {
+    const versions = async (runId: string) =>
+      (await api().get(`${runsBase()}/${runId}/specs`).set('Authorization', human(MEMBER)).expect(200)).body
+        .versions as Array<{ version: number; status: string; markdown: string }>;
+    const review = (runId: string, version: number, action: 'accept' | 'request-changes') =>
+      api()
+        .post(`${runsBase()}/${runId}/specs/${version}/${action}`)
+        .set('Authorization', human(MEMBER))
+        .send({ text: 'Please revise.' });
+
+    it('shows the draft its turn saved, as a draft nobody reviews, and keeps it beside the answered question', async () => {
+      const run = await startRun();
+      const first = await claimTurn();
+      await turnCall(first, 'propose-scope', proposal({ specMarkdown: '# Draft\n\nTwo ways forward.' })).expect(200);
+      expect(await versions(run.id)).toEqual([]);
+
+      const reported = await turnCall(first, 'questions', question()).expect(200);
+      await complete(first).expect(200);
+      expect(await detail(run.id)).toMatchObject({
+        status: 'awaiting_answer',
+        latestSpec: null,
+        openQuestion: { requestId: reported.body.requestId, draftVersion: 1 },
+      });
+      expect(await versions(run.id)).toMatchObject([
+        { version: 1, status: 'draft', markdown: '# Draft\n\nTwo ways forward.' },
+      ]);
+      expect((await review(run.id, 1, 'accept').expect(409)).body.code).toBe('SPEC_VERSION_STALE');
+      expect((await review(run.id, 1, 'request-changes').expect(409)).body.code).toBe('SPEC_VERSION_STALE');
+
+      await answer(run.id, reported.body.requestId, goodAnswers).expect(200);
+      const second = await claimTurn();
+      await turnCall(second, 'propose-scope', proposal()).expect(200);
+      await complete(second).expect(200);
+
+      const proposed = await detail(run.id);
+      expect(proposed).toMatchObject({
+        status: 'awaiting_scope_acceptance',
+        latestSpec: { version: 2, status: 'proposed' },
+      });
+      expect(proposed.questions).toEqual([expect.objectContaining({ state: 'answered', draftVersion: 1 })]);
+      expect(await versions(run.id)).toMatchObject([
+        { version: 1, status: 'draft' },
+        { version: 2, status: 'proposed' },
+      ]);
+      expect((await review(run.id, 1, 'accept').expect(409)).body.code).toBe('SPEC_VERSION_STALE');
+      await review(run.id, 2, 'accept').expect(200);
+      expect((await versions(run.id)).map((spec) => spec.status)).toEqual(['draft', 'accepted']);
+    });
+
+    it('keeps the draft hidden when the question was answered at once and no person reads it', async () => {
+      const run = await startRun({ questionsPolicy: 'assume' });
+      const turn = await claimTurn();
+      await turnCall(turn, 'propose-scope', proposal()).expect(200);
+      await turnCall(turn, 'questions', question()).expect(200);
+
+      expect(await versions(run.id)).toEqual([]);
+      expect((await detail(run.id)).questions).toEqual([
+        expect.objectContaining({ state: 'auto_answered', draftVersion: null }),
+      ]);
+    });
+  });
+
   describe('policy per phase', () => {
     it('parks a scope question but answers an implement question at once when only implement assumes', async () => {
       const run = await startRun({ scopeAcceptancePolicy: 'automatic' });

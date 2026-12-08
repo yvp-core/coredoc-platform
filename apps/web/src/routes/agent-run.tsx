@@ -22,6 +22,8 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import {
   conversationItems,
+  isProposal,
+  newestSpecVersion,
   type RunStage,
   runSpan,
   runStages,
@@ -317,7 +319,8 @@ function RunPage({
   const queryClient = useQueryClient();
   const timeline = useQuery(agentRunTimelineQueryOptions(queryClient, wsId, run.id, run.status));
   const activity = useQuery(agentRunActivityQueryOptions(wsId, run.id, run.status));
-  const specs = useQuery(agentRunSpecsQueryOptions(wsId, run.id, run.latestSpec?.version));
+  const specs = useQuery(agentRunSpecsQueryOptions(wsId, run.id, newestSpecVersion(run)));
+  const proposals = (specs.data ?? []).filter(isProposal);
   const [drawer, setDrawer] = useState<ActivityDrawer>(null);
   const { refetch } = timeline;
   const shownStatus = useRef(run.status);
@@ -331,7 +334,7 @@ function RunPage({
   const events = timeline.data ?? [];
   const turns = activity.data?.turns ?? [];
   const stages = runStages(run, events, now);
-  const items = conversationItems(run, specs.data ?? [], turns, events);
+  const items = conversationItems(run, proposals, turns, events);
   const jump = (stage: RunStage) => {
     const target = stageTarget(stage, items);
     if (target) document.getElementById(`run-${target}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
@@ -379,7 +382,7 @@ function RunPage({
             running={!isTerminalStatus(run.status)}
             onJump={jump}
           />
-          <ArtifactCards run={run} specs={specs.data ?? []} activity={activity.data} onOpen={setDrawer} />
+          <ArtifactCards run={run} specs={proposals} activity={activity.data} onOpen={setDrawer} />
           {run.workflow.repositories === 'none' && <RunConsultants wsId={wsId} run={run} canManage={canManage} />}
           <RunDetails run={run} />
         </aside>
