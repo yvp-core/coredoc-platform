@@ -19,15 +19,29 @@ WHERE run."id" = moved."id"
 
 -- Runs were numbered by issue, and every run without an issue was 1, so the runs of one change can
 -- share a number. Only the newest run of a change is continued (RUN_SUPERSEDED), which is decided by
--- that number: each change is renumbered in its existing order, ties broken by creation.
+-- that number: each change is renumbered by when a run took its place. For a run without an issue
+-- that is its creation. An issue's runs keep their order, and a run that attached the issue after
+-- the issue's earlier runs were made stands after them, so its time is the latest creation among
+-- the issue's runs up to it.
 UPDATE "cloud_agent_runs" AS run
 SET "run_ordinal" = numbered.place
 FROM (
   SELECT "id",
     row_number() OVER (
-      PARTITION BY "workspace_id", "change_id" ORDER BY "run_ordinal", "created_at", "id"
+      PARTITION BY "workspace_id", "change_id" ORDER BY placed_at, "run_ordinal", "created_at", "id"
     ) AS place
-  FROM "cloud_agent_runs"
+  FROM (
+    SELECT "id", "workspace_id", "change_id", "run_ordinal", "created_at",
+      CASE
+        WHEN "jira_issue_id" IS NULL THEN "created_at"
+        ELSE max("created_at") OVER (
+          PARTITION BY "workspace_id", "jira_issue_id"
+          ORDER BY "run_ordinal", "created_at", "id"
+          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        )
+      END AS placed_at
+    FROM "cloud_agent_runs"
+  ) AS placed
 ) AS numbered
 WHERE run."id" = numbered."id" AND run."run_ordinal" <> numbered.place;
 
