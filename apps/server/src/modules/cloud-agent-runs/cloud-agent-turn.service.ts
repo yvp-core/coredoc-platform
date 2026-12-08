@@ -601,7 +601,7 @@ export class CloudAgentTurnService {
     const taken = `${issue.issueKey} already has an active agent run`;
     try {
       return await this.prisma.$transaction(async (tx) => {
-        // As a start does: one open run per issue is decided under the workspace's creation lock.
+        // As a start does: one open run per change is decided under the workspace's creation lock.
         await lockCloudAgentRunCreation(tx, workspaceId);
         const fenced = await attaching(tx);
         if ('refusal' in fenced) return fenced.refusal;
@@ -610,16 +610,17 @@ export class CloudAgentTurnService {
         if (run.jiraIssueId !== null) {
           return rejected(`This run is attached to ${run.issueKey}; an attached issue cannot be changed`);
         }
-        const open = await tx.cloudAgentRun.findFirst({
-          where: { workspaceId, jiraIssueId: issue.issueId, status: { notIn: [...TERMINAL_RUN_STATUSES] } },
-          select: { id: true },
-        });
-        if (open) return rejected(taken);
-        const earlierRuns = await tx.cloudAgentRun.count({ where: { workspaceId, jiraIssueId: issue.issueId } });
         const ofIssue = await tx.cloudAgentRun.findFirst({
           where: { workspaceId, jiraIssueId: issue.issueId },
           select: { changeId: true },
         });
+        // The runs of the change this run ends up in: the issue's, or its own.
+        const others = { workspaceId, changeId: ofIssue?.changeId ?? run.changeId, id: { not: run.id } };
+        const open = await tx.cloudAgentRun.findFirst({
+          where: { ...others, status: { notIn: [...TERMINAL_RUN_STATUSES] } },
+          select: { id: true },
+        });
+        if (open) return rejected(taken);
         if (ofIssue) {
           // The whole change moves, so a re-run stays with its original and the issue keeps one change.
           // A raw update: `@updatedAt` would move the time the consultant page shows as a run's last change.
@@ -636,8 +637,8 @@ export class CloudAgentTurnService {
             issueKey: issue.issueKey,
             issueTitle: issueTitleColumn(issue.title),
             jiraConnectorId: issue.jiraConnectorId,
-            // The issue's earlier runs are superseded by this one, as by a run started from the issue.
-            runOrdinal: earlierRuns + 1,
+            // The change's other runs are superseded by this one, as by a run started from the issue.
+            runOrdinal: (await tx.cloudAgentRun.count({ where: others })) + 1,
             // Promotion queued nothing for a run without an issue.
             jiraOutcome: queueStatusTransition(
               jiraOutcomeOf(run),

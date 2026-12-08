@@ -807,6 +807,40 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
     });
   });
 
+  it('refuses a second re-run of a run without an issue while the first is open, and numbers the runs of the change', async () => {
+    const { body: first } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    await fail(await claimTurn()).expect(200);
+    const { body: again } = await act(first.id, 'rerun').expect(201);
+    const ordinalOf = async (id: string) =>
+      (await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id } })).runOrdinal;
+    expect(await ordinalOf(again.id)).toBe(2);
+    const runs = await runCount();
+
+    const refused = await act(first.id, 'rerun').expect(409);
+
+    expect(refused.body).toMatchObject({
+      code: 'ACTIVE_RUN_EXISTS',
+      message: 'This change already has an active agent run',
+    });
+    expect(await runCount()).toBe(runs);
+    await fail(await claimTurn()).expect(200);
+    const { body: third } = await act(first.id, 'rerun').expect(201);
+    expect(third.changeId).toBe(first.changeId);
+    expect(await ordinalOf(third.id)).toBe(3);
+  });
+
+  it('creates one run from two re-runs of a run without an issue made at once', async () => {
+    const { body: first } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    await fail(await claimTurn()).expect(200);
+    const runs = await runCount();
+
+    const answers = await Promise.all([act(first.id, 'rerun'), act(first.id, 'rerun')]);
+
+    expect(answers.map(({ status }) => status).sort()).toEqual([201, 409]);
+    expect(answers.find(({ status }) => status === 409)?.body.code).toBe('ACTIVE_RUN_EXISTS');
+    expect(await runCount()).toBe(runs + 1);
+  });
+
   it('refuses to re-run a run without an issue once its workflow takes no input, and starts nothing', async () => {
     const workflow = { ...FROM_LINK, id: 'input-dropped' };
     const own = await advertise([workflow]);
@@ -1097,6 +1131,23 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
       run: { issueKey: null, input: { link: LINK } },
       prd: null,
     });
+  });
+
+  it('refuses to continue a failed run without an issue that was re-run: while the re-run is open, and after it', async () => {
+    const { body: run } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+    await fail(await claimTurn()).expect(200);
+    await act(run.id, 'rerun').expect(201);
+
+    const beside = await act(run.id, 'continue', { text: 'Try again.' }).expect(409);
+    expect(beside.body.code).toBe('ACTIVE_RUN_EXISTS');
+    await fail(await claimTurn()).expect(200);
+    const superseded = await act(run.id, 'continue', { text: 'Try again.' }).expect(409);
+
+    expect(superseded.body).toMatchObject({
+      code: 'RUN_SUPERSEDED',
+      message: 'This change has a newer run; continue that one instead',
+    });
+    expect((await detail(run.id)).status).toBe('failed');
   });
 
   it('starts a workflow without an input from its issue as before', async () => {
