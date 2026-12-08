@@ -1,6 +1,8 @@
 /** No "coredoc" segment in the server name: the plugin counts calls to any "coredoc" server as Coredoc MCP writes. */
 import { readFile } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { z } from 'zod';
 import {
   type AssignedRepository,
   AttachIssueRequestSchema,
@@ -13,8 +15,18 @@ import {
   SubmitResultRequestSchema,
 } from '@coredoc/core/agent-runner';
 import type { TurnIO } from '../runner.js';
+import { type DriveFiles, mimeTypeOf, readForStore, writeFetched } from './drive-files.js';
 
 export const RUN_CONTROL_SERVER = 'agent_run';
+
+/** They move files and neither end nor redirect the turn, so subagents may call them too. */
+export const FILE_TRANSFER_TOOLS: readonly string[] = ['fetch_drive_file', 'store_drive_file'];
+
+const DRIVE_ID = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9_-]{1,200}$/, 'a Google file id');
+const LOCAL_PATH = z.string().min(1).max(4096);
 
 export interface RunControlState {
   proposedVersion: number | null;
@@ -37,6 +49,8 @@ export interface RunControlState {
   saveProgress?: () => Promise<string>;
   /** The last phase of a workflow with repositories; throws when the repository cannot be used, which fails the turn. */
   cloneRepository?: (repository: AssignedRepository) => Promise<string>;
+  /** Workflows with Google read access: files move between the run's directories and Drive by path. */
+  driveFiles?: DriveFiles;
   /** Further tool calls are refused with the reason; a session that does not end itself within `graceMs` is stopped. */
   endTurn?: (reason: string, graceMs?: number) => void;
 }
@@ -244,6 +258,74 @@ export function runControlServer(
       };
     },
   );
+  const fetchDriveFile = tool(
+    'fetch_drive_file',
+    'Read a Drive file as text (a Google Doc as Markdown, a stored text file as it is, 2 MiB at most) and write it unchanged to an absolute path inside the run’s directories. It answers with the file’s facts, not its content.',
+    {
+      fileId: DRIVE_ID,
+      path: LOCAL_PATH.describe('Absolute; missing directories are created, an existing file is overwritten'),
+    },
+    async (args) => {
+      try {
+        const file = await state.driveFiles!.read(args.fileId);
+        const path = await writeFetched(args.path, state.driveFiles!.roots, file.content);
+        return transferred({
+          id: args.fileId,
+          name: file.name,
+          mimeType: file.mimeType,
+          bytes: Buffer.byteLength(file.content),
+          path,
+        });
+      } catch (error) {
+        return { isError: true, content: [{ type: 'text' as const, text: (error as Error).message }] };
+      }
+    },
+  );
+  const storeDriveFile = tool(
+    'store_drive_file',
+    'Store the text file at an absolute path inside the run’s directories (1 MiB at most) in a Drive folder under a name. A file of that name an agent run created there is replaced in place and keeps its id; without one a new file is created; any other file of that name is a refusal.',
+    {
+      path: LOCAL_PATH,
+      parentId: DRIVE_ID.describe('The folder to store it in'),
+      name: z
+        .string()
+        .trim()
+        .min(1)
+        .max(255)
+        .regex(/^[^\r\n]+$/, 'one line')
+        .optional()
+        .describe('Default: the last segment of the path'),
+      mimeType: z
+        .string()
+        .trim()
+        .toLowerCase()
+        .regex(/^[\w.+-]+\/[\w.+-]+$/, 'a media type such as text/markdown')
+        .optional()
+        .describe('Default by the name’s extension: .json application/json, .md text/markdown, otherwise text/plain'),
+    },
+    async (args) => {
+      try {
+        const content = await readForStore(args.path, state.driveFiles!.roots);
+        const name = args.name ?? basename(args.path);
+        const stored = await state.driveFiles!.store!({
+          parentId: args.parentId,
+          name,
+          mimeType: args.mimeType ?? mimeTypeOf(name),
+          content,
+        });
+        return transferred({
+          id: stored.id,
+          name: stored.name,
+          mimeType: stored.mimeType,
+          replaced: stored.replaced,
+          modifiedTime: stored.modifiedTime,
+        });
+      } catch (error) {
+        return { isError: true, content: [{ type: 'text' as const, text: (error as Error).message }] };
+      }
+    },
+  );
+  const transferring = state.driveFiles ? [fetchDriveFile, ...(state.driveFiles.store ? [storeDriveFile] : [])] : [];
   const starting = state.startsFromInput ? [attachIssue, setRunTitle] : [];
   const reading = state.readRepository ? [readRepo] : [];
   const saving = state.saveProgress ? [saveProgress] : [];
@@ -255,9 +337,13 @@ export function runControlServer(
     alwaysLoad: true,
     tools:
       gate === PhaseGate.None
-        ? [...starting, ...reading, ...feedback, ...saving, ...requesting, submitResult]
-        : [...starting, ...reading, proposeScope],
+        ? [...starting, ...reading, ...transferring, ...feedback, ...saving, ...requesting, submitResult]
+        : [...starting, ...reading, ...transferring, proposeScope],
   });
+}
+
+function transferred(result: Record<string, unknown>) {
+  return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
 }
 
 async function readSpec(path: string): Promise<string | null> {

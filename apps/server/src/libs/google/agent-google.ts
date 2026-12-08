@@ -72,7 +72,7 @@ export interface DriveFile {
   modifiedTime: string | null;
   /** Bytes of a stored file; null for a Google-native one. */
   size: number | null;
-  /** Created by `createFile`, so an agent run may trash it. */
+  /** Created by `createFile`, so an agent run may trash it or replace its content. */
   agentCreated: boolean;
   /** False for a file outside the configured shared drive that a person shared with the service account. */
   inSharedDrive: boolean;
@@ -130,6 +130,23 @@ function toFile(raw: Record<string, unknown>, sharedDriveId: string): DriveFile 
 
 function query(params: Record<string, string>): string {
   return new URLSearchParams(params).toString();
+}
+
+function multipart(metadata: unknown, mediaType: string, content: string): { body: string; contentType: string } {
+  const boundary = `coredoc-${randomUUID()}`;
+  const body = [
+    `--${boundary}`,
+    'Content-Type: application/json; charset=UTF-8',
+    '',
+    JSON.stringify(metadata),
+    `--${boundary}`,
+    `Content-Type: ${mediaType}; charset=UTF-8`,
+    '',
+    content,
+    `--${boundary}--`,
+    '',
+  ].join('\r\n');
+  return { body, contentType: `multipart/related; boundary=${boundary}` };
 }
 
 @Injectable()
@@ -277,24 +294,72 @@ export class AgentGoogle {
     }
     const mediaType =
       mimeType !== GOOGLE_DOC ? mimeType : /^\s*<(!doctype|html)\b/i.test(content) ? 'text/html' : 'text/markdown';
-    const boundary = `coredoc-${randomUUID()}`;
-    const body = [
-      `--${boundary}`,
-      'Content-Type: application/json; charset=UTF-8',
-      '',
-      JSON.stringify(metadata),
-      `--${boundary}`,
-      `Content-Type: ${mediaType}; charset=UTF-8`,
-      '',
-      content,
-      `--${boundary}--`,
-      '',
-    ].join('\r\n');
-    const res = await this.call('POST', `${DRIVE_UPLOAD}/files?${query({ uploadType: 'multipart' })}&${params}`, {
-      body,
-      contentType: `multipart/related; boundary=${boundary}`,
-    });
+    const res = await this.call(
+      'POST',
+      `${DRIVE_UPLOAD}/files?${query({ uploadType: 'multipart' })}&${params}`,
+      multipart(metadata, mediaType, content),
+    );
     return toFile(asRecord(await res.json()), drive);
+  }
+
+  /**
+   * A stored file under a name that is kept unique in its folder: created when the folder holds none of that
+   * name, replaced in place, keeping its id, when it holds exactly one that an agent run created.
+   */
+  async storeFile(
+    parent: DriveFile,
+    name: string,
+    mimeType: string,
+    content: string,
+  ): Promise<{ file: DriveFile; replaced: boolean }> {
+    const drive = this.sharedDriveId();
+    if (!parent.inSharedDrive) {
+      throw new GoogleRefusal(`store_file stores only inside the shared drive, and ${parent.id} is outside it`);
+    }
+    if (mimeType.startsWith(GOOGLE_NATIVE_PREFIX)) {
+      throw new GoogleRefusal(`store_file stores plain files, not ${mimeType}: use create_file`);
+    }
+    const listed = asRecord(
+      await this.json(
+        'GET',
+        `${DRIVE}/files?${query({
+          corpora: 'drive',
+          driveId: drive,
+          includeItemsFromAllDrives: 'true',
+          supportsAllDrives: 'true',
+          q: `trashed = false and name = ${driveString(name)} and ${driveString(parent.id)} in parents`,
+          pageSize: '100',
+          fields: `files(${FILE_FIELDS})`,
+        })}`,
+      ),
+    );
+    // Drive matches names without regard to case; only the exact name is the same file.
+    const existing = (Array.isArray(listed.files) ? listed.files : [])
+      .map((raw) => toFile(asRecord(raw), drive))
+      .filter((file) => file.name === name);
+    if (existing.length === 0) return { file: await this.createFile(parent, name, mimeType, content), replaced: false };
+    if (existing.length > 1) {
+      throw new GoogleRefusal(
+        `${parent.id} holds ${existing.length} files named "${name}" (${existing.map(({ id }) => id).join(', ')}), so none is replaced`,
+      );
+    }
+    const file = existing[0]!;
+    if (!file.agentCreated) {
+      throw new GoogleRefusal(
+        `${file.id}, the file named "${name}" in ${parent.id}, was not created by an agent run, so it is not replaced`,
+      );
+    }
+    if (file.mimeType.startsWith(GOOGLE_NATIVE_PREFIX)) {
+      throw new GoogleRefusal(
+        `${file.id}, named "${name}" in ${parent.id}, is a ${file.mimeType}, not a stored file, so it is not replaced`,
+      );
+    }
+    const res = await this.call(
+      'PATCH',
+      `${DRIVE_UPLOAD}/files/${encodeURIComponent(file.id)}?${query({ uploadType: 'multipart', supportsAllDrives: 'true', fields: FILE_FIELDS })}`,
+      multipart({ mimeType }, mimeType, content),
+    );
+    return { file: toFile(asRecord(await res.json()), drive), replaced: true };
   }
 
   async trash(file: DriveFile): Promise<void> {

@@ -4,17 +4,31 @@ import {
   JiraApiError,
   JiraAuthError,
   type JiraClient,
+  type JiraComment,
   JiraNotFoundError,
   JiraRateLimitError,
   normalizeJiraBaseUrl,
 } from '../delivery/jira-client.js';
 import { CloudAgentRunJiraConnector } from './cloud-agent-run-jira-connector.js';
+import { adfToMarkdown } from './adf-to-markdown.js';
 import { buildPrdDocument, type PrdIssue } from './prd-document.js';
 import { withRetries } from './retry.js';
 import { RunFailureCode } from './run-states.js';
 import { asRecord as record } from '../../libs/coerce.js';
 
 const ISSUE_FIELDS = ['summary', 'description', 'labels', 'issuetype', 'status', 'project', 'parent'];
+const CHILD_LINE_FIELDS = ['summary', 'issuetype', 'status', 'project'];
+
+/** What one read returns of an issue's comments: the newest ones, within both limits. */
+export const MAX_ISSUE_COMMENTS = 50;
+export const MAX_ISSUE_COMMENT_CHARS = 50_000;
+
+export interface IssueReadOptions {
+  /** False lists an epic's children by key and summary, without their descriptions. */
+  children?: boolean;
+  /** True adds the issue's comments. */
+  comments?: boolean;
+}
 
 export class JiraReadFailure extends Error {
   constructor(
@@ -108,11 +122,16 @@ export class CloudAgentRunIssueReader {
     };
   }
 
-  /** `epicKey`: the issue itself when it is an epic, else its parent epic or its parent's, else null. */
+  /**
+   * `epicKey`: the issue itself when it is an epic, else its parent epic or its parent's, else null.
+   * Without options the markdown is the run's PRD document.
+   */
   async readPrd(
     workspaceId: string,
     jiraIssueId: string,
+    options: IssueReadOptions = {},
   ): Promise<{ issueKey: string; markdown: string; epicKey: string | null }> {
+    const childText = options.children !== false;
     const connector = await this.connector(workspaceId);
     const issue = await this.readIssue(connector, jiraIssueId, ISSUE_FIELDS);
     const fields = record(issue.fields);
@@ -121,7 +140,13 @@ export class CloudAgentRunIssueReader {
     let epicChildren: PrdIssue[] = [];
     if (isEpic(fields.issuetype)) {
       const children = await this.withRetries(() =>
-        connector.client.searchIssues(`parent = ${issueKey} ORDER BY rank`, ISSUE_FIELDS, { expandChangelog: false }),
+        connector.client.searchIssues(
+          `parent = ${issueKey} ORDER BY rank`,
+          childText ? ISSUE_FIELDS : CHILD_LINE_FIELDS,
+          {
+            expandChangelog: false,
+          },
+        ),
       );
       epicChildren = children.items.filter((child) => inConfiguredProjects(connector, child)).map(toPrdIssue);
     }
@@ -148,9 +173,22 @@ export class CloudAgentRunIssueReader {
       }
     }
 
+    // Only an epic has children, and an epic has no parent epic, so the list is where the builder puts the children.
+    const extras = [
+      ...(!childText && epicChildren.length ? [childLines(epicChildren)] : []),
+      ...(options.comments
+        ? [commentsSection(await this.withRetries(() => connector.client.listComments(String(issue.id))))]
+        : []),
+    ];
+    const document = buildPrdDocument({
+      siteUrl: connector.siteUrl,
+      issue: toPrdIssue(issue),
+      epicChildren: childText ? epicChildren : [],
+      parentEpic,
+    });
     return {
       issueKey,
-      markdown: buildPrdDocument({ siteUrl: connector.siteUrl, issue: toPrdIssue(issue), epicChildren, parentEpic }),
+      markdown: [document, ...extras.map((section) => `${section}\n`)].join('\n'),
       // The parent's key and type come with the issue, even when the epic itself is outside the projects.
       epicKey: isEpic(fields.issuetype) ? issueKey : isEpic(record(epic.fields).issuetype) ? text(epic.key) : null,
     };
@@ -344,6 +382,42 @@ function notReadable(idOrKey: string): JiraReadFailure {
     RunFailureCode.IssueNotReadable,
     `Jira issue ${idOrKey} is missing, not visible to the Jira connector, or outside its configured projects`,
   );
+}
+
+function childLines(children: PrdIssue[]): string {
+  const lines = children.map((child) => {
+    const facts = [child.issueType, child.status].filter(Boolean).join(', ');
+    return `- ${child.key}${facts ? ` (${facts})` : ''}: ${child.summary}`;
+  });
+  return ['## Child issues', 'Their descriptions are left out.', lines.join('\n')].join('\n\n');
+}
+
+/** Oldest first. When the limits cut the list, the newest comments are the ones kept. */
+function commentsSection(listed: { comments: JiraComment[]; complete: boolean }): string {
+  if (!listed.comments.length) return '## Comments\n\n(The issue has no comments.)';
+  const kept: string[] = [];
+  let chars = 0;
+  for (const comment of listed.comments.slice(-MAX_ISSUE_COMMENTS).reverse()) {
+    const heading = `### ${comment.author ?? 'Unknown author'}, ${comment.created ?? 'date unknown'}`;
+    const body = adfToMarkdown(comment.body) || '(The comment is empty.)';
+    const room = MAX_ISSUE_COMMENT_CHARS - chars;
+    if (body.length > room && kept.length) break;
+    kept.unshift(
+      `${heading}\n\n${body.length > room ? `${body.slice(0, room)}\n\n(This comment is cut here.)` : body}`,
+    );
+    chars += body.length;
+    if (chars >= MAX_ISSUE_COMMENT_CHARS) break;
+  }
+  const left = listed.comments.length - kept.length;
+  const cut = [
+    ...(left > 0
+      ? [`the newest ${kept.length} of ${listed.comments.length} read; the ${left} older are left out`]
+      : []),
+    ...(listed.complete
+      ? []
+      : [`Jira holds newer comments beyond the first ${listed.comments.length}, which were not read`]),
+  ];
+  return [`## Comments${cut.length ? ` (${cut.join('; ')})` : ''}`, ...kept].join('\n\n');
 }
 
 function toPrdIssue(issue: Record<string, unknown>): PrdIssue {

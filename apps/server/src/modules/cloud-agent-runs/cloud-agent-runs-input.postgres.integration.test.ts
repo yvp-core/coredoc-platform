@@ -98,6 +98,9 @@ const RELEASE_NOTES: WorkflowShape = {
   },
 };
 
+/** Its input stays the only task source once the run has an issue. */
+const INPUT_ONLY: WorkflowShape = { ...FROM_LINK, id: 'input-only', title: 'Input only', prd: false };
+
 const LINK = 'https://docs.example.com/proposal';
 
 interface Runner {
@@ -213,7 +216,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
         cancelledStatus: 'Won’t Do',
       })
       .expect(200);
-    runner = await advertise([FROM_LINK, FROM_ISSUE, ONE_PHASE, RELEASE_NOTES]);
+    runner = await advertise([FROM_LINK, FROM_ISSUE, ONE_PHASE, RELEASE_NOTES, INPUT_ONLY]);
   });
 
   afterAll(async () => {
@@ -485,6 +488,28 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
       run: { issueKey, input: { link: LINK } },
       prd: { markdown: expect.stringContaining('A proposal to write.') },
     });
+  });
+
+  it('reads the issue of a workflow that takes no PRD for its checks, but hands the runner no PRD', async () => {
+    const issueKey = newIssue();
+    const { body: run } = await start({ workflow: 'input-only', issueKey, input: { link: LINK } }).expect(201);
+    const reads = jira.reads;
+
+    expect((await claimTurn()).body).toMatchObject({
+      run: { id: run.id, issueKey, input: { link: LINK } },
+      workflow: { id: 'input-only', prd: false },
+      prd: null,
+    });
+    expect(jira.reads).toBeGreaterThan(reads);
+  });
+
+  it('refuses to start a workflow that takes no PRD from an issue alone', async () => {
+    const before = await runCount();
+
+    const refused = await start({ workflow: 'input-only', issueKey: newIssue() }).expect(400);
+
+    expect(refused.body.message).toBe('Workflow "input-only" takes no PRD, so it starts from its input');
+    expect(await runCount()).toBe(before);
   });
 
   it('makes no Jira call for a failed or a cancelled run without an issue', async () => {

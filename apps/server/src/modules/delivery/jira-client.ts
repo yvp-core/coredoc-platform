@@ -45,6 +45,9 @@ export class JiraApiError extends Error {
 export interface JiraComment {
   id: string;
   body: unknown;
+  /** The author's display name. */
+  author: string | null;
+  created: string | null;
 }
 
 export interface JiraTransition {
@@ -270,7 +273,14 @@ export class JiraClient {
       );
       const comments = (Array.isArray(res.comments) ? res.comments : []).map(asRecord);
       for (const comment of comments) {
-        if (typeof comment.id === 'string') out.push({ id: comment.id, body: comment.body });
+        if (typeof comment.id !== 'string') continue;
+        const author = asRecord(comment.author).displayName;
+        out.push({
+          id: comment.id,
+          body: comment.body,
+          author: typeof author === 'string' && author ? author : null,
+          created: typeof comment.created === 'string' ? comment.created : null,
+        });
       }
       startAt += comments.length;
       const total = nonNegativeInteger(res.total);

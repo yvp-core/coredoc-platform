@@ -93,6 +93,13 @@ const CreateFileSchema = z.object({
     .default('')
     .describe('The file’s text, at most 1 MiB; not a path'),
 });
+const StoreFileSchema = CreateFileSchema.extend({
+  mimeType: CreateFileSchema.shape.mimeType.describe('A plain media type such as application/json; not a Google type'),
+  content: z
+    .string()
+    .refine((value) => Buffer.byteLength(value) <= MAX_CONTENT_BYTES, { error: 'content is at most 1 MiB of text' })
+    .describe('The file’s text, at most 1 MiB; not a path'),
+});
 const SpreadsheetSchema = z.object({ spreadsheetId: ID });
 const GetValuesSchema = z.object({ spreadsheetId: ID, range: RANGE });
 const WriteValuesSchema = z.object({ spreadsheetId: ID, range: RANGE, values: VALUES });
@@ -218,6 +225,23 @@ export class AgentGoogleTools {
       const parent = await this.google.file(parentId);
       const { id, parents, modifiedTime } = await this.google.createFile(parent, name, mimeType, content);
       return { id, name, mimeType, parents, modifiedTime };
+    });
+  }
+
+  @Tool({
+    name: 'store_file',
+    annotations: toolAnnotations('store_file'),
+    description:
+      'Store a plain file under a name in a folder of the shared drive, from text given in the call: created when the folder holds no file of that name, replaced in place (same id) when it holds exactly one that an agent run created. Refused when that file was not created by an agent run, or when several have the name.',
+    parameters: StoreFileSchema,
+  })
+  async storeFile(args: unknown, _context: Context, request: Request) {
+    this.authorize(request, TokenPermission.GoogleWrite);
+    const { name, parentId, mimeType, content } = StoreFileSchema.parse(args);
+    return answer(async () => {
+      const parent = await this.google.file(parentId);
+      const { file, replaced } = await this.google.storeFile(parent, name, mimeType, content);
+      return { id: file.id, name, mimeType, replaced, modifiedTime: file.modifiedTime };
     });
   }
 
