@@ -259,9 +259,11 @@ export class CloudAgentTurnService {
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([key, { cloneUrl }]) => ({ key, cloneUrl }));
       const acceptedSpec = await this.implement.acceptedSpec(run);
+      const changeDocuments = await this.scope.earlierChangeDocuments(run);
       if (isFinalPhase(run, assignment.turn.kind)) {
         return {
           ...assignment,
+          changeDocuments,
           prd: prdDocument,
           repositories,
           acceptedSpec,
@@ -285,6 +287,7 @@ export class CloudAgentTurnService {
         repositories,
         // What an earlier phase's reviewer accepted; null in a workflow's first phase.
         acceptedSpec,
+        changeDocuments,
         branchScan: withRepositories
           ? { epicKey: prd?.epicKey ?? null, repositories: readable, maxReads: run.maxRepositories }
           : null,
@@ -404,6 +407,7 @@ export class CloudAgentTurnService {
         prd: null,
         // Repositories and the accepted spec are resolved after the claim commits (withRunChecks).
         acceptedSpec: null,
+        changeDocuments: null,
         repositories: [],
         branchScan: null,
         delivery: null,

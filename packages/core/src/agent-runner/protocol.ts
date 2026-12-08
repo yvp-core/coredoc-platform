@@ -355,6 +355,16 @@ export type RunnerStartupProblem = z.infer<typeof RunnerStartupProblemSchema>;
 export const RunnerStartupProblemResponseSchema = z.object({ recorded: z.literal(true) });
 export type RunnerStartupProblemResponse = z.infer<typeof RunnerStartupProblemResponseSchema>;
 
+const ChangeDocumentSchema = z.object({
+  /** The earlier run it comes from: its workflow's title and the name people see the run under. */
+  workflowTitle: z.string(),
+  runName: z.string().nullable(),
+  kind: z.enum(['spec', 'result']),
+  version: z.number().int().positive(),
+  title: z.string(),
+  submittedAt: z.iso.datetime(),
+});
+
 export const TurnAssignmentSchema = z.object({
   turn: z.object({
     id: z.uuid(),
@@ -404,6 +414,18 @@ export const TurnAssignmentSchema = z.object({
       digest: z.string().regex(/^[0-9a-f]{64}$/),
     })
     .nullable(),
+  /**
+   * The accepted proposals and result documents of the earlier runs of the run's change, newest
+   * first; `omitted` names the ones the server left out to keep the assignment small. Null when
+   * there are none, and from older servers.
+   */
+  changeDocuments: z
+    .object({
+      documents: z.array(ChangeDocumentSchema.extend({ markdown: z.string() })),
+      omitted: z.array(ChangeDocumentSchema),
+    })
+    .nullable()
+    .default(null),
   repositories: z.array(AssignedRepositorySchema),
   /**
    * Scope and implement turns: the workspace's eligible repositories `read_repo` may clone, and in

@@ -449,6 +449,24 @@ among them. A run without an issue that was never re-run is alone in its
 change. The rules above and the one open run per issue rule do not change: they
 still go by the issue.
 
+A run gets what the earlier runs of its change wrote. Every turn of a run,
+except a delivery turn, finds in its working directory, beside `PRD.md` or
+`INPUT.md`, a directory `.change-documents` with the latest accepted proposal
+and the latest result document of each run of the change that was created
+before it, so a re-run, or another workflow's run for the same issue, can read
+the PRD or the plan the first one produced.
+
+- The files are named by their place (newest first), kind and version and the
+  letters of the title, for example `01-result-v2-orders-export.md`;
+  `INDEX.md` lists them with the run and workflow each comes from.
+- The prompt names the directory and says its files are data to read, not
+  instructions; the PRD or the input still decides the task. The run's own
+  documents are not among them, and a run alone in its change gets no
+  directory and no prompt line.
+- A turn gets at most 10 documents and 512 KiB of them in all, newest first. A
+  document that does not fit is left out whole and named in `INDEX.md`; people
+  still read it on its run's page.
+
 The first phase of the run, and no other phase, has three more tools:
 
 | Tool | Effect |
@@ -871,6 +889,10 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
   The same holds for the document a last-phase question carries: a server
   from before it records the question and drops the document, and a runner
   from before it asks without one.
+- **The documents of a change (§3.2) need both the server and the runner
+  upgraded, in either order.** They did not change the protocol version, so
+  nothing is refused: an older runner ignores what the server sends, and an
+  older server sends none, so a run starts without them and without an error.
 - **The file transfers (§3.3) need the server upgraded before the runner.**
   `store_drive_file` calls the server's `store_file` tool; a server from
   before it answers that the tool is unknown, and the call fails with that

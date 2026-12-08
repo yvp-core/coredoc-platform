@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { copyFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type {
   HookCallback,
@@ -39,6 +39,8 @@ import { failedOutcome as failed, reportingFailures, TurnFailure } from '../turn
 import { serverDriveFiles } from './drive-files.js';
 import { classifyModelFailure } from './model-failure.js';
 import {
+  CHANGE_DOCUMENTS_DIR,
+  changeDocumentFiles,
   implementPrompt,
   inputDocument,
   RESULT_FILE,
@@ -989,6 +991,12 @@ function spendOf(result: SessionOutcome['result'], turn: TurnAssignment): TurnRe
  * A turn that takes no PRD gets INPUT.md alone, also once the run has an issue.
  */
 async function writeTaskSource(turn: TurnAssignment, work: string): Promise<string> {
+  const earlier = changeDocumentFiles(turn);
+  if (earlier.length) {
+    const dir = join(work, CHANGE_DOCUMENTS_DIR);
+    await mkdir(dir, { recursive: true });
+    await Promise.all(earlier.map(({ name, content }) => writeFile(join(dir, name), content, 'utf8')));
+  }
   const inputOnly = turn.prd === null || !takesPrd(turn);
   const longtext = turn.workflow.input?.fields.some((field) => field.type === 'longtext');
   if (turn.run.input !== null && (inputOnly || longtext)) {

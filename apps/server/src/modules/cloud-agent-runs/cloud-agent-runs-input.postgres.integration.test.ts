@@ -327,6 +327,56 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
 
   const runCount = () => prisma.cloudAgentRun.count({ where: { workspaceId } });
 
+  /** A run of another workspace that carries the same change id, created before every run of a test. */
+  async function runElsewhere(sourceId: string): Promise<{ id: string; workspaceId: string }> {
+    const name = `cari-${RUN}-b`;
+    const elsewhere = await prisma.workspace.create({ data: { name, slug: name } });
+    return prisma.cloudAgentRun.create({
+      data: {
+        ...(await prisma.cloudAgentRun.findUniqueOrThrow({
+          where: { id: sourceId },
+          select: {
+            changeId: true,
+            trigger: true,
+            runOwnerId: true,
+            status: true,
+            phase: true,
+            scopeQuestionsPolicy: true,
+            scopeAcceptancePolicy: true,
+            workflow: true,
+            maxSpendUsd: true,
+            maxActiveSeconds: true,
+            waitingLimitSeconds: true,
+            maxTurnDurationSeconds: true,
+            maxRepositories: true,
+          },
+        })),
+        workspaceId: elsewhere.id,
+        jiraIssueId: `${RUN}-elsewhere`,
+        issueKey: 'ELSE-1',
+        runOrdinal: 1,
+        branch: 'coredoc/ELSE-1',
+        workflowShape: FROM_ISSUE as never,
+        sessionIds: {},
+        createdAt: new Date(0),
+      },
+      select: { id: true, workspaceId: true },
+    });
+  }
+
+  const document = (
+    runId: string,
+    version: number,
+    status: 'accepted' | 'result',
+    title: string,
+    markdown: string,
+    proposedAt: Date,
+    inWorkspace = workspaceId,
+  ) =>
+    prisma.cloudAgentRunSpecVersion.create({
+      data: { workspaceId: inWorkspace, runId, version, status, title, summary: '', markdown, content: {}, proposedAt },
+    });
+
   it('starts a run from the workflow’s input without an issue, and reads no issue for it', async () => {
     const reads = jira.reads;
 
@@ -856,37 +906,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
       const { body: original } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
       await fail(await claimTurn()).expect(200);
       const { body: rerun } = await act(original.id, 'rerun').expect(201);
-      // A run of another workspace that carries the same change id.
-      const elsewhere = await prisma.workspace.create({ data: { name: `cari-${RUN}-b`, slug: `cari-${RUN}-b` } });
-      await prisma.cloudAgentRun.create({
-        data: {
-          ...(await prisma.cloudAgentRun.findUniqueOrThrow({
-            where: { id: ofIssue.id },
-            select: {
-              changeId: true,
-              trigger: true,
-              runOwnerId: true,
-              status: true,
-              phase: true,
-              scopeQuestionsPolicy: true,
-              scopeAcceptancePolicy: true,
-              workflow: true,
-              maxSpendUsd: true,
-              maxActiveSeconds: true,
-              waitingLimitSeconds: true,
-              maxTurnDurationSeconds: true,
-              maxRepositories: true,
-            },
-          })),
-          workspaceId: elsewhere.id,
-          jiraIssueId: `${RUN}-elsewhere`,
-          issueKey: 'ELSE-1',
-          runOrdinal: 1,
-          branch: 'coredoc/ELSE-1',
-          workflowShape: FROM_ISSUE as never,
-          sessionIds: {},
-        },
-      });
+      const elsewhere = await runElsewhere(ofIssue.id);
       const untouched = await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: original.id } });
 
       const turn = await claimTurn();
@@ -928,7 +948,101 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
       expect((await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: original.id } })).updatedAt).toEqual(
         untouched.updatedAt,
       );
-      await prisma.workspace.delete({ where: { id: elsewhere.id } });
+      await prisma.workspace.delete({ where: { id: elsewhere.workspaceId } });
+    });
+
+    it('hands a run the accepted proposal and the result document of the earlier runs of its change, and none of a newer run, another change or another workspace', async () => {
+      const issueKey = newIssue();
+      const { body: first } = await start({ workflow: 'from-issue', issueKey, displayTitle: 'First pass' }).expect(201);
+      const find = await claimTurn();
+      expect((await turnCall(find, 'propose-scope', PROPOSAL).expect(200)).body.accepted).toBe(true);
+      await complete(find).expect(200);
+      await act(first.id, 'specs/1/accept').expect(200);
+      const report = await claimTurn();
+      const result = { summary: 'Reported.', documentMarkdown: '# Report\n', documentTitle: 'Report' };
+      expect((await turnCall(report, 'submit-result', result).expect(200)).body.accepted).toBe(true);
+      await complete(report).expect(200);
+      await vi.waitFor(async () => {
+        await sweep.tick();
+        expect((await detail(first.id)).status).toBe('done');
+      });
+      const { body: other } = await start({ workflow: 'from-issue', issueKey: newIssue() }).expect(201);
+      await fail(await claimTurn()).expect(200);
+      const elsewhere = await runElsewhere(first.id);
+      const before = new Date(now.getTime() - 60_000);
+      await document(other.id, 1, 'accepted', 'Of another change', '# Other\n', before);
+      await document(
+        elsewhere.id,
+        1,
+        'accepted',
+        'Of another workspace',
+        '# Elsewhere\n',
+        before,
+        elsewhere.workspaceId,
+      );
+      const { body: second } = await start({ workflow: 'from-issue', issueKey }).expect(201);
+      const createdAt = (at: Date) =>
+        prisma.cloudAgentRun.updateMany({ where: { id: { in: [first.id, other.id] } }, data: { createdAt: at } });
+
+      await createdAt(new Date(now.getTime() + 60_000));
+      const whileNewer = await claimTurn();
+      expect((await turnCall(whileNewer, 'propose-scope', PROPOSAL).expect(200)).body.accepted).toBe(true);
+      await complete(whileNewer).expect(200);
+      await act(second.id, 'specs/1/accept').expect(200);
+      await createdAt(before);
+      const whenEarlier = await claimTurn();
+
+      expect(report.body.changeDocuments).toBeNull();
+      expect(whileNewer.body.changeDocuments).toBeNull();
+      const from = { workflowTitle: 'Issue to proposal', runName: 'First pass', submittedAt: now.toISOString() };
+      expect(whenEarlier.body.changeDocuments.omitted).toEqual([]);
+      expect(
+        [...whenEarlier.body.changeDocuments.documents].sort(
+          (a: { version: number }, b: { version: number }) => a.version - b.version,
+        ),
+      ).toEqual([
+        { ...from, kind: 'spec', version: 1, title: 'Proposal', markdown: '# Proposal\n' },
+        { ...from, kind: 'result', version: 2, title: 'Report', markdown: '# Report\n' },
+      ]);
+      await prisma.workspace.delete({ where: { id: elsewhere.workspaceId } });
+    });
+
+    it('sends the newest of the earlier documents that fit a turn whole, and names the rest', async () => {
+      const issueKey = newIssue();
+      const KIB = 1024;
+      // Newest first: the third is over what is left of 512 KiB, the last two over ten documents.
+      const sizes = [256 * KIB, 200 * KIB, 100 * KIB, 50 * KIB, 1, 1, 1, 1, 1, 1, 1, 1];
+      for (let run = 0; run < sizes.length / 2; run += 1) {
+        const { body: earlier } = await start({ workflow: 'from-issue', issueKey }).expect(201);
+        await fail(await claimTurn()).expect(200);
+        await prisma.cloudAgentRun.update({
+          where: { id: earlier.id },
+          data: { createdAt: new Date(now.getTime() - 60_000) },
+        });
+        for (const [version, status] of [
+          [2, 'accepted'],
+          [3, 'result'],
+        ] as const) {
+          const place = run * 2 + version - 2;
+          const at = new Date(now.getTime() - 1000 * (place + 1));
+          await document(earlier.id, version, status, `Document ${place}`, 'x'.repeat(sizes[place]!), at);
+        }
+        // A result that a later one of the same run replaced: never sent, never named.
+        if (run === 0) await document(earlier.id, 1, 'result', 'Replaced', '# Old\n', now);
+      }
+      await start({ workflow: 'from-issue', issueKey }).expect(201);
+
+      const { changeDocuments } = (await claimTurn()).body;
+
+      const titles = (documents: Array<{ title: string }>) => documents.map(({ title }) => title);
+      expect(titles(changeDocuments.documents)).toEqual(
+        [0, 1, 3, 4, 5, 6, 7, 8, 9].map((place) => `Document ${place}`),
+      );
+      expect(changeDocuments.documents.map((sent: { markdown: string }) => sent.markdown.length)).toEqual(
+        [0, 1, 3, 4, 5, 6, 7, 8, 9].map((place) => sizes[place]),
+      );
+      expect(titles(changeDocuments.omitted)).toEqual(['Document 2', 'Document 10', 'Document 11']);
+      expect(changeDocuments.omitted[0]).not.toHaveProperty('markdown');
     });
   });
 

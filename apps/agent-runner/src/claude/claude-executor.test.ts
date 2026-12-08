@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1142,6 +1142,41 @@ describe('Claude executor in the runner loop', () => {
     expect(seen[0]!.prompt).toMatch(
       /Notes from the person who started this run[^\n]*\n+Build on feat\/PROJ-1-exports\./,
     );
+  });
+
+  it('writes the documents of the change’s earlier runs beside the task source, and no directory without any', async () => {
+    const earlier = {
+      workflowTitle: 'PRD writer',
+      runName: 'PROJ-7',
+      kind: 'result' as const,
+      version: 2,
+      title: 'Orders export PRD',
+      submittedAt: '2026-10-09T08:00:00.000Z',
+    };
+    const found: Array<Record<string, string> | null> = [];
+    const transcript = (cwd: string) => {
+      const dir = join(cwd, '.change-documents');
+      found.push(
+        existsSync(dir)
+          ? Object.fromEntries(readdirSync(dir).map((name) => [name, readFileSync(join(dir, name), 'utf8')]))
+          : null,
+      );
+      return [];
+    };
+    const withDocuments = assignment({
+      changeDocuments: { documents: [{ ...earlier, markdown: '# Orders export\n' }], omitted: [] },
+    });
+
+    const first = runTurn(withDocuments, { propose: [proposal], transcript });
+    await expect(first.done).resolves.toBe('completed');
+    const second = runTurn(assignment(), { propose: [proposal], transcript });
+    await expect(second.done).resolves.toBe('completed');
+
+    expect(found[0]).toMatchObject({ '01-result-v2-orders-export-prd.md': '# Orders export\n' });
+    expect(found[0]!['INDEX.md']).toContain('01-result-v2-orders-export-prd.md: result document "Orders export PRD"');
+    expect(first.seen[0]!.prompt).toContain(join(first.seen[0]!.options.cwd!, '.change-documents'));
+    expect(found[1]).toBeNull();
+    expect(second.seen[0]!.prompt).not.toContain('.change-documents');
   });
 
   describe('base branches in the scope phase', () => {
