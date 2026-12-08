@@ -56,7 +56,7 @@ export function isPartialResult(status: string, failureCode?: string | null): bo
 export function statusLabel(
   status: string,
   phase?: string,
-  workflow?: RunWorkflow,
+  workflow?: Pick<RunWorkflow, 'labels'>,
   failureCode?: string | null,
 ): string {
   if (isPartialResult(status, failureCode)) return 'Partial result';
@@ -70,7 +70,7 @@ export function statusLabel(
  * as written, or null where it chose none. Callers keep the default wording for null, and never re-case
  * or pluralise a label.
  */
-export function workflowLabels(workflow: RunWorkflow | undefined): {
+export function workflowLabels(workflow: Pick<RunWorkflow, 'labels'> | undefined): {
   proposal: string | null;
   candidates: string | null;
   result: string | null;
@@ -80,7 +80,9 @@ export function workflowLabels(workflow: RunWorkflow | undefined): {
 }
 
 /** What a run is called: its title, else its issue, else, while it has neither, its workflow. */
-export function runName(run: Pick<AgentRun, 'displayTitle' | 'issueKey' | 'workflow'>): string {
+export function runName(
+  run: Pick<AgentRun, 'displayTitle' | 'issueKey'> & { workflow: Pick<RunWorkflow, 'title'> },
+): string {
   return run.displayTitle ?? run.issueKey ?? run.workflow.title;
 }
 

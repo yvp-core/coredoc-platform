@@ -612,6 +612,17 @@ export class CloudAgentTurnService {
         });
         if (open) return rejected(taken);
         const earlierRuns = await tx.cloudAgentRun.count({ where: { workspaceId, jiraIssueId: issue.issueId } });
+        const ofIssue = await tx.cloudAgentRun.findFirst({
+          where: { workspaceId, jiraIssueId: issue.issueId },
+          select: { changeId: true },
+        });
+        if (ofIssue) {
+          // The whole change moves, so a re-run stays with its original and the issue keeps one change.
+          // A raw update: `@updatedAt` would move the time the consultant page shows as a run's last change.
+          await tx.$executeRaw`
+            UPDATE cloud_agent_runs SET change_id = ${ofIssue.changeId}::uuid
+            WHERE workspace_id = ${workspaceId}::uuid AND change_id = ${run.changeId}::uuid`;
+        }
         const at = this.now();
         const settings = await tx.agentRunSettings.findUnique({ where: { workspaceId } });
         await tx.cloudAgentRun.update({

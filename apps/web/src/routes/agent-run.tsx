@@ -43,7 +43,7 @@ import { type ActivityDrawer, RunActivityDrawer } from '@/features/agent-runs/Ru
 import { RunConsultants } from '@/features/agent-runs/RunConsultants';
 import { RunConversation } from '@/features/agent-runs/RunConversation';
 import { askForRunNotifications } from '@/features/agent-runs/RunNotifications';
-import { ArtifactCards, StageRail } from '@/features/agent-runs/RunRail';
+import { ArtifactCards, ChangeCard, StageRail } from '@/features/agent-runs/RunRail';
 import type { AgentRun, AgentRunDetail } from '@/features/agent-runs/types';
 import { hasAdminAccess } from '@/lib/roles';
 
@@ -400,6 +400,7 @@ function RunPage({
             onJump={jump}
           />
           <ArtifactCards run={run} specs={proposals} activity={activity.data} onOpen={setDrawer} />
+          <ChangeCard slug={slug} run={run} />
           {run.workflow.repositories === 'none' && <RunConsultants wsId={wsId} run={run} canManage={canManage} />}
           <RunDetails run={run} />
         </aside>

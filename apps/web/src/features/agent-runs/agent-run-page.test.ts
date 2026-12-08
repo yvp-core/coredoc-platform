@@ -30,6 +30,7 @@ function run(overrides: Partial<AgentRunDetail> = {}): AgentRunDetail {
     trigger: 'manual',
     startedBy: 'u1',
     previousRunId: null,
+    changeId: 'c1',
     runOwner: { userId: 'u1', email: null },
     scopeQuestionsPolicy: 'pause',
     implementQuestionsPolicy: 'pause',

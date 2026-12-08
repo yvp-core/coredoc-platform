@@ -5,7 +5,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request, { type Response } from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DeliveryKind,
   PhaseGate,
@@ -806,6 +806,130 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
     const { body: again } = await act(first.id, 'rerun').expect(201);
 
     expect(again).toMatchObject({ issueKey, input: { link: LINK }, previousRunId: first.id });
+  });
+
+  describe('the change a run belongs to', () => {
+    it('is shared by the runs of one issue, and not with a run of another issue', async () => {
+      const issueKey = newIssue();
+      const { body: first } = await start({ workflow: 'from-issue', issueKey }).expect(201);
+      await fail(await claimTurn()).expect(200);
+
+      const { body: second } = await start({ workflow: 'from-issue', issueKey }).expect(201);
+      const { body: other } = await start({ workflow: 'from-issue', issueKey: newIssue() }).expect(201);
+
+      expect(second.changeId).toBe(first.changeId);
+      expect(other.changeId).not.toBe(first.changeId);
+      expect((await detail(first.id)).changeRuns.map((run: { id: string }) => run.id)).toEqual([second.id]);
+      expect(await detail(other.id)).toMatchObject({ changeRuns: [], changeDocuments: [] });
+    });
+
+    it('is shared by a run without an issue and its re-run, and not with another such run', async () => {
+      const { body: first } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+      await fail(await claimTurn()).expect(200);
+
+      const { body: again } = await act(first.id, 'rerun').expect(201);
+      const { body: apart } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+
+      expect(again.changeId).toBe(first.changeId);
+      expect(apart.changeId).not.toBe(first.changeId);
+    });
+
+    it('moves a run that attaches an issue, and the run it repeats, into the change of that issue’s runs, with their documents', async () => {
+      const issueKey = newIssue();
+      const { body: ofIssue } = await start({ workflow: 'from-issue', issueKey, displayTitle: 'First pass' }).expect(
+        201,
+      );
+      const find = await claimTurn();
+      expect((await turnCall(find, 'propose-scope', PROPOSAL).expect(200)).body.accepted).toBe(true);
+      await complete(find).expect(200);
+      await act(ofIssue.id, 'specs/1/accept').expect(200);
+      const report = await claimTurn();
+      const result = { summary: 'Reported.', documentMarkdown: '# Report\n', documentTitle: 'Report' };
+      expect((await turnCall(report, 'submit-result', result).expect(200)).body.accepted).toBe(true);
+      await complete(report).expect(200);
+      await vi.waitFor(async () => {
+        await sweep.tick();
+        expect((await detail(ofIssue.id)).status).toBe('done');
+      });
+      const { body: apart } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+      await fail(await claimTurn()).expect(200);
+      const { body: original } = await start({ workflow: 'from-link', input: { link: LINK } }).expect(201);
+      await fail(await claimTurn()).expect(200);
+      const { body: rerun } = await act(original.id, 'rerun').expect(201);
+      // A run of another workspace that carries the same change id.
+      const elsewhere = await prisma.workspace.create({ data: { name: `cari-${RUN}-b`, slug: `cari-${RUN}-b` } });
+      await prisma.cloudAgentRun.create({
+        data: {
+          ...(await prisma.cloudAgentRun.findUniqueOrThrow({
+            where: { id: ofIssue.id },
+            select: {
+              changeId: true,
+              trigger: true,
+              runOwnerId: true,
+              status: true,
+              phase: true,
+              scopeQuestionsPolicy: true,
+              scopeAcceptancePolicy: true,
+              workflow: true,
+              maxSpendUsd: true,
+              maxActiveSeconds: true,
+              waitingLimitSeconds: true,
+              maxTurnDurationSeconds: true,
+              maxRepositories: true,
+            },
+          })),
+          workspaceId: elsewhere.id,
+          jiraIssueId: `${RUN}-elsewhere`,
+          issueKey: 'ELSE-1',
+          runOrdinal: 1,
+          branch: 'coredoc/ELSE-1',
+          workflowShape: FROM_ISSUE as never,
+          sessionIds: {},
+        },
+      });
+      const untouched = await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: original.id } });
+
+      const turn = await claimTurn();
+      expect((await turnCall(turn, 'attach-issue', { issueKey }).expect(200)).body.accepted).toBe(true);
+
+      const attached = await detail(rerun.id);
+      expect(attached.changeId).toBe(ofIssue.changeId);
+      expect((await detail(original.id)).changeId).toBe(ofIssue.changeId);
+      expect((await detail(apart.id)).changeId).toBe(apart.changeId);
+      const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
+      expect([...attached.changeRuns].sort(byId)).toEqual(
+        [
+          {
+            id: ofIssue.id,
+            issueKey,
+            displayTitle: 'First pass',
+            workflow: { title: 'Issue to proposal' },
+            status: 'done',
+            failureCode: null,
+            createdAt: now.toISOString(),
+          },
+          {
+            id: original.id,
+            issueKey: null,
+            displayTitle: null,
+            workflow: { title: 'Link to proposal' },
+            status: 'failed',
+            failureCode: 'agent_error',
+            createdAt: now.toISOString(),
+          },
+        ].sort(byId),
+      );
+      expect([...attached.changeDocuments].sort((a, b) => a.version - b.version)).toEqual([
+        { runId: ofIssue.id, version: 1, kind: 'spec', title: 'Proposal', submittedAt: now.toISOString() },
+        { runId: ofIssue.id, version: 2, kind: 'result', title: 'Report', submittedAt: now.toISOString() },
+      ]);
+      // The run's own documents are not repeated, and moving a run does not count as a change to it.
+      expect((await detail(ofIssue.id)).changeDocuments).toEqual([]);
+      expect((await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: original.id } })).updatedAt).toEqual(
+        untouched.updatedAt,
+      );
+      await prisma.workspace.delete({ where: { id: elsewhere.id } });
+    });
   });
 
   it('lets jira_create_issue calls made at the same time create two issues between them, each recorded', async () => {

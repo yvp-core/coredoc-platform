@@ -1747,6 +1747,9 @@ model CloudAgentRun {
   trigger                String    @db.VarChar(16)
   startedBy              String?   @map("started_by") @db.VarChar(256)
   previousRunId          String?   @map("previous_run_id") @db.Uuid
+  /// Groups the runs of one piece of work: the runs of one issue, a re-run and its original, and
+  /// every run of a change whose run attached an issue that had runs. A new change unless creation names one.
+  changeId               String    @default(dbgenerated("gen_random_uuid()")) @map("change_id") @db.Uuid
   /// The member the run acts as; removal is detected at runtime (`run_owner_removed`).
   runOwnerId             String    @map("run_owner_id") @db.VarChar(256)
   status                 String    @db.VarChar(32)
@@ -1814,6 +1817,7 @@ model CloudAgentRun {
   @@unique([workspaceId, id])
   @@index([workspaceId, createdAt])
   @@index([workspaceId, jiraIssueId])
+  @@index([workspaceId, changeId])
   @@map("cloud_agent_runs")
 }
 

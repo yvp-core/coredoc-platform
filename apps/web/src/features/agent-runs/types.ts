@@ -101,6 +101,8 @@ export interface AgentRun {
   trigger: 'jira_label' | 'jira_status' | 'manual' | 'rerun';
   startedBy: string | null;
   previousRunId: string | null;
+  /** Shared by the runs of one piece of work: those of one issue, and a re-run and its original. */
+  changeId: string;
   runOwner: { userId: string; email: string | null };
   scopeQuestionsPolicy: QuestionsPolicy;
   implementQuestionsPolicy: QuestionsPolicy;
@@ -276,12 +278,36 @@ export interface AgentRunResultDocument {
   submittedAt: string;
 }
 
+/** Another run of the same change, with what names it and its documents. */
+export interface AgentRunChangeRun {
+  id: string;
+  issueKey: string | null;
+  displayTitle: string | null;
+  workflow: Pick<RunWorkflow, 'title' | 'labels'>;
+  status: RunStatus;
+  failureCode: string | null;
+  createdAt: string;
+}
+
+/** An accepted proposal (`spec`) or a result document of another run of the change, without its text. */
+export interface AgentRunChangeDocument {
+  runId: string;
+  version: number;
+  kind: 'spec' | 'result';
+  title: string;
+  submittedAt: string;
+}
+
 export interface AgentRunDetail extends AgentRun {
   /** The issue on the Jira connector's site; null when the connector has no site URL. */
   issueUrl: string | null;
   latestSpec: AgentRunSpec | null;
   /** Oldest first, without their text: the result-documents route has it. */
   resultDocuments?: AgentRunResultDocument[];
+  /** The other runs of the run's change, newest first. */
+  changeRuns?: AgentRunChangeRun[];
+  /** Those runs' documents, newest first; each opens on its own run's page. */
+  changeDocuments?: AgentRunChangeDocument[];
   /** Members whose role is consultant, assigned to this run; only they of the consultants see it. */
   consultants: RunConsultant[];
   repositories: RunRepository[];

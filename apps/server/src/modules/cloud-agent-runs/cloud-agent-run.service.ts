@@ -55,6 +55,8 @@ const PENDING_TURN_STATES = [TurnState.Queued, TurnState.Claimed];
 /** Transactions under the creation lock wait for other creators, never for outside calls. */
 const CREATION_TRANSACTION = { maxWait: 5_000, timeout: 10_000 };
 
+const CHANGE_RUNS_CAP = 50;
+
 type RunWithTurn = CloudAgentRun & { turns: CloudAgentRunTurn[] };
 
 export interface TriggeredIssue {
@@ -134,7 +136,8 @@ export class CloudAgentRunService {
     const runId = await this.createLocked(workspaceId, previous.issueKey, async (tx) => {
       const current = await tx.cloudAgentRun.findUniqueOrThrow({
         where: { id: previous.id },
-        select: { status: true },
+        // The change as it is under the lock: an attach may have moved it since the read above.
+        select: { status: true, changeId: true },
       });
       if (!isTerminalRunStatus(current.status)) {
         throw cloudAgentRunError(
@@ -156,6 +159,7 @@ export class CloudAgentRunService {
         startedBy: actorId,
         runOwnerId: actorId,
         previousRunId: previous.id,
+        changeId: current.changeId,
         workflow,
         scopeQuestionsPolicy: fromColumn(QuestionsPolicy, previous.scopeQuestionsPolicy),
         implementQuestionsPolicy: fromColumn(QuestionsPolicy, previous.implementQuestionsPolicy),
@@ -258,6 +262,7 @@ export class CloudAgentRunService {
     });
     if (!run) throw runNotFound();
     const questions = await this.questions.forRun(workspaceId, run.id);
+    const changeRuns = await this.changeRuns(run);
     return {
       ...this.project(run, await this.memberEmails(workspaceId, [run.runOwnerId])),
       issueUrl: await this.issueUrl(run),
@@ -270,10 +275,38 @@ export class CloudAgentRunService {
       jiraOutcome: run.jiraOutcome,
       latestSpec: await this.scope.latest(workspaceId, run.id, viewerRole),
       resultDocuments: await this.scope.resultDocuments(workspaceId, run.id),
+      changeRuns,
+      // Of the other runs only: the run's own are `latestSpec` and `resultDocuments`.
+      changeDocuments: await this.scope.documentsOf(
+        workspaceId,
+        changeRuns.map((other) => other.id),
+      ),
       consultants: await assignedConsultants(this.prisma, workspaceId, run.id),
       openQuestion: questions.find((question) => question.state === QuestionState.Open) ?? null,
       questions,
     };
+  }
+
+  /** The other runs of the run's change, newest first, with what names each of them and its documents. */
+  private async changeRuns(run: CloudAgentRun) {
+    const rows = await this.prisma.cloudAgentRun.findMany({
+      where: { workspaceId: run.workspaceId, changeId: run.changeId, id: { not: run.id } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: CHANGE_RUNS_CAP,
+      select: {
+        id: true,
+        issueKey: true,
+        displayTitle: true,
+        workflowShape: true,
+        status: true,
+        failureCode: true,
+        createdAt: true,
+      },
+    });
+    return rows.map(({ workflowShape, createdAt, ...row }) => {
+      const { title, labels } = workflowOf({ workflowShape });
+      return { ...row, workflow: { title, labels }, createdAt: createdAt.toISOString() };
+    });
   }
 
   private async issueUrl(run: CloudAgentRun): Promise<string | null> {
@@ -658,6 +691,7 @@ export class CloudAgentRunService {
       trigger: run.trigger,
       startedBy: run.startedBy,
       previousRunId: run.previousRunId,
+      changeId: run.changeId,
       runOwner: { userId: run.runOwnerId, email: emails.get(run.runOwnerId) ?? null },
       scopeQuestionsPolicy: run.scopeQuestionsPolicy,
       implementQuestionsPolicy: run.implementQuestionsPolicy,

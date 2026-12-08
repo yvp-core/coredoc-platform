@@ -663,6 +663,52 @@ describe('agent runs routes', () => {
     expect(await screen.findByRole('link', { name: 'Previous run' })).toBeInTheDocument();
   });
 
+  it('lists the other runs of the change with links to their documents, and nothing for a run alone in its change', async () => {
+    detail = run({
+      changeRuns: [
+        {
+          id: RERUN_ID,
+          issueKey: 'PROJ-7',
+          displayTitle: 'First pass',
+          workflow: { title: 'Requirements', labels: { proposal: 'PRD' } },
+          status: 'done',
+          failureCode: null,
+          createdAt: '2026-10-09T09:00:00.000Z',
+        },
+      ],
+      changeDocuments: [
+        { runId: RERUN_ID, version: 3, kind: 'result', title: 'Notes', submittedAt: '2026-10-09T10:00:00.000Z' },
+        { runId: RERUN_ID, version: 2, kind: 'spec', title: 'Exports', submittedAt: '2026-10-09T09:30:00.000Z' },
+      ],
+    });
+    const { unmount } = render(
+      <RouterProvider
+        router={createAppRouter({ history: createMemoryHistory({ initialEntries: [`/w/acme/agent-runs/${RUN_ID}`] }) })}
+      />,
+    );
+
+    const card = await screen.findByRole('region', { name: 'Other runs of this change' });
+    expect(within(card).getByRole('link', { name: 'First pass' })).toHaveAttribute(
+      'href',
+      `/w/acme/agent-runs/${RERUN_ID}`,
+    );
+    expect(within(card).getByText('Requirements · Done')).toBeInTheDocument();
+    expect(within(card).getByRole('link', { name: 'PRD v2 · Exports' })).toHaveAttribute(
+      'href',
+      `/w/acme/agent-runs/${RERUN_ID}?spec=2`,
+    );
+    expect(within(card).getByRole('link', { name: 'Result v3 · Notes' })).toHaveAttribute(
+      'href',
+      `/w/acme/agent-runs/${RERUN_ID}?result=3`,
+    );
+
+    unmount();
+    detail = run({ changeRuns: [], changeDocuments: [] });
+    mount(`/w/acme/agent-runs/${RUN_ID}`);
+    await screen.findByRole('heading', { name: 'PROJ-7' });
+    expect(screen.queryByRole('region', { name: 'Other runs of this change' })).not.toBeInTheDocument();
+  });
+
   it('offers no re-run while the run is active', async () => {
     mount(`/w/acme/agent-runs/${RUN_ID}`);
     expect(await screen.findByRole('heading', { name: 'PROJ-7' })).toBeInTheDocument();
