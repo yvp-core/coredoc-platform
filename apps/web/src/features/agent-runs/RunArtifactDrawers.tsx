@@ -342,7 +342,12 @@ export function IntentDrawer({
       <IntentRows slug={slug} label="Read by the agent" refs={intent.read} showAuthority={false} />
       <IntentRows slug={slug} label="Proposed" refs={intent.proposed} showAuthority />
       {intent.proposed.length > 0 && (
-        <Link to="/w/$slug/intent" params={{ slug }} className="mt-1 text-[13px] text-blue hover:underline">
+        <Link
+          to="/w/$slug/intent"
+          params={{ slug }}
+          search={{ run: run.id }}
+          className="mt-1 text-[13px] text-blue hover:underline"
+        >
           Open Intent review
         </Link>
       )}

@@ -190,7 +190,7 @@ export function ArtifactCards({
       sub: result.title,
       drawer: { kind: 'result' } as const,
     },
-    turns.length > 0 && {
+    (turns.length > 0 || intent.proposed.length > 0) && {
       key: 'intent',
       icon: LightbulbIcon,
       tone: 'intent' as const,

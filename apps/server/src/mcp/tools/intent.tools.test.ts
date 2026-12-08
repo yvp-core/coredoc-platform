@@ -269,6 +269,8 @@ describe('intent tools — gate matrix', () => {
       WORKSPACE_ID,
       { id: 'token_creator', role: 'service_token' },
       PROPOSAL,
+      // No turn: this token belongs to no agent run.
+      undefined,
     );
   });
 

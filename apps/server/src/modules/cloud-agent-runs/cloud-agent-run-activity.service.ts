@@ -19,11 +19,6 @@ interface ActivityRow {
   count: number;
 }
 
-interface IntentIdRow {
-  name: string;
-  id: string;
-}
-
 /** Each list is capped; a run that read more shows the first ones it read. */
 const MAX_INTENT_REFS = 100;
 
@@ -125,24 +120,30 @@ export class CloudAgentRunActivityService {
     };
   }
 
-  /** A proposed item is not also listed as read. */
+  /**
+   * Proposed comes from the items' `run` source, which outlives the run's events; read is still
+   * the events. A proposed item is not also listed as read.
+   */
   private async intentRefs(workspaceId: string, runId: string): Promise<{ read: IntentRef[]; proposed: IntentRef[] }> {
-    const rows = await this.prisma.$queryRaw<IntentIdRow[]>`
-      SELECT e.payload->>'name' AS name, ids.id
+    const sources = await this.prisma.intentItemSource.findMany({
+      where: { workspaceId, kind: 'run', ref: runId, item: visibleItems() },
+      select: { itemId: true },
+      orderBy: { id: 'asc' },
+      take: MAX_INTENT_REFS,
+    });
+    const proposed = new Set(sources.map((source) => source.itemId));
+    const rows = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT ids.id
       FROM cloud_agent_run_events e
       CROSS JOIN LATERAL jsonb_array_elements_text(
         CASE WHEN jsonb_typeof(e.payload->'intentIds') = 'array' THEN e.payload->'intentIds' ELSE '[]'::jsonb END
       ) WITH ORDINALITY AS ids(id, n)
       WHERE e.run_id = ${runId}::uuid AND e.workspace_id = ${workspaceId}::uuid AND e.type = 'tool'
-        AND e.payload->>'name' IN ('get_intent_context', 'intent_propose')
+        AND e.payload->>'name' = 'get_intent_context'
       ORDER BY e.seq, ids.n`;
-    const proposed = new Set<string>();
     const read = new Set<string>();
     for (const row of rows) {
-      if (row.name === 'intent_propose' && proposed.size < MAX_INTENT_REFS) proposed.add(row.id);
-    }
-    for (const row of rows) {
-      if (row.name === 'get_intent_context' && !proposed.has(row.id) && read.size < MAX_INTENT_REFS) read.add(row.id);
+      if (!proposed.has(row.id) && read.size < MAX_INTENT_REFS) read.add(row.id);
     }
     if (proposed.size === 0 && read.size === 0) return { read: [], proposed: [] };
 

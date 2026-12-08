@@ -658,7 +658,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs (PostgreSQL integration)',
       });
     });
 
-    it('serves the intent items the agent read and proposed, from the ids its intent calls reported', async () => {
+    it('serves the intent items the agent read, from its calls, and proposed, from their run source', async () => {
       await enable();
       const token = await mintRunnerToken('runner-intent');
       await drainQueue(token);
@@ -693,9 +693,11 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs (PostgreSQL integration)',
         events: [
           call('get_intent_context', [`br-car-readable-${RUN}`, `br-car-json-${RUN}`, `br-car-deleted-${RUN}`]),
           call('get_intent_context', [`br-car-root-${RUN}`, `br-car-readable-${RUN}`]),
-          call('intent_propose', [`br-car-json-${RUN}`]),
         ],
       }).expect(200);
+      await prisma.intentItemSource.create({
+        data: { workspaceId, itemId: `br-car-json-${RUN}`, kind: 'run', ref: run.id, localId: 'proposed' },
+      });
       const activityOf = async () =>
         (await api().get(`${runsBase()}/${run.id}/activity`).set('Authorization', human(MEMBER)).expect(200)).body;
 
@@ -733,6 +735,15 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs (PostgreSQL integration)',
           },
         ],
       });
+
+      // What retention leaves of an ended run: no events and no turns.
+      await prisma.cloudAgentRunEvent.deleteMany({ where: { runId: run.id } });
+      await prisma.cloudAgentRunTurn.deleteMany({ where: { runId: run.id } });
+      await prisma.workspace.update({ where: { id: workspaceId }, data: { intentEnabled: true } });
+      const pruned = await activityOf();
+      await prisma.workspace.update({ where: { id: workspaceId }, data: { intentEnabled: false } });
+      expect(pruned.turns).toEqual([]);
+      expect(pruned.intent).toEqual({ read: [], proposed: activity.body.intent.proposed });
     });
 
     it('streams the phase’s Claude Code session transcript from the run’s latest state archive', async () => {

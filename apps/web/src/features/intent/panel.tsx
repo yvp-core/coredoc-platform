@@ -69,9 +69,18 @@ interface IntentPanelProps {
   selectedItemId: string | null;
   /** One call per change, so the tree node and the item move together. */
   onFocus: (selection: IntentTreeSelection, itemId: string | null) => void;
+  /** Opens on the list, filtered to what this agent run proposed. */
+  proposedByRunId?: string;
 }
 
-export function IntentPanel({ workspaceId: id, role, selection, selectedItemId, onFocus }: IntentPanelProps) {
+export function IntentPanel({
+  workspaceId: id,
+  role,
+  selection,
+  selectedItemId,
+  onFocus,
+  proposedByRunId,
+}: IntentPanelProps) {
   const queryClient = useQueryClient();
   const canEdit = hasIntentAccess(role);
 
@@ -79,7 +88,7 @@ export function IntentPanel({ workspaceId: id, role, selection, selectedItemId, 
   const [deliverySelection, setDeliverySelection] = useState<ReleaseSelectionItem[]>([]);
   const [expandedDomainId, setExpandedDomainId] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
-  const [centerView, setCenterView] = useState<'document' | 'list'>('document');
+  const [centerView, setCenterView] = useState<'document' | 'list'>(proposedByRunId ? 'list' : 'document');
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [onlyPending, setOnlyPending] = useState(false);
   // Opening a result or a tree node closes the results and keeps the text.
@@ -97,6 +106,7 @@ export function IntentPanel({ workspaceId: id, role, selection, selectedItemId, 
     selection,
     deliverySelection,
     onDeliverySelectionChange: setDeliverySelection,
+    proposedByRunId,
   });
 
   const treeQuery = useInfiniteQuery(intentTreeQueryOptions(id, includeArchived));

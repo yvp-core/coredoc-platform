@@ -58,7 +58,8 @@ export async function readWorkspaceDocument(prisma: PrismaService, workspaceId: 
         }),
         tx.intentItem.findMany({ where: { workspaceId }, orderBy: { id: 'asc' } }),
         tx.intentItemSource.findMany({
-          where: { workspaceId },
+          // A run id names nothing in another workspace, and an import refuses the kind.
+          where: { workspaceId, kind: { not: 'run' } },
           orderBy: [{ itemId: 'asc' }, { kind: 'asc' }, { ref: 'asc' }, { localId: 'asc' }],
         }),
         tx.intentReleaseEvent.findMany({

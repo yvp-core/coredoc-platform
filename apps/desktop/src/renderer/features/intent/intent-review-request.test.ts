@@ -370,6 +370,12 @@ describe('sharedProvenanceSource', () => {
     expect(sharedProvenanceSource([])).toEqual({ state: 'none' });
     expect(sharedProvenanceSource([[], []])).toEqual({ state: 'none' });
   });
+
+  it('never offers the agent run that proposed a candidate as what authorizes it', () => {
+    const run: IntentItemSource = { ...spec, kind: 'run', ref: 'a-run-id', localId: 'proposed' };
+    expect(sharedProvenanceSource([[spec, run], [spec]])).toEqual({ state: 'single', source: spec });
+    expect(sharedProvenanceSource([[run]])).toEqual({ state: 'none' });
+  });
 });
 
 describe('applyProvenanceSource', () => {

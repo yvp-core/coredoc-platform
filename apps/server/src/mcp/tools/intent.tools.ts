@@ -974,7 +974,8 @@ export class IntentTools {
       // masked by a state check that never looked at the body.
       const input = parseContract(ProposeIntentItemsSchema, args);
       if (!(await this.hasIntentContent(auth.workspaceId))) return notConfigured();
-      return { data: await this.propose.propose(auth.workspaceId, actorOf(auth), input), success: true };
+      const turnId = (request as AuthenticatedMcpRequest).serviceTokenTurnId;
+      return { data: await this.propose.propose(auth.workspaceId, actorOf(auth), input, turnId), success: true };
     });
   }
 

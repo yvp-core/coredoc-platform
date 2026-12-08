@@ -2297,8 +2297,24 @@ describe('agent runs routes', () => {
       expect(within(drawer).queryByRole('link', { name: 'br-gone' })).toBeNull();
       expect(within(drawer).getByRole('link', { name: 'Open Intent review' })).toHaveAttribute(
         'href',
-        '/w/acme/intent',
+        `/w/acme/intent?run=${RUN_ID}`,
       );
+    });
+
+    it('still offers the candidates of a run whose turns are gone', async () => {
+      activity = {
+        ...NO_ACTIVITY,
+        turns: [],
+        intent: {
+          read: [],
+          proposed: [ref('br-json-opt-in', 'JSON status output is opt-in', 'candidate', 'CLI · Status')],
+        },
+      };
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      fireEvent.click(await screen.findByRole('button', { name: 'Product intent: 0 items read' }));
+
+      const drawer = await screen.findByRole('dialog', { name: 'Product intent' });
+      expect(within(drawer).getByRole('link', { name: 'JSON status output is opt-in' })).toBeInTheDocument();
     });
 
     it('scrolls the conversation to a stage when it is clicked', async () => {

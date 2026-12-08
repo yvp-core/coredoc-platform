@@ -758,7 +758,11 @@ export class IntentReadService {
       authority: true,
       proposedSuccessorOfId: true,
       supersededById: true,
-      sources: { select: { ref: true, locator: true, title: true }, orderBy: { id: 'asc' } },
+      sources: {
+        where: { kind: { not: 'run' } },
+        select: { ref: true, locator: true, title: true },
+        orderBy: { id: 'asc' },
+      },
       ...IMPORT_ARRIVAL_SELECT,
     } as const;
     const base = { workspaceId, ...attachment, ...(kinds ? { kind: { in: kinds } } : {}) };
