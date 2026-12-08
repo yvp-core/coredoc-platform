@@ -1058,14 +1058,21 @@ describe('Claude executor in the runner loop', () => {
         expect(seen[0]!.prompt).not.toContain('PRD');
       });
 
-      it('fails before any session when the run has no input', async () => {
-        const turn = inputTurn({ run: { ...assignment().run, input: null }, workflow: noPrd });
-        const { done, seen } = runTurn(turn, session('draft'), { manifest: noPrdManifest });
+      it('a run without an input, started before the workflow gave up the PRD, still works from the PRD', async () => {
+        const turn = inputTurn({
+          run: { ...assignment().run, input: null },
+          workflow: noPrd,
+          prd: assignment().prd,
+        });
+        const { done, seen } = runTurn(
+          turn,
+          { ...session('draft'), propose: [{ ...proposal, repositories: [] }] },
+          { manifest: noPrdManifest },
+        );
         await expect(done).resolves.toBe('completed');
-        expect(seen).toEqual([]);
-        const outcome = api.completions[0]!.body.outcome as { kind: string; code: string; reason: string };
-        expect(outcome).toMatchObject({ kind: 'failed', code: RunFailureCode.AgentError });
-        expect(outcome.reason).toContain('takes no PRD');
+        expect(seen[0]!.prd).toBe(assignment().prd!.markdown);
+        expect(seen[0]!.input).toBeUndefined();
+        expect(seen[0]!.prompt).toContain(`The PRD is the task source: ${join(seen[0]!.options.cwd!, 'PRD.md')}.`);
       });
     });
   });

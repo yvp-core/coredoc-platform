@@ -539,6 +539,31 @@ describe('JiraClient writes for agent runs', () => {
     );
   });
 
+  it('reads the newest comments of a long discussion in one request and hands them back oldest first', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      jsonResponse({
+        startAt: 0,
+        total: 2_150,
+        comments: [
+          { id: '2150', author: { displayName: 'Alex Doe' }, created: '2026-01-03T10:00:00.000+0000' },
+          { id: '2149' },
+        ],
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const listed = await makeClient().listNewestComments('10001', 2);
+
+    expect(listed.total).toBe(2_150);
+    expect(listed.comments).toMatchObject([
+      { id: '2149', author: null, created: null },
+      { id: '2150', author: 'Alex Doe', created: '2026-01-03T10:00:00.000+0000' },
+    ]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      'https://acme.atlassian.net/rest/api/3/issue/10001/comment?startAt=0&maxResults=2&orderBy=-created',
+    ]);
+  });
+
   it('stops a long discussion at the page cap and says the listing is incomplete', async () => {
     const total = 2_150;
     vi.stubGlobal(

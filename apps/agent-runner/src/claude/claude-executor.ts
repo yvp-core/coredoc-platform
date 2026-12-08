@@ -38,7 +38,15 @@ import { deliver } from '../delivery/deliver.js';
 import { failedOutcome as failed, reportingFailures, TurnFailure } from '../turn-failure.js';
 import { serverDriveFiles } from './drive-files.js';
 import { classifyModelFailure } from './model-failure.js';
-import { implementPrompt, inputDocument, RESULT_FILE, runPreamble, scopePrompt, startsFromInput } from './prompts.js';
+import {
+  implementPrompt,
+  inputDocument,
+  RESULT_FILE,
+  runPreamble,
+  scopePrompt,
+  startsFromInput,
+  takesPrd,
+} from './prompts.js';
 import { QuestionBridge } from './question-bridge.js';
 import { FILE_TRANSFER_TOOLS, RUN_CONTROL_SERVER, type RunControlState, runControlServer } from './run-control.js';
 import { sessionEnvironment } from './session-environment.js';
@@ -957,16 +965,10 @@ function spendOf(result: SessionOutcome['result'], turn: TurnAssignment): TurnRe
 /**
  * PRD.md, or INPUT.md for a run that started from an input and has no issue, so no PRD, yet.
  * A run with a `longtext` field keeps INPUT.md beside its PRD: the prompt points at the file for that value.
- * A workflow that takes no PRD gets INPUT.md alone, also once the run has an issue.
+ * A turn that takes no PRD gets INPUT.md alone, also once the run has an issue.
  */
 async function writeTaskSource(turn: TurnAssignment, work: string): Promise<string> {
-  if (turn.workflow.prd === false && turn.run.input === null) {
-    throw new TurnFailure(
-      RunFailureCode.AgentError,
-      `Workflow "${turn.workflow.id}" takes no PRD, and this run has no input to start from.`,
-    );
-  }
-  const inputOnly = turn.prd === null || turn.workflow.prd === false;
+  const inputOnly = turn.prd === null || !takesPrd(turn);
   const longtext = turn.workflow.input?.fields.some((field) => field.type === 'longtext');
   if (turn.run.input !== null && (inputOnly || longtext)) {
     const inputPath = join(work, 'INPUT.md');

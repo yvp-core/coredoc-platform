@@ -204,6 +204,23 @@ describe('prompts of a run started from an input', () => {
       for (const text of [prompt, preamble]) expect(text).not.toContain('PRD');
     });
 
+    it('a run without an input reads as a run of a workflow that takes the PRD', () => {
+      const base = assignment();
+      const withoutInput = (prd: false | undefined) =>
+        assignment({
+          turn: { ...base.turn, kind: 'draft' },
+          run: { ...base.run, issueKey: 'PROJ-7', input: null },
+          workflow: { ...workflow, ...(prd === false ? { prd } : {}) },
+        });
+      expect(scopePrompt(withoutInput(false), PRD, SPEC_SCOPE, null, true)).toBe(
+        scopePrompt(withoutInput(undefined), PRD, SPEC_SCOPE, null, true),
+      );
+      expect(runPreamble(withoutInput(false))).toBe(runPreamble(withoutInput(undefined)));
+      expect(scopePrompt(withoutInput(false), PRD, SPEC_SCOPE, null, true)).toContain(
+        `The PRD is the task source: ${PRD}.`,
+      );
+    });
+
     it('reads as for any run started from an input while it has no issue', () => {
       expect(scopePrompt(noPrdTurn(null), INPUT, SPEC_SCOPE, null, true)).toBe(
         scopePrompt(inputTurn(), INPUT, SPEC_SCOPE, null, true),

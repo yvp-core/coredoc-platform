@@ -260,7 +260,7 @@ export function runControlServer(
   );
   const fetchDriveFile = tool(
     'fetch_drive_file',
-    'Read a Drive file as text (a Google Doc as Markdown, a stored text file as it is, 2 MiB at most) and write it unchanged to an absolute path inside the run’s directories. It answers with the file’s facts, not its content.',
+    'Read a Drive file as text (a Google Doc as Markdown, a stored text file as it is, 2 MiB at most) and write it unchanged to an absolute path inside the run’s directories. A file over 1 MiB can be fetched but not stored back. It answers with the file’s facts, not its content.',
     {
       fileId: DRIVE_ID,
       path: LOCAL_PATH.describe('Absolute; missing directories are created, an existing file is overwritten'),

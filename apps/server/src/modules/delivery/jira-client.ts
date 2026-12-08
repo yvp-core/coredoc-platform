@@ -123,6 +123,19 @@ export function normalizeJiraBaseUrl(value: string): string {
   return normalized;
 }
 
+function toComment(comment: Record<string, unknown>): JiraComment[] {
+  if (typeof comment.id !== 'string') return [];
+  const author = asRecord(comment.author).displayName;
+  return [
+    {
+      id: comment.id,
+      body: comment.body,
+      author: typeof author === 'string' && author ? author : null,
+      created: typeof comment.created === 'string' ? comment.created : null,
+    },
+  ];
+}
+
 export class JiraClient {
   private readonly baseUrl: string;
   private readonly authHeader: string;
@@ -272,16 +285,7 @@ export class JiraClient {
         await this.request(`/rest/api/3/issue/${encodeURIComponent(issueIdOrKey)}/comment?${query}`),
       );
       const comments = (Array.isArray(res.comments) ? res.comments : []).map(asRecord);
-      for (const comment of comments) {
-        if (typeof comment.id !== 'string') continue;
-        const author = asRecord(comment.author).displayName;
-        out.push({
-          id: comment.id,
-          body: comment.body,
-          author: typeof author === 'string' && author ? author : null,
-          created: typeof comment.created === 'string' ? comment.created : null,
-        });
-      }
+      out.push(...comments.flatMap(toComment));
       startAt += comments.length;
       const total = nonNegativeInteger(res.total);
       if (comments.length === 0 || (total === null ? comments.length < PAGE_SIZE : startAt >= total)) {
@@ -289,6 +293,14 @@ export class JiraClient {
       }
     }
     return { comments: out, complete: false };
+  }
+
+  /** The newest `limit` comments in one request, oldest first; `total` counts every comment of the issue. */
+  async listNewestComments(issueIdOrKey: string, limit: number): Promise<{ comments: JiraComment[]; total: number }> {
+    const query = new URLSearchParams({ startAt: '0', maxResults: String(limit), orderBy: '-created' });
+    const res = asRecord(await this.request(`/rest/api/3/issue/${encodeURIComponent(issueIdOrKey)}/comment?${query}`));
+    const comments = (Array.isArray(res.comments) ? res.comments : []).map(asRecord).flatMap(toComment).reverse();
+    return { comments, total: nonNegativeInteger(res.total) ?? comments.length };
   }
 
   async listTransitions(issueIdOrKey: string): Promise<JiraTransition[]> {

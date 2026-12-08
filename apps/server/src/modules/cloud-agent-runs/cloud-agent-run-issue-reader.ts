@@ -177,7 +177,11 @@ export class CloudAgentRunIssueReader {
     const extras = [
       ...(!childText && epicChildren.length ? [childLines(epicChildren)] : []),
       ...(options.comments
-        ? [commentsSection(await this.withRetries(() => connector.client.listComments(String(issue.id))))]
+        ? [
+            commentsSection(
+              await this.withRetries(() => connector.client.listNewestComments(String(issue.id), MAX_ISSUE_COMMENTS)),
+            ),
+          ]
         : []),
     ];
     const document = buildPrdDocument({
@@ -392,12 +396,12 @@ function childLines(children: PrdIssue[]): string {
   return ['## Child issues', 'Their descriptions are left out.', lines.join('\n')].join('\n\n');
 }
 
-/** Oldest first. When the limits cut the list, the newest comments are the ones kept. */
-function commentsSection(listed: { comments: JiraComment[]; complete: boolean }): string {
+/** Oldest first; `listed` holds the newest comments, and the character limit drops the oldest of those. */
+function commentsSection(listed: { comments: JiraComment[]; total: number }): string {
   if (!listed.comments.length) return '## Comments\n\n(The issue has no comments.)';
   const kept: string[] = [];
   let chars = 0;
-  for (const comment of listed.comments.slice(-MAX_ISSUE_COMMENTS).reverse()) {
+  for (const comment of [...listed.comments].reverse()) {
     const heading = `### ${comment.author ?? 'Unknown author'}, ${comment.created ?? 'date unknown'}`;
     const body = adfToMarkdown(comment.body) || '(The comment is empty.)';
     const room = MAX_ISSUE_COMMENT_CHARS - chars;
@@ -408,16 +412,10 @@ function commentsSection(listed: { comments: JiraComment[]; complete: boolean })
     chars += body.length;
     if (chars >= MAX_ISSUE_COMMENT_CHARS) break;
   }
-  const left = listed.comments.length - kept.length;
-  const cut = [
-    ...(left > 0
-      ? [`the newest ${kept.length} of ${listed.comments.length} read; the ${left} older are left out`]
-      : []),
-    ...(listed.complete
-      ? []
-      : [`Jira holds newer comments beyond the first ${listed.comments.length}, which were not read`]),
-  ];
-  return [`## Comments${cut.length ? ` (${cut.join('; ')})` : ''}`, ...kept].join('\n\n');
+  const total = Math.max(listed.total, listed.comments.length);
+  const left = total - kept.length;
+  const note = left > 0 ? ` (the newest ${kept.length} of ${total}; the ${left} older are left out)` : '';
+  return [`## Comments${note}`, ...kept].join('\n\n');
 }
 
 function toPrdIssue(issue: Record<string, unknown>): PrdIssue {

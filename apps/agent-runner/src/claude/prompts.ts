@@ -24,9 +24,12 @@ function runSubject(turn: TurnAssignment): string {
   return turn.run.issueKey ? `Jira issue ${turn.run.issueKey}` : 'this run';
 }
 
-/** A workflow with `prd: false` works from its input alone: no prompt names a PRD. */
-function takesPrd(turn: TurnAssignment): boolean {
-  return turn.workflow.prd !== false;
+/**
+ * A workflow with `prd: false` works from its input alone: no PRD is written and no prompt names one.
+ * A run without an input, started before its workflow gave up the PRD, still works from the PRD.
+ */
+export function takesPrd(turn: TurnAssignment): boolean {
+  return turn.workflow.prd !== false || turn.run.input === null;
 }
 
 /** Kept to its line: a line break inside a value would otherwise start a line of the prompt. */

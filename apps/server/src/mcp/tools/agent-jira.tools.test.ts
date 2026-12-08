@@ -57,8 +57,8 @@ const startingTurn = (run: Record<string, unknown> = {}, kind = 'draft') => ({
 interface Faults {
   /** Runs in place of Jira's answer to a create, after Jira has taken the request. */
   jiraAnswer?: (call: number) => Promise<void> | void;
-  /** The comments Jira lists for any issue. */
-  comments?: { comments: Array<Record<string, unknown>>; complete: boolean };
+  /** Every comment of any issue, oldest first. */
+  comments?: Array<Record<string, unknown>>;
   /** The transactions that fail, counted from 1; a create opens one to count the call and one to record it. */
   failingTransactions?: number[];
 }
@@ -69,9 +69,10 @@ function tools(turn: unknown = null, faults: Faults = {}) {
   const commentReads: string[] = [];
   const created: unknown[] = [];
   const client = {
-    listComments: async (idOrKey: string) => {
+    listNewestComments: async (idOrKey: string, limit: number) => {
       commentReads.push(idOrKey);
-      return faults.comments ?? { comments: [], complete: true };
+      const all = faults.comments ?? [];
+      return { comments: all.slice(-limit), total: all.length };
     },
     createIssue: async (...args: unknown[]) => {
       created.push(args);
@@ -235,13 +236,10 @@ describe('agent Jira tools', () => {
   });
 
   it('jira_get_issue with comments: true adds the comments oldest first, each with its author and date', async () => {
-    const comments = {
-      complete: true,
-      comments: [
-        { id: '1', body: adf('First thought.'), author: 'Alex Doe', created: '2026-01-02T10:00:00.000+0000' },
-        { id: '2', body: adf('Second thought.'), author: null, created: null },
-      ],
-    };
+    const comments = [
+      { id: '1', body: adf('First thought.'), author: 'Alex Doe', created: '2026-01-02T10:00:00.000+0000' },
+      { id: '2', body: adf('Second thought.'), author: null, created: null },
+    ];
     const { tools: jira, commentReads } = tools(null, { comments });
     const result = await jira.jiraGetIssue({ key: 'PROJ-2', comments: true }, {} as never, agentTurn());
     expect(text(result)).toContain(
@@ -261,31 +259,29 @@ describe('agent Jira tools', () => {
   });
 
   it('jira_get_issue keeps the newest comments within its limits and says what it left out', async () => {
-    const many = (count: number, body: string) => ({
-      complete: true,
-      comments: Array.from({ length: count }, (_, index) => ({
+    const many = (count: number, body: string) =>
+      Array.from({ length: count }, (_, index) => ({
         id: String(index + 1),
         body: adf(`${body} ${index + 1}`),
         author: 'Alex Doe',
         created: `day ${index + 1}`,
-      })),
-    });
+      }));
     const read = async (comments: Faults['comments']) =>
       text(
         await tools(null, { comments }).tools.jiraGetIssue({ key: 'PROJ-2', comments: true }, {} as never, agentTurn()),
       );
 
-    const numerous = await read(many(60, 'Note'));
-    expect(numerous).toContain('## Comments (the newest 50 of 60 read; the 10 older are left out)');
-    expect(numerous).not.toContain('Alex Doe, day 10\n');
-    expect(numerous.indexOf('Alex Doe, day 11\n')).toBeLessThan(numerous.indexOf('Alex Doe, day 60\n'));
+    const numerous = await read(many(2_500, 'Note'));
+    expect(numerous).toContain('## Comments (the newest 50 of 2500; the 2450 older are left out)');
+    expect(numerous).not.toContain('Alex Doe, day 2450\n');
+    expect(numerous.indexOf('Alex Doe, day 2451\n')).toBeGreaterThan(-1);
+    expect(numerous.indexOf('Alex Doe, day 2451\n')).toBeLessThan(numerous.indexOf('Alex Doe, day 2500\n'));
 
     const long = await read(many(3, 'x'.repeat(30_000)));
-    expect(long).toContain('## Comments (the newest 1 of 3 read; the 2 older are left out)');
+    expect(long).toContain('## Comments (the newest 1 of 3; the 2 older are left out)');
     expect(long).toContain('Alex Doe, day 3');
 
-    const unfinished = await read({ ...many(2, 'Note'), complete: false });
-    expect(unfinished).toContain('## Comments (Jira holds newer comments beyond the first 2, which were not read)');
+    expect(await read(many(50, 'Note'))).toContain('## Comments\n\n### Alex Doe, day 1\n');
   });
 
   it('jira_get_issue refuses an issue outside the connector’s projects', async () => {

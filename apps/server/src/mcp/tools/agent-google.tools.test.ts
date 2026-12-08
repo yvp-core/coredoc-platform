@@ -514,6 +514,28 @@ describe('agent Google tools', () => {
     expect(uploads[1]!.body).not.toContain('"parents"');
   });
 
+  it('two overlapping store_file calls for a new name end in one file, the second replacing it', async () => {
+    const { tools, sent } = fakeGoogle();
+    const store = async (content: string) =>
+      JSON.parse(
+        body(
+          await tools.storeFile(
+            { name: 'data.json', parentId: 'folder', mimeType: 'application/json', content },
+            {} as never,
+            turn(),
+          ),
+        ),
+      ) as { id: string; replaced: boolean };
+
+    const [first, second] = await Promise.all([store('{"version":1}'), store('{"version":2}')]);
+    const third = await store('{"version":3}');
+
+    expect(first.replaced).toBe(false);
+    expect(second).toMatchObject({ id: first.id, replaced: true });
+    expect(third).toMatchObject({ id: first.id, replaced: true });
+    expect(sent.filter(({ method, url }) => method === 'POST' && url.pathname.startsWith('/upload/'))).toHaveLength(1);
+  });
+
   it.each([
     [
       'a file of that name a person made',

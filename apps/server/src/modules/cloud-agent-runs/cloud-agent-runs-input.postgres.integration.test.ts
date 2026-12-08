@@ -20,7 +20,7 @@ import { ControlPlaneService } from '../../database/control-plane.service.js';
 import { buildPrismaAdapter } from '../../database/create-prisma-client.js';
 import { encrypt } from '../../database/encryption.js';
 import { PrismaService } from '../../database/prisma.service.js';
-import { PrismaClient } from '../../generated/prisma/client.js';
+import { Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import { McpAuthKind } from '../../mcp/mcp-auth-context.js';
 import { AgentJiraTools } from '../../mcp/tools/agent-jira.tools.js';
 import { GITHUB_CLIENT_FACTORY } from '../delivery/github-importer.service.js';
@@ -501,6 +501,19 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
       prd: null,
     });
     expect(jira.reads).toBeGreaterThan(reads);
+  });
+
+  it('sends the PRD to a run without an input whose workflow gave up the PRD after it started', async () => {
+    const issueKey = newIssue();
+    const { body: run } = await start({ workflow: 'input-only', issueKey, input: { link: LINK } }).expect(201);
+    // As a run started from the issue alone, before the workflow set `prd: false`.
+    await prisma.cloudAgentRun.update({ where: { id: run.id }, data: { input: Prisma.DbNull } });
+
+    expect((await claimTurn()).body).toMatchObject({
+      run: { id: run.id, issueKey, input: null },
+      workflow: { id: 'input-only', prd: false },
+      prd: { markdown: expect.stringContaining('A proposal to write.') },
+    });
   });
 
   it('refuses to start a workflow that takes no PRD from an issue alone', async () => {

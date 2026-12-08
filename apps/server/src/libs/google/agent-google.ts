@@ -153,6 +153,8 @@ function multipart(metadata: unknown, mediaType: string, content: string): { bod
 export class AgentGoogle {
   private readonly config: AgentGoogleConfig | undefined;
   private readonly fetch: GoogleFetch | undefined;
+  /** The last store in flight per folder and name; an entry is removed when nothing waits behind it. */
+  private readonly storing = new Map<string, Promise<void>>();
 
   constructor(
     @Optional() @Inject(CONNECTORS_CONFIG) readonly connectors: ConnectorsConfig = configFromEnv().connectors,
@@ -305,8 +307,35 @@ export class AgentGoogle {
   /**
    * A stored file under a name that is kept unique in its folder: created when the folder holds none of that
    * name, replaced in place, keeping its id, when it holds exactly one that an agent run created.
+   *
+   * Stores of one name in one folder run one after another: two that overlapped would both find no file and
+   * both create one, and every later store of that name would be refused. The queue lives in this process, so
+   * it does not cover a server that runs as several instances.
    */
   async storeFile(
+    parent: DriveFile,
+    name: string,
+    mimeType: string,
+    content: string,
+  ): Promise<{ file: DriveFile; replaced: boolean }> {
+    // A file id holds no slash, so the key cannot be read as another folder and name.
+    const key = `${parent.id}/${name}`;
+    const stored = (this.storing.get(key) ?? Promise.resolve()).then(() =>
+      this.storeUnqueued(parent, name, mimeType, content),
+    );
+    const settled = stored.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.storing.set(key, settled);
+    try {
+      return await stored;
+    } finally {
+      if (this.storing.get(key) === settled) this.storing.delete(key);
+    }
+  }
+
+  private async storeUnqueued(
     parent: DriveFile,
     name: string,
     mimeType: string,
