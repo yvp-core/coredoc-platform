@@ -6,7 +6,13 @@ import { oneOfField, stringField } from '../../common/validators/field.js';
 import { IntentReleaseTrigger } from '../../generated/prisma/client.js';
 
 export const ConnectRepoSchema = z.object({
-  repoKey: stringField('repoKey', { notEmpty: true }),
+  /**
+   * The graph key a parsed artifact carries. Optional: a repository connected without a parse
+   * (the web app) omits it, and the server derives it from the durable key — `intentRepoKey`,
+   * else `repoName` — so a later push whose `repos[].key ?? repos[].name` is that same string
+   * lands on this row. `gitUrl` is then required and must be a clone URL.
+   */
+  repoKey: stringField('repoKey', { notEmpty: true }).optional(),
   repoName: stringField('repoName', { notEmpty: true }),
   gitUrl: stringField('gitUrl').optional(),
   repoType: stringField('repoType').optional(),
