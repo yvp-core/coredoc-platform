@@ -28,3 +28,14 @@ describe('sessionEnvironment model credential', () => {
     expect(env.ANTHROPIC_API_KEY).toBeUndefined();
   });
 });
+
+describe('sessionEnvironment passthrough', () => {
+  it('passes the auto-compact window through as set, and leaves it out when unset', () => {
+    const env = sessionEnvironment({
+      ...base,
+      hostEnv: { ...base.hostEnv, CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' },
+    });
+    expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('400000');
+    expect(sessionEnvironment(base)).not.toHaveProperty('CLAUDE_CODE_AUTO_COMPACT_WINDOW');
+  });
+});

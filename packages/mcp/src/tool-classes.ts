@@ -75,6 +75,7 @@ export const COREDOC_TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   jira_create_child_issue: ToolAccess.Write,
   jira_create_issue: ToolAccess.Write,
   jira_update_issue: ToolAccess.Write,
+  store_file: ToolAccess.Write,
   trash_file: ToolAccess.Write,
   update_doc: ToolAccess.Write,
   update_values: ToolAccess.Write,

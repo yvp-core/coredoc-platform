@@ -36,10 +36,19 @@ import type { RunnerApiClient } from '../runner-api.js';
 import { type TurnExecutor, type TurnIO, type TurnResult, TurnAbandoned } from '../runner.js';
 import { deliver } from '../delivery/deliver.js';
 import { failedOutcome as failed, reportingFailures, TurnFailure } from '../turn-failure.js';
+import { serverDriveFiles } from './drive-files.js';
 import { classifyModelFailure } from './model-failure.js';
-import { implementPrompt, inputDocument, RESULT_FILE, runPreamble, scopePrompt, startsFromInput } from './prompts.js';
+import {
+  implementPrompt,
+  inputDocument,
+  RESULT_FILE,
+  runPreamble,
+  scopePrompt,
+  startsFromInput,
+  takesPrd,
+} from './prompts.js';
 import { QuestionBridge } from './question-bridge.js';
-import { RUN_CONTROL_SERVER, type RunControlState, runControlServer } from './run-control.js';
+import { FILE_TRANSFER_TOOLS, RUN_CONTROL_SERVER, type RunControlState, runControlServer } from './run-control.js';
 import { sessionEnvironment } from './session-environment.js';
 import { SessionEvents } from './session-events.js';
 import { extractStateArchive, packStateArchive } from './state-archive.js';
@@ -706,7 +715,10 @@ export class ClaudeExecutor implements TurnExecutor {
     const preToolUse: HookCallback = async (input) => {
       if (input.hook_event_name !== 'PreToolUse') return {};
       // A subagent's run-control call would end or redirect the turn the main agent owns.
-      if (input.agent_id && input.tool_name.startsWith(`mcp__${RUN_CONTROL_SERVER}__`)) {
+      const runControlTool = input.tool_name.startsWith(`mcp__${RUN_CONTROL_SERVER}__`)
+        ? input.tool_name.slice(`mcp__${RUN_CONTROL_SERVER}__`.length)
+        : null;
+      if (input.agent_id && runControlTool !== null && !FILE_TRANSFER_TOOLS.includes(runControlTool)) {
         return {
           hookSpecificOutput: {
             hookEventName: 'PreToolUse',
@@ -746,6 +758,17 @@ export class ClaudeExecutor implements TurnExecutor {
         },
       };
     };
+    // The session's Google tools and the runner's file transfers answer to the same grant and the same token.
+    control.driveFiles =
+      turn.mcp && workflow.tools.google.includes(ToolAccess.Read)
+        ? serverDriveFiles({
+            url: `${this.options.api.resolve(turn.mcp.path)}?toolset=agent-google`,
+            token: turn.mcp.token,
+            roots: [paths.work, paths.state, paths.tmp],
+            write: workflow.tools.google.includes(ToolAccess.Write),
+            timeoutMs: MCP_TOOL_TIMEOUT_MS,
+          })
+        : undefined;
     const mcpServers: Options['mcpServers'] = {
       [RUN_CONTROL_SERVER]: runControlServer(io, control, phase.gate, entrySkill),
     };
@@ -942,13 +965,15 @@ function spendOf(result: SessionOutcome['result'], turn: TurnAssignment): TurnRe
 /**
  * PRD.md, or INPUT.md for a run that started from an input and has no issue, so no PRD, yet.
  * A run with a `longtext` field keeps INPUT.md beside its PRD: the prompt points at the file for that value.
+ * A turn that takes no PRD gets INPUT.md alone, also once the run has an issue.
  */
 async function writeTaskSource(turn: TurnAssignment, work: string): Promise<string> {
+  const inputOnly = turn.prd === null || !takesPrd(turn);
   const longtext = turn.workflow.input?.fields.some((field) => field.type === 'longtext');
-  if (turn.run.input !== null && (turn.prd === null || longtext)) {
+  if (turn.run.input !== null && (inputOnly || longtext)) {
     const inputPath = join(work, 'INPUT.md');
     await writeFile(inputPath, inputDocument(turn), 'utf8');
-    if (turn.prd === null) return inputPath;
+    if (inputOnly) return inputPath;
   }
   const prdPath = join(work, 'PRD.md');
   await writeFile(prdPath, turn.prd?.markdown ?? '(The server sent no PRD.)\n', 'utf8');

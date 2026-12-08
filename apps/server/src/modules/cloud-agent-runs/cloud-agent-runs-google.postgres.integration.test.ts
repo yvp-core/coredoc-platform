@@ -85,6 +85,7 @@ const GOOGLE_CALLS: Array<[string, Record<string, unknown>]> = [
   ['get_file_metadata', { fileId: 'spec' }],
   ['read_file_content', { fileId: 'spec' }],
   ['create_file', { name: 'Notes', parentId: 'spec', mimeType: 'text/plain', content: 'x' }],
+  ['store_file', { name: 'data.json', parentId: 'spec', mimeType: 'application/json', content: '{}' }],
   ['trash_file', { fileId: 'spec' }],
   ['get_spreadsheet', { spreadsheetId: 'spec' }],
   ['get_values', { spreadsheetId: 'spec', range: 'A1:B2' }],
