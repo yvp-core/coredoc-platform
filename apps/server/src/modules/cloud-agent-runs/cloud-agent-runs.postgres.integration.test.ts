@@ -35,6 +35,7 @@ import { cloudAgentRunsCoreProviders, CLOUD_AGENT_RUNS_CLOCK } from './cloud-age
 import {
   advertiseWorkflows,
   advertising,
+  DEFAULT_WORKFLOW,
   FakeJira,
   InMemoryArchiveStore,
   paragraphDoc,
@@ -498,6 +499,37 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs (PostgreSQL integration)',
 
     await drainQueue(token);
     expect(await tokenRow()).toMatchObject({ lastAction: 'claim', refusal: null, refusalDetail: null });
+  });
+
+  it('a runner that only announces itself gives the workspace its workflows without claiming', async () => {
+    await enable();
+    const token = await mintRunnerToken('runner-announcing');
+    const offered = async () =>
+      (
+        (await api().get(`${runsBase()}/workflows`).set('Authorization', human(ADMIN)).expect(200)).body
+          .workflows as Array<{ id: string }>
+      ).map((workflow) => workflow.id);
+    expect(await offered()).not.toContain('flow-record');
+    await start(nextIssueKey()).expect(201);
+
+    const versions = advertising({ runner: '0.0.2-test' }, [
+      DEFAULT_WORKFLOW,
+      { ...DEFAULT_WORKFLOW, id: 'flow-record', title: 'Flow recording' },
+    ]);
+    await api()
+      .post(`${runnerBase()}/startup-check`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ protocolVersion: RUNNER_PROTOCOL_VERSION, versions })
+      .expect(200, { recorded: true });
+
+    expect(await offered()).toContain('flow-record');
+    expect((await settingsTokens()).find((row) => row.name === 'runner-announcing')).toMatchObject({
+      lastAction: 'startup_check',
+      refusal: null,
+      refusalDetail: null,
+    });
+    const waiting = await api().get(`${runnerBase()}/queue`).set('Authorization', `Bearer ${token}`).expect(200);
+    expect(waiting.body).toEqual({ queued: 1 });
   });
 
   it('the /me agent-runs flag is on while enabled, stays on for a workspace with runs, and is off otherwise', async () => {

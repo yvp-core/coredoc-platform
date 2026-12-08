@@ -973,6 +973,7 @@ them set. It still checks that Claude Code starts and logs the result.
 | `COREDOC_RUNNER_SCRATCH` | no | `/scratch` (image) | The scratch volume. |
 | `COREDOC_RUNNER_POLL_SECONDS` | no | `5` | Seconds an idle runner waits between claims. |
 | `COREDOC_RUNNER_ONCE` | no | | `1` makes the runner exit after one turn, for one Job per turn ([§10](#10-sizing)). With no turn to claim for 5 minutes it exits too, so a runner started for a turn another runner took does not hold a node. |
+| `COREDOC_RUNNER_ANNOUNCE` | no | | `1` makes the runner report its versions and workflows after the start-up check and exit without claiming a turn: a job to run after deploying a new image where no runner waits between turns ([§10](#10-sizing)). |
 | `COREDOC_WORKFLOWS_PLUGIN_PATH` | no | `/opt/coredoc-workflows` (image) | The pinned `coredoc-workflows` plugin in the image. The secret scan runs its `bin/coredoc-workflows` and the runner reports its version, whatever the manifest loads into the session; without a manifest it is also the session's only plugin. A missing plugin or launcher there is a start-up problem (§6). |
 | `COREDOC_RUNNER_MANIFEST` | no | `/etc/coredoc/agent-runner.json` | The runner manifest (§3.1). A missing file means the defaults. |
 | `ANTHROPIC_API_KEY` | yes | | The dedicated model key (§2.1). |
@@ -1126,6 +1127,24 @@ spec:
   secretTargetRef:
     - { parameter: token, name: coredoc-agent-runner, key: COREDOC_RUNNER_TOKEN }
 ```
+
+#### A new image's workflows, before the first turn
+
+The server learns a runner's versions and workflows from the runner's claims.
+With no runner between turns, a new image is unknown until a turn starts one:
+a workflow the image added is not offered yet, and one it changed is offered in
+its old shape.
+
+Run the new image once with `COREDOC_RUNNER_ANNOUNCE=1` after each deploy, as a
+post-deploy Job with the same environment and Secret as the runner. It runs the
+start-up check (§6), reports the image's versions and workflows, and exits
+without claiming: `0` when it reported, `1` when the check failed, which
+settings then show as for any runner. It takes no turn, so it needs neither the
+runner's memory nor its node, only a writable `/scratch` for the check. Its
+report replaces what the token last advertised, as a claim does.
+
+It needs the server at this version or later: an older server refuses the
+report, and the Job fails.
 
 ## 11. Limitations and risks
 
