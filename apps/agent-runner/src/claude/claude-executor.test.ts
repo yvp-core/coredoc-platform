@@ -504,14 +504,22 @@ describe('Claude executor in the runner loop', () => {
 
   it('refuses run-control calls from a subagent without ending the turn', async () => {
     const { done, seen } = runTurn(assignment(), {
-      subagentCalls: ['mcp__agent_run__propose_scope', 'mcp__agent_run__read_repo', 'Read'],
+      subagentCalls: [
+        'mcp__agent_run__propose_scope',
+        'mcp__agent_run__read_repo',
+        'Read',
+        'mcp__agent_run__fetch_drive_file',
+        'mcp__agent_run__store_drive_file',
+      ],
       propose: [proposal],
     });
     await expect(done).resolves.toBe('completed');
-    const [propose, read, ordinary] = seen[0]!.subagentDenials;
+    const [propose, read, ordinary, fetch, store] = seen[0]!.subagentDenials;
     expect(propose).toMatch(/Only the main agent may call run-control tools/);
     expect(read).toMatch(/Only the main agent/);
     expect(ordinary).toBeUndefined();
+    // File transfers neither end nor redirect the turn.
+    expect([fetch, store]).toEqual([undefined, undefined]);
     // The main session's proposal still goes through after the refusals.
     expect(api.proposals).toHaveLength(1);
   });
@@ -572,9 +580,14 @@ describe('Claude executor in the runner loop', () => {
     });
 
     it.each([
-      { grant: ['read'], google: true },
-      { grant: [], google: false },
-    ])('google tools $grant gives the google server: $google', async ({ grant, google }) => {
+      { grant: ['read', 'write'], google: true, transfers: ['fetch_drive_file', 'store_drive_file'] },
+      { grant: ['read'], google: true, transfers: ['fetch_drive_file'] },
+      { grant: [], google: false, transfers: [] },
+    ])('google tools $grant gives the google server: $google, and the file transfers $transfers', async ({
+      grant,
+      google,
+      transfers,
+    }) => {
       const manifest = resolveManifest(
         JSON.stringify({
           version: 1,
@@ -586,10 +599,11 @@ describe('Claude executor in the runner loop', () => {
       );
       const { done, seen } = runTurn(
         assignment(),
-        { ...acmeInit, skills: ['acme-agent-run:scope'], propose: [proposal] },
+        { ...acmeInit, skills: ['acme-agent-run:scope'], listTools: true, propose: [proposal] },
         { manifest },
       );
       await expect(done).resolves.toBe('completed');
+      expect(seen[0]!.tools.filter((name) => name.endsWith('_drive_file'))).toEqual(transfers);
       const servers = seen[0]!.options.mcpServers!;
       if (google) {
         expect(servers.google).toMatchObject({
@@ -1054,6 +1068,50 @@ describe('Claude executor in the runner loop', () => {
       expect(seen[0]!.input).toContain('## Details (details)\n\n> Exports first.\n> # Then invoices\n');
       expect(seen[0]!.prompt).toContain(`read it in ${join(seen[0]!.options.cwd!, 'INPUT.md')} under the heading`);
       expect(seen[0]!.prompt).not.toContain('Then invoices');
+    });
+
+    describe('of a workflow that takes no PRD', () => {
+      const noPrd = { ...workflow, prd: false as const };
+      const noPrdManifest = { workflows: [{ ...manifest.workflows[0]!, prd: false as const }] };
+
+      it('writes only INPUT.md and names it as the task source after the issue is attached', async () => {
+        const turn = inputTurn({
+          turn: { ...assignment().turn, kind: 'record' },
+          run: { ...assignment().run, input: { link: 'https://example.com/a' } },
+          workflow: noPrd,
+          // Even a PRD the server sent is not written.
+          prd: assignment().prd,
+        });
+        const { done, seen } = runTurn(
+          turn,
+          { ...session('record'), submit: { summary: 'Recorded.' } },
+          { manifest: noPrdManifest },
+        );
+        await expect(done).resolves.toBe('completed');
+        expect(seen[0]!.prd).toBeUndefined();
+        expect(seen[0]!.input).toContain('- Source link (link): https://example.com/a');
+        expect(seen[0]!.prompt).toContain(
+          `The input this run was started with is the task source: ${join(seen[0]!.options.cwd!, 'INPUT.md')}.`,
+        );
+        expect(seen[0]!.prompt).not.toContain('PRD');
+      });
+
+      it('a run without an input, started before the workflow gave up the PRD, still works from the PRD', async () => {
+        const turn = inputTurn({
+          run: { ...assignment().run, input: null },
+          workflow: noPrd,
+          prd: assignment().prd,
+        });
+        const { done, seen } = runTurn(
+          turn,
+          { ...session('draft'), propose: [{ ...proposal, repositories: [] }] },
+          { manifest: noPrdManifest },
+        );
+        await expect(done).resolves.toBe('completed');
+        expect(seen[0]!.prd).toBe(assignment().prd!.markdown);
+        expect(seen[0]!.input).toBeUndefined();
+        expect(seen[0]!.prompt).toContain(`The PRD is the task source: ${join(seen[0]!.options.cwd!, 'PRD.md')}.`);
+      });
     });
   });
 

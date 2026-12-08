@@ -37,6 +37,7 @@
     "jira_create_child_issue",
     "jira_create_issue",
     "jira_update_issue",
+    "store_file",
     "submit_session_feedback",
     "trash_file",
     "update_doc",

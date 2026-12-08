@@ -146,6 +146,7 @@ const WorkflowSchema = z.strictObject({
   input: z
     .strictObject({ fields: z.array(z.strictObject(WORKFLOW_INPUT_FIELD)).min(1).max(MAX_WORKFLOW_INPUT_FIELDS) })
     .optional(),
+  prd: z.literal(false).optional(),
 });
 
 const ManifestV2Schema = z.strictObject({
@@ -179,6 +180,8 @@ export interface ResolvedWorkflow {
   labels?: WorkflowLabels;
   /** What a run of the workflow takes at start in place of an issue. */
   input?: WorkflowInput;
+  /** `false`: the input stays the only task source once the run has an issue. */
+  prd?: false;
 }
 
 export interface ResolvedManifest {
@@ -245,6 +248,9 @@ function workflowProblems(id: string, workflow: z.infer<typeof WorkflowSchema>):
   }
   if (inputFields.filter((field) => field.title).length > 1) {
     problems.push(`${id}: at most one input field can be the title`);
+  }
+  if (workflow.prd === false && !workflow.input) {
+    problems.push(`${id}: a workflow that takes no PRD must take an input`);
   }
   if (workflow.input && workflow.repositories !== RepositoryMode.None) {
     problems.push(`${id}: a workflow that takes an input cannot use repositories yet`);
@@ -313,5 +319,6 @@ export function workflowShape(workflow: ResolvedWorkflow): WorkflowShape {
     })),
     ...(workflow.labels ? { labels: workflow.labels } : {}),
     ...(workflow.input ? { input: workflow.input } : {}),
+    ...(workflow.prd === false ? { prd: false as const } : {}),
   };
 }

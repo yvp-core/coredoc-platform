@@ -15,12 +15,13 @@
  * exercised. The HTTP surface is covered by the repos controller's own tests.
  */
 import '../../config/load-env.js';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ControlPlaneService } from '../../database/control-plane.service.js';
 import { buildPrismaAdapter } from '../../database/create-prisma-client.js';
 import type { PrismaService } from '../../database/prisma.service.js';
 import { PrismaClient } from '../../generated/prisma/client.js';
+import { resolveGithubRepository } from '../../libs/github/github-repository.js';
 import type { ConnectRepoInput } from './repos.contract.js';
 import type { UpdateRepoInput } from './repos.contract.js';
 import { graphRepoHashOf } from './repo-intent-identity.js';
@@ -132,6 +133,87 @@ describe.skipIf(!TEST_DATABASE_URL)('repo durable identity (PostgreSQL integrati
     expect(stored).not.toBeNull();
     expect(stored?.normalizedGitRemote).toBe(expected);
     expect(stored?.intentRepoKey).toBe(name);
+  });
+
+  describe('a repository connected without a parse', () => {
+    const rows = (name: string) => prisma.workspaceRepo.findMany({ where: { workspaceId, repoName: name } });
+
+    it('gets the graph key a parse of that name would mint, and is usable by an agent run', async () => {
+      const name = repoName('by-hand');
+      const connected = await service.connectRepo(workspaceId, {
+        repoName: name,
+        gitUrl: `git@github.com:acme/${name}.git`,
+      });
+
+      expect(connected).toMatchObject({
+        repoKey: graphRepoHashOf(name),
+        intentRepoKey: name,
+        normalizedGitRemote: `github.com/acme/${name}`,
+        lastPushedAt: null,
+      });
+      const connector = { id: 'c1', baseUrl: null, config: {}, credentialsEncrypted: 'sealed' };
+      expect(resolveGithubRepository(connected!, [connector])).toMatchObject({
+        status: 'resolved',
+        cloneUrl: `https://github.com/acme/${name}.git`,
+      });
+    });
+
+    it('is the row a later CLI sync of the same repository lands on', async () => {
+      const name = repoName('then-pushed');
+      await service.connectRepo(workspaceId, { repoName: name, gitUrl: `https://github.com/acme/${name}` });
+
+      // What `syncRepo` does: POST with the parsed repo id, and on "already
+      // connected" a PATCH of the mutable fields and the durable key.
+      const fromCli = { repoKey: graphRepoHashOf(name), repoName: name, repoType: 'backend', intentRepoKey: name };
+      await expect(service.connectRepo(workspaceId, fromCli)).rejects.toBeInstanceOf(ConflictException);
+      await service.updateRepo(workspaceId, fromCli.repoKey, { repoType: 'backend', intentRepoKey: name });
+
+      expect(await rows(name)).toMatchObject([
+        {
+          repoKey: fromCli.repoKey,
+          intentRepoKey: name,
+          repoType: 'backend',
+          gitUrl: `https://github.com/acme/${name}`,
+        },
+      ]);
+    });
+
+    it('takes its graph key from an explicit durable key, not the display name', async () => {
+      const name = repoName('keyed-by-hand');
+      const durableKey = `github.com/acme/${name}`;
+      const connected = await service.connectRepo(workspaceId, {
+        repoName: name,
+        intentRepoKey: durableKey,
+        gitUrl: `https://github.com/acme/${name}.git`,
+      });
+      expect(connected).toMatchObject({ repoKey: graphRepoHashOf(durableKey), intentRepoKey: durableKey });
+    });
+
+    it.each([
+      ['no git URL', undefined],
+      ['a blank git URL', '   '],
+      ['a remote that is not a clone URL', 'file:///srv/git/orders'],
+    ])('is refused with %s, and nothing is connected', async (_case, gitUrl) => {
+      const name = repoName('no-remote');
+      await expect(service.connectRepo(workspaceId, { repoName: name, gitUrl })).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(await rows(name)).toEqual([]);
+    });
+
+    it('is refused when the name is already connected, under this key or another', async () => {
+      const name = repoName('twice');
+      const gitUrl = `https://github.com/acme/${name}`;
+      await service.connectRepo(workspaceId, { repoName: name, gitUrl });
+
+      await expect(service.connectRepo(workspaceId, { repoName: name, gitUrl })).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      await expect(
+        service.connectRepo(workspaceId, { repoName: name, gitUrl, intentRepoKey: `${name}-other` }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(await rows(name)).toHaveLength(1);
+    });
   });
 
   it('fills a legacy NULL intent key through PATCH, without a disconnect', async () => {

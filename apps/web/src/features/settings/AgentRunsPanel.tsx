@@ -787,7 +787,7 @@ function RepositoriesSection({ repositories }: { repositories: RepositoryEligibi
     <section aria-label="Repositories" className="flex flex-col gap-2">
       <h3 className="text-[13.5px] font-medium text-ink-1">Repositories</h3>
       {repositories.length === 0 ? (
-        <EmptyNote>No repositories pushed to this workspace yet.</EmptyNote>
+        <EmptyNote>No repositories connected to this workspace yet. Connect one on the Repositories page.</EmptyNote>
       ) : (
         <Table minWidth={520}>
           <thead>

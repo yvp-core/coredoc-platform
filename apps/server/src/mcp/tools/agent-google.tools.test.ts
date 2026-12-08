@@ -8,6 +8,8 @@ const DRIVE = 'drive-0001';
 const WORKSPACE = 'ws-google';
 const DOC_TYPE = 'application/vnd.google-apps.document';
 
+const AGENT_MARK = { coredocAgentRun: 'true' };
+
 /** What Google holds: files by id, each in some drive. */
 const FILES: Record<string, Record<string, unknown>> = {
   spec: { id: 'spec', name: 'Spec', mimeType: DOC_TYPE, driveId: DRIVE, parents: ['folder'] },
@@ -21,6 +23,23 @@ const FILES: Record<string, Record<string, unknown>> = {
   dump: { id: 'dump', name: 'dump.csv', mimeType: 'text/csv', size: String(2 * 1024 * 1024 + 1), driveId: DRIVE },
   scan: { id: 'scan', name: 'scan.pdf', mimeType: 'application/pdf', size: '900', driveId: DRIVE },
   wide: { id: 'wide', name: 'History', mimeType: 'application/vnd.google-apps.spreadsheet', driveId: DRIVE },
+  byPerson: { id: 'byPerson', name: 'report.md', mimeType: 'text/markdown', driveId: DRIVE, parents: ['folder'] },
+  twiceA: {
+    id: 'twiceA',
+    name: 'twice.json',
+    mimeType: 'application/json',
+    driveId: DRIVE,
+    parents: ['folder'],
+    appProperties: AGENT_MARK,
+  },
+  twiceB: {
+    id: 'twiceB',
+    name: 'twice.json',
+    mimeType: 'application/json',
+    driveId: DRIVE,
+    parents: ['folder'],
+    appProperties: AGENT_MARK,
+  },
   agentFolder: {
     id: 'agentFolder',
     name: 'Hand-off',
@@ -84,6 +103,18 @@ function fakeGoogle({ unreachable = false } = {}) {
       const created = { ...metadata, id: `new-${Object.keys(files).length}`, driveId: DRIVE };
       files[created.id] = created;
       return json(created);
+    }
+    const replaced = /^\/upload\/drive\/v3\/files\/([^/]+)$/.exec(pathname)?.[1];
+    if (replaced && init.method === 'PATCH') {
+      return json({ ...files[replaced], modifiedTime: '2026-01-02T00:00:00.000Z' });
+    }
+    const named = /name = '([^']*)' and '([^']*)' in parents/.exec(searchParams.get('q') ?? '');
+    if (pathname === '/drive/v3/files' && named) {
+      return json({
+        files: Object.values(files).filter(
+          ({ name, parents }) => name === named[1] && (parents as string[] | undefined)?.includes(named[2]!),
+        ),
+      });
     }
     if (pathname === '/drive/v3/files') return json({ files: [files.spec] });
     if (pathname.endsWith('/comments')) return json({ comments: [{ id: 'c1', content: 'Check the rate' }] });
@@ -154,6 +185,11 @@ const TOOLS: Array<[string, (tools: AgentGoogleTools, id: string, request: never
   [
     'create_file',
     (t, id, r) => t.createFile({ name: 'Notes', parentId: id, mimeType: DOC_TYPE, content: '# Notes' }, {} as never, r),
+  ],
+  [
+    'store_file',
+    (t, id, r) =>
+      t.storeFile({ name: 'data.json', parentId: id, mimeType: 'application/json', content: '{}' }, {} as never, r),
   ],
   ['trash_file', (t, id, r) => t.trashFile({ fileId: id }, {} as never, r)],
   ['get_spreadsheet', (t, id, r) => t.getSpreadsheet({ spreadsheetId: id }, {} as never, r)],
@@ -448,6 +484,89 @@ describe('agent Google tools', () => {
     expect(upload.url.searchParams.get('uploadType')).toBe('multipart');
     expect(upload.body).toContain(`"mimeType":"${DOC_TYPE}"`);
     expect(upload.body).toContain(`Content-Type: ${mediaType}`);
+  });
+
+  it('store_file creates the file once and then replaces its content in place, keeping the id', async () => {
+    const { tools, sent } = fakeGoogle();
+    const store = async (content: string) =>
+      JSON.parse(
+        body(
+          await tools.storeFile(
+            { name: 'data.json', parentId: 'folder', mimeType: 'application/json', content },
+            {} as never,
+            turn(),
+          ),
+        ),
+      ) as { id: string; replaced: boolean; modifiedTime: string | null };
+
+    const first = await store('{"version":1}');
+    const second = await store('{"version":2}');
+
+    expect(first).toMatchObject({ name: 'data.json', mimeType: 'application/json', replaced: false });
+    expect(second).toMatchObject({ id: first.id, replaced: true, modifiedTime: '2026-01-02T00:00:00.000Z' });
+    const uploads = sent.filter(({ url }) => url.pathname.startsWith('/upload/'));
+    expect(uploads.map(({ method, url }) => `${method} ${url.pathname}`)).toEqual([
+      'POST /upload/drive/v3/files',
+      `PATCH /upload/drive/v3/files/${first.id}`,
+    ]);
+    expect(uploads[1]!.url.searchParams.get('supportsAllDrives')).toBe('true');
+    expect(uploads[1]!.body).toContain('{"version":2}');
+    expect(uploads[1]!.body).not.toContain('"parents"');
+  });
+
+  it('two overlapping store_file calls for a new name end in one file, the second replacing it', async () => {
+    const { tools, sent } = fakeGoogle();
+    const store = async (content: string) =>
+      JSON.parse(
+        body(
+          await tools.storeFile(
+            { name: 'data.json', parentId: 'folder', mimeType: 'application/json', content },
+            {} as never,
+            turn(),
+          ),
+        ),
+      ) as { id: string; replaced: boolean };
+
+    const [first, second] = await Promise.all([store('{"version":1}'), store('{"version":2}')]);
+    const third = await store('{"version":3}');
+
+    expect(first.replaced).toBe(false);
+    expect(second).toMatchObject({ id: first.id, replaced: true });
+    expect(third).toMatchObject({ id: first.id, replaced: true });
+    expect(sent.filter(({ method, url }) => method === 'POST' && url.pathname.startsWith('/upload/'))).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      'a file of that name a person made',
+      'folder',
+      'report.md',
+      'text/markdown',
+      /byPerson.*not created by an agent run/,
+    ],
+    ['several files of that name', 'folder', 'twice.json', 'application/json', /2 files named "twice.json"/],
+    ['a folder outside the shared drive', 'outsideFolder', 'data.json', 'application/json', /outside it/],
+    ['a Google type', 'folder', 'Notes', DOC_TYPE, /plain files/],
+  ])('store_file refuses %s and writes nothing', async (_case, parentId, name, mimeType, reason) => {
+    const { tools, sent } = fakeGoogle();
+
+    const result = await tools.storeFile({ name, parentId, mimeType, content: 'x' }, {} as never, turn());
+
+    expect(result.isError).toBe(true);
+    expect(body(result)).toMatch(reason);
+    expect(sent.filter(({ method }) => method !== 'GET')).toEqual([]);
+  });
+
+  it('store_file refuses content over 1 MiB and a read-only turn', async () => {
+    const { tools, sent } = fakeGoogle();
+    const args = { name: 'data.json', parentId: 'folder', mimeType: 'application/json' };
+    await expect(
+      tools.storeFile({ ...args, content: 'x'.repeat(1024 * 1024 + 1) }, {} as never, turn()),
+    ).rejects.toThrow(/1 MiB/);
+    await expect(
+      tools.storeFile({ ...args, content: '{}' }, {} as never, turn(['google:read'])),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(sent).toEqual([]);
   });
 
   it('create_file refuses content over 1 MiB', async () => {

@@ -133,7 +133,7 @@ function OverviewContent({ wsId, slug, role }: { wsId: string; slug: string; rol
             <QueryBoundary query={reposQuery}>
               {(repos) =>
                 repos.length === 0 ? (
-                  <EmptyNote>No repositories pushed to this workspace yet.</EmptyNote>
+                  <EmptyNote>No repositories connected to this workspace yet.</EmptyNote>
                 ) : (
                   <Table>
                     <thead>

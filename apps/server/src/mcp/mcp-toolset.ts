@@ -56,6 +56,7 @@ export const TOOLSET_TOOLS: Readonly<Record<McpToolset, ReadonlySet<string>>> = 
     'get_file_metadata',
     'read_file_content',
     'create_file',
+    'store_file',
     'trash_file',
     'get_spreadsheet',
     'get_values',

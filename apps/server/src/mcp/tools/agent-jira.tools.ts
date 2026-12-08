@@ -24,7 +24,14 @@ const ISSUE_KEY = z
   .string()
   .trim()
   .regex(/^[A-Za-z][A-Za-z0-9_]*-[1-9][0-9]*$/, 'an issue key such as PROJ-12');
-const GetIssueSchema = z.object({ key: ISSUE_KEY.describe('Issue key, e.g. PROJ-12') });
+const GetIssueSchema = z.object({
+  key: ISSUE_KEY.describe('Issue key, e.g. PROJ-12'),
+  children: z
+    .boolean()
+    .default(true)
+    .describe('False lists an epic’s child issues by key and summary, without their descriptions'),
+  comments: z.boolean().default(false).describe('True adds the issue’s comments'),
+});
 const SearchSchema = z
   .object({
     parent: ISSUE_KEY.optional().describe('Issues whose parent is this issue, e.g. an epic’s stories'),
@@ -281,13 +288,13 @@ export class AgentJiraTools {
     name: 'jira_get_issue',
     annotations: toolAnnotations('jira_get_issue'),
     description:
-      'Read one Jira issue of the workspace’s configured projects as markdown: summary, type, status, description, and for an epic its child issues, for a story its parent epic.',
+      'Read one Jira issue of the workspace’s configured projects as markdown: summary, type, status, description, and for an epic its child issues, for a story its parent epic. `children: false` lists an epic’s children without their descriptions; `comments: true` adds the issue’s comments (author, date, text), oldest first, the newest 50 and 50,000 characters at most.',
     parameters: GetIssueSchema,
   })
   async jiraGetIssue(args: unknown, _context: Context, request: Request) {
     const workspaceId = authorize(request);
-    const { key } = GetIssueSchema.parse(args);
-    return answer(async () => (await this.reader.readPrd(workspaceId, key)).markdown);
+    const { key, children, comments } = GetIssueSchema.parse(args);
+    return answer(async () => (await this.reader.readPrd(workspaceId, key, { children, comments })).markdown);
   }
 
   @Tool({
