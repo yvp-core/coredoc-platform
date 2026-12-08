@@ -211,15 +211,17 @@ export class CloudAgentTurnService {
 
   /**
    * A runner whose start-up check fails reports why instead of claiming;
-   * settings show the reason until its next claim clears it.
+   * settings show the reason until its next claim clears it. A report without a code is a runner
+   * announcing itself: its versions and workflows are kept as a claim's are, and nothing is refused.
    */
   async recordStartupProblem(runner: RunnerPrincipal, report: RunnerStartupProblem): Promise<void> {
     await this.refuseIncompatible(runner, report);
+    const { code } = report;
     await recordRunnerSeen(
       this.prisma,
       runner,
       RunnerSeenAction.StartupCheck,
-      { ...report, refusedReason: startupProblemText(report) },
+      { ...report, refusedReason: code ? startupProblemText({ ...report, code }) : null },
       this.now(),
     );
   }

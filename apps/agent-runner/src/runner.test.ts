@@ -8,7 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { assignment, FakeCoredocApi, TOKEN, WORKSPACE } from './fake-coredoc-api.test-support.js';
 import { RunnerApiClient, RunnerApiError } from './runner-api.js';
-import { Runner, type TurnExecutor } from './runner.js';
+import { Runner, type StartupReport, type TurnExecutor } from './runner.js';
 
 const VERSIONS = { runner: '1.1.0-test' };
 
@@ -272,6 +272,27 @@ describe('runner loop', () => {
     await started;
 
     expect(checks).toBe(3);
+  });
+
+  it('an announcing runner reports what its check found and takes no turn, also when one waits', async () => {
+    api.queue.push(assignment());
+    const announcing = (problem: StartupReport['problem']) =>
+      new Runner({
+        api: new RunnerApiClient({ baseUrl: api.baseUrl, workspaceId: WORKSPACE, token: TOKEN }),
+        executor: blockingExecutor(),
+        versions: VERSIONS,
+        startupCheck: async () => ({ versions: { ...VERSIONS, sdk: '0.3.285' }, problem }),
+      });
+
+    await expect(announcing(null).announce()).resolves.toBe(true);
+    expect(api.startupProblems).toEqual([
+      { protocolVersion: RUNNER_PROTOCOL_VERSION, versions: { ...VERSIONS, sdk: '0.3.285' } },
+    ]);
+
+    await expect(announcing({ code: RunnerStartupProblemCode.PluginMissing }).announce()).resolves.toBe(false);
+    expect(api.startupProblems[1]).toMatchObject({ code: RunnerStartupProblemCode.PluginMissing });
+    expect(api.startupProblems).toHaveLength(2);
+    expect(api.claims).toEqual([]);
   });
 
   it('a lost lease stops the turn without completing it', async () => {

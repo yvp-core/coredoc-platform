@@ -193,6 +193,20 @@ export class Runner {
     return false;
   }
 
+  /**
+   * The start-up check, then one report of what this runner is, and no claim. Run after a new image
+   * is deployed, it tells the server the image's workflows where no runner waits between turns.
+   * False when the check failed, which the check has reported.
+   */
+  async announce(): Promise<boolean> {
+    if (!(await this.checkStartup())) return false;
+    await this.options.api.reportStartupProblem({
+      protocolVersion: RUNNER_PROTOCOL_VERSION,
+      versions: this.reportedVersions(),
+    });
+    return true;
+  }
+
   async start(signal: AbortSignal): Promise<void> {
     while (!signal.aborted && !(await this.checkStartup())) {
       await sleep(this.options.startupRetryMs ?? STARTUP_RETRY_MS, signal);

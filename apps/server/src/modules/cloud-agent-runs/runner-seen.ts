@@ -1,4 +1,9 @@
-import type { RunnerStartupProblem, RunnerVersions, SubscriptionKeyStatus } from '@coredoc/core/agent-runner';
+import type {
+  RunnerStartupProblem,
+  RunnerStartupProblemCode,
+  RunnerVersions,
+  SubscriptionKeyStatus,
+} from '@coredoc/core/agent-runner';
 import { redactSecrets } from '@coredoc/core/utils';
 import type { PrismaService } from '../../database/prisma.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
@@ -122,7 +127,7 @@ export type StoredKeyStatus = Omit<SubscriptionKeyStatus, 'exhaustedSince'> & { 
  * The server's wording for the code, then the runner's detail with common
  * credential shapes masked, cut to fit `refused_reason`.
  */
-export function startupProblemText(report: RunnerStartupProblem): string {
+export function startupProblemText(report: RunnerStartupProblem & { code: RunnerStartupProblemCode }): string {
   const text = RUNNER_STARTUP_PROBLEM_TEXT[report.code];
   if (!report.detail) return text;
   const room = MAX_REFUSED_REASON - text.length - 3;

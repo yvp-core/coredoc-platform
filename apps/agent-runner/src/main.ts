@@ -246,6 +246,13 @@ async function refreshPlanUsage(keys: SubscriptionKeys): Promise<void> {
   }
 }
 
+// A job run after a deploy: the server learns this image's workflows where no runner waits between turns.
+if (process.env.COREDOC_RUNNER_ANNOUNCE === '1') {
+  const announced = await runner.announce();
+  log(announced ? `announced runner ${versions.runner}; claiming nothing` : 'not announced: the start-up check failed');
+  process.exit(announced ? 0 : 1);
+}
+
 log(`starting runner ${versions.runner}`);
 if (subscriptionKeys) {
   void refreshPlanUsage(subscriptionKeys);

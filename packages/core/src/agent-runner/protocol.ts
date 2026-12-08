@@ -361,11 +361,15 @@ export enum RunnerStartupProblemCode {
 /**
  * Sent instead of claiming while the start-up check fails; the next claim clears it. Added within
  * protocol version 1: a server without the route answers 404, which the runner ignores.
+ *
+ * Without a `code` the check passed: a runner started only to announce itself sends that, so the
+ * server learns a new image's versions and workflows before any turn. A server from before this
+ * refuses such a report (400).
  */
 export const RunnerStartupProblemSchema = z.strictObject({
   protocolVersion: z.number().int().positive(),
   versions: RunnerVersionsSchema,
-  code: z.enum(RunnerStartupProblemCode),
+  code: z.enum(RunnerStartupProblemCode).optional(),
   /** Masked by the runner for the credentials it holds; the server redacts and caps it too. */
   detail: z.string().trim().min(1).max(500).optional(),
 });
