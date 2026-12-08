@@ -115,6 +115,12 @@ creates the workspace's repo record and sets its `gitUrl` from the pushed data â
 (the delivery connector) matches PRs to this repo by that `gitUrl`, so this push must land before
 delivery connects anything.
 
+A workspace admin can also connect the repository before any push, from the web app's
+**Repositories** page, with its name and git URL. Intent keys and agent runs work from that
+record alone; code anchors and graph tools still need a parse and push. For the later push to
+attach to the same record, connect it under the key the push will use: `intent-repo-key` when
+the workflow sets one (the form's optional **Key**), otherwise `repo-name`.
+
 ## Once: set the release trigger and production branch
 
 Both settings require a **user session**, not a service token:

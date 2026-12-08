@@ -26,6 +26,26 @@ export const repoStateQueryOptions = (wsId: string, repoName: string) =>
   });
 
 /**
+ * POST /workspaces/:id/repos (repos.controller.ts `connectRepo`, admin role +
+ * `workspace:manage`) without a `repoKey`: nothing was parsed, so the server
+ * derives the graph key from `intentRepoKey`, else the name. Callers invalidate
+ * `['ws', wsId, 'repos']`.
+ */
+export function connectRepo(params: {
+  wsId: string;
+  repoName: string;
+  gitUrl: string;
+  intentRepoKey?: string;
+}): Promise<WorkspaceRepo> {
+  const { wsId, ...body } = params;
+  return request<WorkspaceRepo>(`/api/v1/workspaces/${wsId}/repos`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+/**
  * DELETE /workspaces/:id/repos/:repoId (repos.controller.ts `disconnectRepo`,
  * admin role + `workspace:manage` permission). Removes the control-plane row;
  * callers invalidate `['ws', wsId, 'repos']` and `['ws', wsId, 'config']`.

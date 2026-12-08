@@ -99,6 +99,12 @@ the runner writes with the bot's own token.
 - Every repository an agent may touch must be registered in the workspace with
   its git remote and resolve to exactly one active GitHub connector. Settings
   list each repository with its eligibility and the reason when it is not.
+- A repository does not have to be parsed to be registered: a workspace admin
+  can connect it on the web app's **Repositories** page with its name and git
+  URL, and agent runs and intent keys work from that. Code anchors and graph
+  tools need a parse and `coredoc push`; for that push to attach to the same
+  repository, connect it under the name the CLI config uses (or its
+  `repos[].key`, in the form's optional **Key**).
 - **On GitHub Enterprise Server**, list the agent-run repositories in the
   connector's **Repositories** field (`owner/name`), and set the connector's
   host to `https://<ghes-host>/api/v3`.
