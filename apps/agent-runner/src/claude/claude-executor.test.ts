@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -954,6 +955,52 @@ describe('Claude executor in the runner loop', () => {
         await runTurn(resumed, { ...session, submit: { summary: 'Reviewed.' } }, options).done;
         expect(api.results).toEqual([]);
       });
+
+      it('a gated first phase that ends on a question is told its files are kept, and finds them in the next turn', async () => {
+        api.questionState = 'open';
+        const first = phaseTurn(contractReview!, 'questions');
+        const options = { manifest, hostEnv: { PATH: `${root}:/usr/bin` } };
+        const asked = runTurn(
+          first,
+          {
+            ...acmeSession,
+            ask: [{ toolUseId: 'toolu_ask_1' }],
+            transcript: (cwd) => {
+              mkdirSync(join(cwd, 'sources'));
+              writeFileSync(join(cwd, 'sources', 'contract.txt'), 'downloaded by a subagent');
+              return [];
+            },
+          },
+          options,
+        );
+        await asked.done;
+        const preamble = (asked.seen[0]!.options.systemPrompt as { append: string }).append;
+        expect(preamble).toContain(
+          '- Files you write in the working directory are kept between the turns of this run, up to 16 MiB a file and 64 MiB in 2,000 files in all;',
+        );
+        expect(preamble).toContain('$TMPDIR is emptied when the turn ends, and a question ends the turn.');
+
+        let found: string | undefined;
+        const resumed = {
+          ...first,
+          turn: { ...first.turn, id: crypto.randomUUID(), ordinal: 2, inputText: 'Blue.' },
+          hasStateArchive: true,
+        };
+        const answered = runTurn(
+          resumed,
+          {
+            ...acmeSession,
+            transcript: (cwd) => {
+              found = readFileSync(join(cwd, 'sources', 'contract.txt'), 'utf8');
+              return [];
+            },
+          },
+          options,
+        );
+        await answered.done;
+        expect(found).toBe('downloaded by a subagent');
+        expect(answered.seen[0]!.prompt).toContain('The 1 file(s) the previous turn left in the working directory');
+      });
     });
 
     it.each([
@@ -1312,6 +1359,80 @@ describe('Claude executor in the runner loop', () => {
     expect(seen[0]!.prompt).toBe('Also cover billing exports.');
     // The proposal file of the first turn is back, though the scratch volume was wiped in between.
     expect(seen[0]!.spec).toBe(proposal.specMarkdown);
+  });
+
+  describe('files the session wrote in its working directory', () => {
+    const later = (first: TurnAssignment) =>
+      assignment({
+        turn: { ...first.turn, id: crypto.randomUUID(), ordinal: 2, inputText: 'Go on.' },
+        run: first.run,
+        hasStateArchive: true,
+      });
+
+    it.each([
+      ['ended on a question', { ask: [{ toolUseId: 'toolu_ask_1' }] }],
+      ['failed', { result: 'throw' as const }],
+    ])('are there again in the turn after one that %s, and the prompt says so', async (_case, ending) => {
+      const first = assignment();
+      await runTurn(first, {
+        ...ending,
+        transcript: (cwd) => {
+          mkdirSync(join(cwd, 'notes', 'sources'), { recursive: true });
+          writeFileSync(join(cwd, 'notes', 'sources', 'findings.md'), '# Findings\n');
+          return [];
+        },
+      }).done;
+
+      let found: string | undefined;
+      const { done, seen } = runTurn(later(first), {
+        propose: [proposal],
+        transcript: (cwd) => {
+          found = readFileSync(join(cwd, 'notes', 'sources', 'findings.md'), 'utf8');
+          return [];
+        },
+      });
+      await expect(done).resolves.toBe('completed');
+      expect(found).toBe('# Findings\n');
+      expect(seen[0]!.prompt).toBe(
+        'Go on.\n\nThe 1 file(s) the previous turn left in the working directory, outside any git checkout, are there again.',
+      );
+    });
+
+    it('give way before the archive limit fails the turn, and the next turn is told which are gone', async () => {
+      const first = assignment();
+      const options = { maxArchiveBytes: 100_000 };
+      await runTurn(
+        first,
+        {
+          propose: [proposal],
+          transcript: (cwd) => {
+            // Random, so it does not compress under the limit.
+            writeFileSync(join(cwd, 'download.bin'), randomBytes(200_000));
+            return [];
+          },
+        },
+        options,
+      ).done;
+      expect(api.completions[0]!.body.outcome).toEqual({ kind: 'ended' });
+      expect(api.uploads).toBe(1);
+
+      let found = true;
+      const { done, seen } = runTurn(
+        later(first),
+        {
+          propose: [proposal],
+          transcript: (cwd) => {
+            found = existsSync(join(cwd, 'download.bin'));
+            return [];
+          },
+        },
+        options,
+      );
+      await expect(done).resolves.toBe('completed');
+      expect(found).toBe(false);
+      expect(seen[0]!.prompt).toContain('are gone; fetch or produce them again');
+      expect(seen[0]!.prompt).toContain('- download.bin (200000 bytes)');
+    });
   });
 
   it('writes the package registry setting into the turn home before the session, never into the work tree', async () => {

@@ -227,6 +227,14 @@ const versionString = z.string().trim().min(1).max(64);
  */
 export const MAX_STATE_ARCHIVE_BYTES = 128 * 1024 * 1024;
 
+/**
+ * Budget for the working directory's files that travel in the state archive. What does not fit is
+ * left out, largest first; it never fails a turn.
+ */
+export const MAX_WORK_FILE_BYTES = 16 * 1024 * 1024;
+export const MAX_WORK_FILES_TOTAL_BYTES = 64 * 1024 * 1024;
+export const MAX_WORK_FILES = 2_000;
+
 export enum RunFailureCode {
   InvalidRepositoryLabel = 'invalid_repository_label',
   TooManyRepositories = 'too_many_repositories',
