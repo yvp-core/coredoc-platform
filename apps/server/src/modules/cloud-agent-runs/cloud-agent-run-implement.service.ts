@@ -304,7 +304,10 @@ export class CloudAgentRunImplementService {
           title: (result.documentTitle ?? run.displayTitle ?? run.issueTitle ?? workflowOf(run).title).slice(0, 200),
           summary: result.summary,
           markdown: result.documentMarkdown,
-          content: DOCUMENT_ONLY as unknown as Prisma.InputJsonObject,
+          content: {
+            ...DOCUMENT_ONLY,
+            ...(result.documentImages?.length ? { images: result.documentImages } : {}),
+          } as unknown as Prisma.InputJsonObject,
           proposedAt: at,
         },
       });

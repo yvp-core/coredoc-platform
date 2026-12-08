@@ -1,5 +1,5 @@
 import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
-import type { ProposeScope, TurnAssignment } from '@coredoc/core/agent-runner';
+import type { DocumentImage, ProposeScope, TurnAssignment } from '@coredoc/core/agent-runner';
 import { INTENT_CONFIG, type IntentConfig, configFromEnv } from '../../config/app-config.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { CloudAgentRun, CloudAgentRunSpecVersion, Prisma } from '../../generated/prisma/client.js';
@@ -72,6 +72,8 @@ export interface SpecContent {
   intentReview?: ProposedIntentReview & { subjects: IntentReviewSubject[] };
   /** Set once, by the acceptance that made them. */
   intentReviewResult?: AppliedIntentReview;
+  /** A result's document only: the images it shows, each held in object storage under the run and its hash. */
+  images?: DocumentImage[];
 }
 
 /** The content of a version that is a document and proposes nothing. */
@@ -704,9 +706,12 @@ export class CloudAgentRunScopeService {
     const rows = await this.prisma.cloudAgentRunSpecVersion.findMany({
       where: { workspaceId, runId, status: SpecStatus.Result },
       orderBy: { version: 'asc' },
-      select: { ...RESULT_DOCUMENT, markdown: true },
+      select: { ...RESULT_DOCUMENT, markdown: true, content: true },
     });
-    return rows.map(({ proposedAt, ...row }) => ({ ...row, submittedAt: proposedAt.toISOString() }));
+    return rows.map(({ proposedAt, content, ...row }) => {
+      const { images } = content as unknown as SpecContent;
+      return { ...row, submittedAt: proposedAt.toISOString(), ...(images ? { images } : {}) };
+    });
   }
 
   /**

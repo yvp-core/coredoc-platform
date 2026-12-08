@@ -143,11 +143,17 @@ export function IntentMarkdown({
   inline = false,
   noRemote = false,
   block,
+  heldImage,
   className,
 }: {
   text: string;
   inline?: boolean;
   noRemote?: boolean;
+  /**
+   * With `noRemote`: where to load an image the caller holds, by its `src` as the document wrote
+   * it. An image it answers nothing for stays text, so nothing is ever fetched from elsewhere.
+   */
+  heldImage?: (src: string) => string | undefined;
   /**
    * Renders around each top-level block. Without it nothing is wrapped and the output is what it
    * always was. Pass a component that keeps its identity between renders, or its state is lost.
@@ -164,15 +170,25 @@ export function IntentMarkdown({
       ? INLINE_COMPONENTS
       : COMPONENTS;
   const components = useMemo(() => {
-    if (!block) return base;
+    const TextImage = NO_REMOTE_OVERRIDES.img as React.ComponentType<React.ComponentProps<'img'>>;
+    const img = (props: React.ComponentProps<'img'> & ExtraProps) => {
+      const held = typeof props.src === 'string' ? heldImage?.(props.src) : undefined;
+      return held ? (
+        <img src={held} alt={props.alt ?? ''} className="my-2 max-w-full rounded border border-border-soft" />
+      ) : (
+        <TextImage {...props} />
+      );
+    };
+    const shown = noRemote && heldImage ? ({ ...base, img } as Components) : base;
+    if (!block) return shown;
     const Block = block;
     const wrapper = ({ node, children }: ExtraProps & { children?: React.ReactNode }) => (
       <Block startLine={node?.position?.start.line ?? 0} endLine={node?.position?.end.line ?? 0}>
         {children}
       </Block>
     );
-    return { ...base, 'md-block': wrapper } as Components;
-  }, [base, block]);
+    return { ...shown, 'md-block': wrapper } as Components;
+  }, [base, block, noRemote, heldImage]);
   return (
     <Wrapper className={cn(className)}>
       <ReactMarkdown

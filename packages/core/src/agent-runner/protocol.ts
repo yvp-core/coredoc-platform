@@ -227,6 +227,14 @@ const versionString = z.string().trim().min(1).max(64);
  */
 export const MAX_STATE_ARCHIVE_BYTES = 128 * 1024 * 1024;
 
+/**
+ * Budget for the working directory's files that travel in the state archive. What does not fit is
+ * left out, largest first; it never fails a turn.
+ */
+export const MAX_WORK_FILE_BYTES = 16 * 1024 * 1024;
+export const MAX_WORK_FILES_TOTAL_BYTES = 64 * 1024 * 1024;
+export const MAX_WORK_FILES = 2_000;
+
 export enum RunFailureCode {
   InvalidRepositoryLabel = 'invalid_repository_label',
   TooManyRepositories = 'too_many_repositories',
@@ -635,6 +643,30 @@ const shortText = z.string().trim().min(1).max(2_000);
 /** Size cap on a proposal's spec markdown; the server also checks it in bytes. */
 export const MAX_SPEC_MARKDOWN_CHARS = 256 * 1024;
 
+/** Caps on the images a result's document shows; the server's body-size tier for the image route derives from the first. */
+export const MAX_DOCUMENT_IMAGE_BYTES = 2 * 1024 * 1024;
+export const MAX_DOCUMENT_IMAGES = 20;
+export const DOCUMENT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export type DocumentImageType = (typeof DOCUMENT_IMAGE_TYPES)[number];
+
+/** By the leading bytes, never by a name: null for anything that is not a PNG, a JPEG or a WebP. */
+export function documentImageType(bytes: Uint8Array): DocumentImageType | null {
+  const starts = (signature: number[], at = 0) => signature.every((byte, index) => bytes[at + index] === byte);
+  if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
+  if (starts([0xff, 0xd8, 0xff])) return 'image/jpeg';
+  if (starts([0x52, 0x49, 0x46, 0x46]) && starts([0x57, 0x45, 0x42, 0x50], 8)) return 'image/webp';
+  return null;
+}
+
+/** An image the document refers to by `path`, uploaded before the result under its content hash. */
+export const DocumentImageSchema = z.object({
+  path: z.string().min(1).max(1024),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  contentType: z.enum(DOCUMENT_IMAGE_TYPES),
+  bytes: z.number().int().positive().max(MAX_DOCUMENT_IMAGE_BYTES),
+});
+export type DocumentImage = z.infer<typeof DocumentImageSchema>;
+
 /** Bounds shapes only; the server checks the scope rules and returns broken ones to the agent as a tool error. */
 export const ProposeScopeRequestSchema = z.object({
   title: z.string().trim().min(1).max(200),
@@ -761,6 +793,8 @@ export const SubmitResultRequestSchema = z.object({
   documentMarkdown: z.string().min(1).max(MAX_SPEC_MARKDOWN_CHARS).optional(),
   /** The run's title when left out. */
   documentTitle: z.string().trim().min(1).max(200).optional(),
+  /** The server keeps a result only when it holds each of them for this run with that hash, type and size. */
+  documentImages: z.array(DocumentImageSchema).max(MAX_DOCUMENT_IMAGES).optional(),
 });
 export type SubmitResultRequest = z.input<typeof SubmitResultRequestSchema>;
 export type SubmitResult = z.output<typeof SubmitResultRequestSchema>;

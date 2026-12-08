@@ -1,6 +1,6 @@
 /** No "coredoc" segment in the server name: the plugin counts calls to any "coredoc" server as Coredoc MCP writes. */
-import { readFile } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { lstat, readFile } from 'node:fs/promises';
+import { basename, dirname } from 'node:path';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import {
@@ -15,7 +15,8 @@ import {
   SubmitResultRequestSchema,
 } from '@coredoc/core/agent-runner';
 import type { TurnIO } from '../runner.js';
-import { type DriveFiles, mimeTypeOf, readForStore, writeFetched } from './drive-files.js';
+import { type ReadImage, readDocumentImages } from './document-images.js';
+import { type DriveFiles, mimeTypeOf, PathRefused, readForStore, writeFetched } from './drive-files.js';
 
 export const RUN_CONTROL_SERVER = 'agent_run';
 
@@ -124,8 +125,8 @@ export function runControlServer(
   const submitResult = tool(
     'submit_result',
     'Finish the implementation: a summary, what changed per repository, assumptions, repositories that could not be built or tested here, notes, and whether the result is complete, partial or blocked (with every unmet acceptance criterion). It ends your turn.',
-    // The document travels by file only, so a call cannot carry one.
-    SubmitResultRequestSchema.omit({ documentMarkdown: true }).shape,
+    // The document and its images travel by file only, so a call cannot carry them.
+    SubmitResultRequestSchema.omit({ documentMarkdown: true, documentImages: true }).shape,
     async (args) => {
       const refusal = skipped('submit_result');
       if (refusal) return refusal;
@@ -137,13 +138,32 @@ export function runControlServer(
           `${state.resultPath} is ${bytes} bytes and a result's document holds at most ${MAX_SPEC_MARKDOWN_CHARS}: shorten it.`,
         ]);
       }
-      const answer = await io.submitResult(documentMarkdown ? { ...args, documentMarkdown } : args);
+      let images: ReadImage[] = [];
+      try {
+        if (documentMarkdown) images = await readDocumentImages(documentMarkdown, dirname(state.resultPath!));
+      } catch (error) {
+        if (!(error instanceof PathRefused)) throw error;
+        return rejected('submit_result', [error.message]);
+      }
+      // A server from before document images keeps none: the result goes without them, and the document names them as text.
+      let kept = images.length > 0;
+      for (const image of images) kept = kept && (await io.uploadImage(image.sha256, image.content));
+      const answer = await io.submitResult({
+        ...args,
+        ...(documentMarkdown ? { documentMarkdown } : {}),
+        ...(kept ? { documentImages: images.map(({ content: _content, ...image }) => image) } : {}),
+      });
       if (!answer.accepted) return rejected('submit_result', answer.errors);
       state.submitted = true;
       const over = state.cloneRepository ? TURN_OVER_AFTER_RESULT : TURN_OVER_WITHOUT_REPOSITORIES;
       state.endTurn?.(over);
+      const shown = !images.length
+        ? ''
+        : kept
+          ? ` It shows ${images.length} image${images.length === 1 ? '' : 's'}, kept with it.`
+          : ' This server keeps no images, so the document names them as text.';
       const document = documentMarkdown
-        ? `The content of ${state.resultPath} is recorded as the result's document.`
+        ? `The content of ${state.resultPath} is recorded as the result's document.${shown}`
         : 'No document is recorded with it.';
       return { content: [{ type: 'text', text: `${over} ${document}` }] };
     },
@@ -348,6 +368,8 @@ function transferred(result: Record<string, unknown>) {
 
 async function readSpec(path: string): Promise<string | null> {
   try {
+    // A link is never followed: it could name any file the runner can read.
+    if (!(await lstat(path)).isFile()) return null;
     const content = await readFile(path, 'utf8');
     return content.trim() ? content : null;
   } catch (error) {

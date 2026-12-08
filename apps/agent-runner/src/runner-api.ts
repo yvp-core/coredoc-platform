@@ -185,6 +185,20 @@ export class RunnerApiClient {
     await this.send('PUT', `/turns/${turn.turnId}/archive`, archive, turn, 'idempotent', 600_000);
   }
 
+  /**
+   * An image of a result's document, under its content hash: a repeat finds it stored. False when the server keeps
+   * no images: one from before them has no such route (404) and refuses a body over its default limit (413).
+   */
+  async uploadImage(turn: TurnRef, sha256: string, image: Buffer): Promise<boolean> {
+    try {
+      await this.send('PUT', `/turns/${turn.turnId}/images/${sha256}`, image, turn, 'idempotent', 120_000);
+      return true;
+    } catch (error) {
+      if (error instanceof RunnerApiError && (error.status === 404 || error.status === 413)) return false;
+      throw error;
+    }
+  }
+
   resolve(path: string): string {
     return new URL(path, `${this.options.baseUrl.replace(/\/+$/, '')}/`).toString();
   }

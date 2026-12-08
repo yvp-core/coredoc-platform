@@ -48,6 +48,8 @@ export interface TurnIO {
   /** Call only when the assignment says one exists. */
   downloadArchive(): Promise<Buffer>;
   uploadArchive(archive: Buffer): Promise<void>;
+  /** An image a result's document shows; false when the server keeps none. */
+  uploadImage(sha256: string, image: Buffer): Promise<boolean>;
 }
 
 export interface TurnResult {
@@ -294,6 +296,7 @@ export class Runner {
         },
         downloadArchive: () => this.options.api.downloadArchive(ref),
         uploadArchive: (archive) => this.options.api.uploadArchive(ref, archive),
+        uploadImage: (sha256, image) => this.options.api.uploadImage(ref, sha256, image),
       };
       const result = await this.options.executor.run(assignment, io);
       // A stopped delivery turn still completes, so the pull requests it opened are recorded.

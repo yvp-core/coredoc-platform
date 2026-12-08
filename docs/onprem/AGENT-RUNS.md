@@ -378,6 +378,54 @@ produces such a document writes it there as markdown before it calls
   own version.
 - The runner's own secrets are masked in the document, as in everything else it
   reports.
+- The document can show images, for instance the screenshots of a workflow
+  with a browser. It names each as `![alt](path)`, by a path relative to
+  `RESULT.md` and inside its directory; the runner hands those files in with
+  the result, and the run page shows them in the document. An image is a PNG,
+  a JPEG or a WebP by its content, whatever its name, of at most 2 MiB, and a
+  document shows at most 20. A file that is missing, outside the directory
+  (by its path or through a link), of another type or over a limit refuses
+  `submit_result` with the reason, and the agent fixes the document. An image
+  at a URL or an absolute path, a reference-style image and an HTML `<img>`
+  are not handed in: the run page names them as text and fetches nothing.
+- Images are kept with their document, in object storage under the run, and
+  anyone who can open the run's documents can open them. **They are stored as
+  they are: secret masking covers text only**, so a screenshot of a page that
+  shows a credential keeps it. The markdown download and the document a
+  question carries have no images.
+- A paused session keeps `RESULT.md` whatever its size, and its image files
+  with the other files of the working directory (below).
+
+#### What a session keeps between turns
+
+A turn ends at every question, limit and repository request, and the scratch
+volume is wiped after every turn. The next turn of the run gets back:
+
+- the session itself (Claude Code's transcripts, its subagents' included) and
+  the plugin's state;
+- the files the agent wrote in the session's working directory, at the same
+  paths: notes, plans, downloaded sources, intermediate files. A turn that
+  failed keeps them too.
+
+Not kept: repository clones and any other git checkout (the run branch has the
+pushed work; the rest is cloned again), `node_modules` directories, symbolic
+links and other special files, `$TMPDIR` and the home directory, and whatever
+ran in the background. The files the runner writes (`PRD.md`, `INPUT.md`, the
+specification, the documents of a change) are written fresh each turn.
+
+The kept files have a budget: 16 MiB a file, 64 MiB and 2,000 files in all.
+What does not fit is left out, largest first, and the run goes on: the next
+turn's prompt names the files that are gone (the 50 largest, and how many
+more), so the agent fetches or produces them again. A file the runner cannot
+read is left out the same way, and the runner's log names it. Every phase's
+session is told this rule. The files travel in the state
+archive and give way before its 128 MiB limit fails a turn, which stays a
+limit on the session's own state. Like the rest of the archive they are stored
+unmasked and deleted 30 days after the run ends (§11).
+
+A turn that is killed (out of memory, a lost node) keeps nothing of its own:
+the files are saved when a turn ends, so it runs again with the files of the
+turn before it.
 
 #### Starting a run from an input
 
@@ -956,6 +1004,12 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
   The same holds for the document a last-phase question carries: a server
   from before it records the question and drops the document, and a runner
   from before it asks without one.
+- **The images of a result document (§3.2) need the server upgraded before
+  the runner.** They did not change the protocol version, so nothing is
+  refused: a server from before them has no route for an image, the runner
+  then hands in the result without its images, and the run page names them
+  as text. A proxy in front of the server must let a 3 MiB request body
+  through to the runner API, as it already does for state archives.
 - **The documents of a change (§3.2) need both the server and the runner
   upgraded, in either order.** They did not change the protocol version, so
   nothing is refused: an older runner ignores what the server sends, and an
@@ -970,6 +1024,12 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
   Its migration rewrites run statuses and session columns: rolling the server
   back needs that migration reversed by hand, and runs of any workflow other than
   `default` must be cancelled first, because the older server cannot hold them.
+- **The files a session keeps between turns (§3.2) need only the runner
+  upgraded.** They travel inside the state archive, which the server stores
+  without reading. A run that an older runner paused resumes on the new one
+  as before, with no files to restore. A run the new runner paused and an
+  older runner resumes (a rollback) continues without those files and without
+  an error.
 - **A workflow with `issue: false` (§3.2) needs the server upgraded before the
   runner.** It did not change the protocol version, so nothing is refused at
   the claim: a server from before it drops the key, still needs the Jira
@@ -1003,7 +1063,7 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
 | Scratch per replica | `16Gi` | Clones, installed dependencies and package caches of one turn, wiped after it. Measured: about 6 GiB for five large backend services, about 12 GiB for five large web apps. |
 | Runner CPU / memory | 1 CPU / 2Gi request, 4 CPU / 8Gi limit | Builds and tests run inside the pod; raise with your toolchains. A headless browser with one page measured about 0.3 GiB; the build of a component library to show in it, about 4 GiB (§3.2). |
 | Base image | about 700 MB (about 290 MB compressed) | A derived image with five Node majors and Go measured about 1.9 GB. |
-| State archives (object storage) | capped at 128 MiB per archive | Measured median 2.3 MiB; deleted 30 days after the run ends. A failed turn keeps its archive too (not after a secret-scan block), for its transcript and for continuing the run. |
+| State archives (object storage) | capped at 128 MiB per archive | Measured median 2.3 MiB without the working directory's files, which add up to 64 MiB (§3.2); deleted 30 days after the run ends. A failed turn keeps its archive too (not after a secret-scan block), for its transcript and for continuing the run. |
 
 ### One Job per turn
 
@@ -1103,8 +1163,12 @@ spec:
 - **CI on agent branches.** CI runs agent-written code with the secrets the
   repositories' workflows receive, unless you follow §2.8.
 - **Archives are unredacted.** State archives hold full transcripts, meaning
-  file contents and tool output. They sit in your object storage for 30 days,
+  file contents and tool output, and the files the agent wrote in its working
+  directory (§3.2). They sit in your object storage for 30 days,
   readable by anyone with access to that storage.
+- **Document images are unredacted.** An image a result document shows is
+  stored as the agent made it and kept with the document, visible to anyone
+  who can open the run's documents (§3.2).
 - **Questions are stored unredacted.** The agent's questions to people, and
   their answers, are stored as written and kept with the run. Only run event
   payloads are redacted.
@@ -1134,7 +1198,8 @@ spec:
 - **Throughput.** One replica runs one turn at a time. Size replicas for the
   expected load, or run one Job per turn (§10).
 
-Machine-derived data (run events, turn rows and state archives) is deleted 30
-days after a run ends unless `AGENT_RUN_RETENTION_ENABLED=false`. Runs, specs,
-questions and answers, acceptances and change requests are never deleted
-automatically.
+Machine-derived data (run events, turn rows, state archives and uploaded images
+that no result document shows) is deleted 30 days after a run ends unless
+`AGENT_RUN_RETENTION_ENABLED=false`. Runs, specs, result documents with their
+images, questions and answers, acceptances and change requests are never
+deleted automatically.

@@ -48,6 +48,7 @@ import {
   scopePrompt,
   startsFromInput,
   takesPrd,
+  workFilesNotice,
 } from './prompts.js';
 import { QuestionBridge } from './question-bridge.js';
 import { FILE_TRANSFER_TOOLS, RUN_CONTROL_SERVER, type RunControlState, runControlServer } from './run-control.js';
@@ -63,6 +64,7 @@ import {
   usageLimitReached,
 } from './subscription-keys.js';
 import { deniedTools, evaluateToolUse } from './tool-policy.js';
+import { restoreWorkFiles, stageWorkFiles } from './work-files.js';
 import { createTurnDirectories, sessionExists, type TurnPaths, turnPaths, wipeScratch } from './turn-paths.js';
 
 /** The session's input stays open until `open` settles; until then the session can reach the runner. */
@@ -193,13 +195,15 @@ export class ClaudeExecutor implements TurnExecutor {
         await createTurnDirectories(paths);
         await writeUserRegistryConfig(paths.home, this.options.packageRegistries ?? []);
         if (turn.hasStateArchive) await extractStateArchive(await io.downloadArchive(), paths.state);
-        // The work directory is not archived, so a paused session's result file travels with the state.
+        // Before anything the runner writes there, so its fresh files win.
+        const carried = workFilesNotice(await restoreWorkFiles(paths.state, paths.work));
+        // A paused session's result file travels by its own rule: kept until it is handed in, whatever its size.
         const keptResult = join(paths.state, RESULT_FILE);
         if (existsSync(keptResult)) await copyFile(keptResult, join(paths.work, RESULT_FILE));
         if (phase.gate === PhaseGate.None && workflow.repositories === RepositoryMode.Write) {
-          return this.implementTurn(turn, io, paths);
+          return this.implementTurn(turn, io, paths, carried);
         }
-        return this.unpushedTurn(turn, io, paths);
+        return this.unpushedTurn(turn, io, paths, carried);
       });
     } finally {
       await endLeftoverProcesses(paths.home);
@@ -208,7 +212,12 @@ export class ClaudeExecutor implements TurnExecutor {
   }
 
   /** A blocked scan resumes the session once with the findings; a second block fails the run and pushes nothing. */
-  private async implementTurn(turn: TurnAssignment, io: TurnIO, paths: TurnPaths): Promise<TurnResult> {
+  private async implementTurn(
+    turn: TurnAssignment,
+    io: TurnIO,
+    paths: TurnPaths,
+    carried: string | null,
+  ): Promise<TurnResult> {
     const bot = requireBot(this.options);
     const git = new Git(gitEnvironment({ hostEnv: this.options.hostEnv, home: paths.home, author: bot }), bot.token);
     const turnGit = new TurnGit({
@@ -236,11 +245,14 @@ export class ClaudeExecutor implements TurnExecutor {
       clones.map(promptClone),
       this.phase(turn).phase.entrySkill !== undefined,
     );
-    const prompt = resume
-      ? resumeInput(turn, clones)
-      : turn.turn.inputText
-        ? `${firstPrompt}\n\n${turn.turn.inputText}`
-        : firstPrompt;
+    const prompt = withNotice(
+      resume
+        ? resumeInput(turn, clones)
+        : turn.turn.inputText
+          ? `${firstPrompt}\n\n${turn.turn.inputText}`
+          : firstPrompt,
+      carried,
+    );
 
     const control: RunControlState = {
       proposedVersion: null,
@@ -396,8 +408,16 @@ export class ClaudeExecutor implements TurnExecutor {
     const written =
       control.resultPath && !handedIn ? statSync(control.resultPath, { throwIfNoEntry: false }) : undefined;
     if (written?.isFile()) await copyFile(control.resultPath!, keptResult);
-    const archive = await packStateArchive(paths.state);
+    // What the session left running must not write the files while they are copied.
+    await endLeftoverProcesses(paths.home);
+    const staged = await stageWorkFiles(paths.work, paths.state, RUNNER_FILES, this.log);
+    let archive = await packStateArchive(paths.state);
     const cap = this.options.maxArchiveBytes ?? MAX_STATE_ARCHIVE_BYTES;
+    // The limit is the state's own: the work files give way before it fails a turn.
+    if (archive.length > cap && staged > 0) {
+      await stageWorkFiles(paths.work, paths.state, RUNNER_FILES, this.log, false);
+      archive = await packStateArchive(paths.state);
+    }
     if (archive.length > cap) {
       return {
         kind: 'failed',
@@ -422,7 +442,12 @@ export class ClaudeExecutor implements TurnExecutor {
   }
 
   /** A gated phase, or the last phase of a workflow without repositories: nothing is committed or pushed. */
-  private async unpushedTurn(turn: TurnAssignment, io: TurnIO, paths: TurnPaths): Promise<TurnResult> {
+  private async unpushedTurn(
+    turn: TurnAssignment,
+    io: TurnIO,
+    paths: TurnPaths,
+    carried: string | null,
+  ): Promise<TurnResult> {
     const { workflow, phase } = this.phase(turn);
     const final = phase.gate === PhaseGate.None;
     const prdPath = await writeTaskSource(turn, paths.work);
@@ -453,11 +478,14 @@ export class ClaudeExecutor implements TurnExecutor {
           methodOwnedBySkill,
           turn.acceptedSpec ? acceptedPath : undefined,
         );
-    const prompt = resume
-      ? (turn.turn.inputText ?? 'Continue where you stopped.')
-      : turn.turn.inputText
-        ? `${firstPrompt}\n\n${turn.turn.inputText}`
-        : firstPrompt;
+    const prompt = withNotice(
+      resume
+        ? (turn.turn.inputText ?? 'Continue where you stopped.')
+        : turn.turn.inputText
+          ? `${firstPrompt}\n\n${turn.turn.inputText}`
+          : firstPrompt,
+      carried,
+    );
 
     const control: RunControlState = final
       ? { proposedVersion: null, submitted: false, resultPath: join(paths.work, RESULT_FILE) }
@@ -1011,6 +1039,13 @@ async function writeTaskSource(turn: TurnAssignment, work: string): Promise<stri
   return prdPath;
 }
 
+/** Written by the runner each turn, or kept by a rule of their own: never carried with the work files. */
+const RUNNER_FILES = ['PRD.md', 'INPUT.md', 'SPEC.md', 'spec.md', 'ACCEPTED.md', RESULT_FILE, CHANGE_DOCUMENTS_DIR];
+
+function withNotice(prompt: string, notice: string | null): string {
+  return notice ? `${prompt}\n\n${notice}` : prompt;
+}
+
 function promptClone(clone: Clone) {
   return {
     key: clone.repository.key,
@@ -1030,7 +1065,7 @@ function resumeInput(turn: TurnAssignment, clones: Clone[]): string {
 }
 
 const RECLONED_NOTICE =
-  'The repositories were cloned again from the pushed run branch: dependencies, build output and files outside the repositories are gone, so set the repositories up again before running anything. The branch may hold work that an interrupted attempt saved after the last thing you remember: read `git log` before redoing it.';
+  'The repositories were cloned again from the pushed run branch: dependencies and build output are gone, so set the repositories up again before running anything. The branch may hold work that an interrupted attempt saved after the last thing you remember: read `git log` before redoing it.';
 
 export const SUBAGENT_RUN_CONTROL_REFUSAL =
   'Only the main agent may call run-control tools; return what you need to the main agent instead.';

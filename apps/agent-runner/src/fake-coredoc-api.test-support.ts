@@ -76,6 +76,8 @@ export class FakeCoredocApi {
   /** Errors the next submit_result gets back, once. */
   resultErrors: string[] = [];
   archive: Buffer | null = null;
+  /** Document images as uploaded, by the hash in the path. */
+  readonly images = new Map<string, Buffer>();
   uploads = 0;
   heartbeats = 0;
   claims: unknown[] = [];
@@ -156,11 +158,11 @@ export class FakeCoredocApi {
 
     const match = path.match(
       new RegExp(
-        `^${prefix}/turns/([^/]+)/(heartbeat|events|complete|propose-scope|submit-result|request-repo|attach-issue|title|branches|questions|archive)$`,
+        `^${prefix}/turns/([^/]+)/(heartbeat|events|complete|propose-scope|submit-result|request-repo|attach-issue|title|branches|questions|archive|images)(?:/([0-9a-f]{64}))?$`,
       ),
     );
     if (!match) return reply(404, { message: 'not found' });
-    const [, turnId, action] = match;
+    const [, turnId, action, sha256] = match;
     this.turnRequests.push(action!);
     const fault = this.faults.findIndex((candidate) => candidate.action === action);
     if (fault >= 0) {
@@ -268,6 +270,9 @@ export class FakeCoredocApi {
         res.writeHead(200, { 'content-type': 'application/gzip' });
         res.end(this.archive);
         return;
+      case 'images':
+        this.images.set(sha256!, raw);
+        return reply(200, { stored: true });
       default:
         // Validated with the server's schema; kept as sent, so tests see what the runner reported.
         CompleteTurnRequestSchema.parse(body);

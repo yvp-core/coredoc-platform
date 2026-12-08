@@ -1,6 +1,6 @@
 import { seedMembers } from '../../database/seed-members.test-support.js';
 import '../../config/load-env.js';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -8,6 +8,7 @@ import request, { type Response } from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DeliveryKind,
+  MAX_DOCUMENT_IMAGE_BYTES,
   PhaseGate,
   type ProposeScopeRequest,
   RepositoryMode,
@@ -24,13 +25,13 @@ import { buildPrismaAdapter } from '../../database/create-prisma-client.js';
 import { encrypt } from '../../database/encryption.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { PrismaClient } from '../../generated/prisma/client.js';
-import { DEFAULT_BODY_LIMIT } from '../../libs/body-limits.js';
+import { AGENT_DOCUMENT_IMAGE_BODY_LIMIT, DEFAULT_BODY_LIMIT } from '../../libs/body-limits.js';
 import { GITHUB_CLIENT_FACTORY } from '../delivery/github-importer.service.js';
 import { JIRA_CLIENT_FACTORY } from '../delivery/jira-importer.service.js';
 import { graphRepoHashOf } from '../repos/repo-intent-identity.js';
 import { TokensController } from '../tokens/tokens.controller.js';
 import { TokensService } from '../tokens/tokens.service.js';
-import { CLOUD_AGENT_RUN_ARCHIVE_STORE } from './cloud-agent-run-archive.store.js';
+import { CLOUD_AGENT_RUN_ARCHIVE_STORE, documentImageKey } from './cloud-agent-run-archive.store.js';
 import { IntentReviewService } from '../intent/intent-review.service.js';
 import { CloudAgentRunSweep } from './cloud-agent-run-sweep.service.js';
 import { intentReviewInput } from './run-intent-review.js';
@@ -145,6 +146,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
   let tokenSeed = 0;
   const jira = new FakeJira();
   const github = new FakeGithubPulls();
+  const archives = new InMemoryArchiveStore();
   const now = new Date();
 
   beforeAll(async () => {
@@ -225,7 +227,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
         { provide: CLOUD_AGENT_RUNS_RETRY_DELAY, useValue: () => 0 },
         { provide: JIRA_CLIENT_FACTORY, useValue: () => jira.client() },
         { provide: GITHUB_CLIENT_FACTORY, useValue: () => github.client() },
-        { provide: CLOUD_AGENT_RUN_ARCHIVE_STORE, useValue: new InMemoryArchiveStore() },
+        { provide: CLOUD_AGENT_RUN_ARCHIVE_STORE, useValue: archives },
         { provide: RUNNER_RATE_LIMIT, useValue: { burst: 10_000, refillPerSec: 100 } },
         { provide: STORAGE_CONFIG, useValue: { ...storage, r2: { ...storage.r2, endpoint: 'https://r2.example' } } },
         {
@@ -244,6 +246,10 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
     app = moduleRef.createNestApplication<NestExpressApplication>({ rawBody: true });
     // The server's limit for these routes, so a document over the size cap reaches the check that names it.
     (app as NestExpressApplication).useBodyParser('json', { limit: DEFAULT_BODY_LIMIT });
+    (app as NestExpressApplication).useBodyParser('raw', {
+      type: 'application/octet-stream',
+      limit: AGENT_DOCUMENT_IMAGE_BODY_LIMIT,
+    });
     app.setGlobalPrefix('api/v1');
     await app.init();
     await app.listen(0, '127.0.0.1');
@@ -729,6 +735,131 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
         { ...firstCard, markdown: first.markdown },
         { ...second, markdown: '# Review, second pass\n' },
       ]);
+    });
+
+    describe('the images a result document shows', () => {
+      const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const png = (rest: string) => Buffer.concat([PNG, Buffer.from(rest)]);
+      const hashOf = (body: Buffer) => createHash('sha256').update(body).digest('hex');
+      const upload = (turn: Turn, body: Buffer, sha256 = hashOf(body), lease = turn.lease) =>
+        api()
+          .put(`${runnerBase()}/turns/${turn.id}/images/${sha256}`)
+          .set('Authorization', `Bearer ${turn.runner.token}`)
+          .set(RUNNER_LEASE_HEADER, lease)
+          .set('Content-Type', 'application/octet-stream')
+          .send(body);
+      const listed = (path: string, body: Buffer) => ({
+        path,
+        sha256: hashOf(body),
+        contentType: 'image/png',
+        bytes: body.length,
+      });
+      const submit = async (turn: Turn, documentImages: unknown[]) =>
+        (
+          await turnCall(turn, 'submit-result', {
+            summary: 'Reviewed.',
+            documentMarkdown: '# Review\n\n![Login](evidence/login.png)\n',
+            documentImages,
+          }).expect(200)
+        ).body;
+      const image = (runId: string, version: number, sha256: string, user = MEMBER) =>
+        api()
+          .get(`${runsBase()}/${runId}/result-documents/${version}/images/${sha256}`)
+          .set('Authorization', human(user));
+
+      it('takes an image only under the live lease and only as what its bytes are', async () => {
+        const { runId, report } = await reporting();
+        const login = png('login');
+        const held = () => [...archives.objects].filter(([key]) => key.includes(runId)).map(([, body]) => body);
+
+        expect((await upload(report, login, hashOf(login), 'another-lease').expect(409)).body.code).toBe('LEASE_LOST');
+        // Named as an image, with the hash of what was sent: the bytes decide.
+        const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+        expect((await upload(report, svg).expect(400)).body.message).toContain('PNG, a JPEG or a WebP');
+        const large = Buffer.concat([PNG, Buffer.alloc(MAX_DOCUMENT_IMAGE_BYTES)]);
+        expect((await upload(report, large).expect(400)).body.message).toContain(`${MAX_DOCUMENT_IMAGE_BYTES} bytes`);
+        expect((await upload(report, login, hashOf(png('another'))).expect(400)).body.message).toContain('hash');
+        expect(held()).toEqual([]);
+
+        await upload(report, login).expect(200);
+        // A retried turn sends it again.
+        await upload(report, login).expect(200);
+        expect(held()).toEqual([login]);
+      });
+
+      it('keeps with the document only images it holds for the run, and serves them to who can read the document', async () => {
+        const { runId, report } = await reporting();
+        const login = png('login');
+        const unused = png('uploaded, then left out of the document');
+        await upload(report, login).expect(200);
+        await upload(report, unused).expect(200);
+
+        const refusal = (path: string) => ({
+          accepted: false,
+          errors: [`Image ${path} was not uploaded for this run with that hash, type and size.`],
+          stop: false,
+        });
+        expect(await submit(report, [listed('evidence/login.png', png('never uploaded'))])).toEqual(
+          refusal('evidence/login.png'),
+        );
+        expect(await submit(report, [{ ...listed('evidence/login.png', login), bytes: 1 }])).toEqual(
+          refusal('evidence/login.png'),
+        );
+        expect(await submit(report, [{ ...listed('evidence/login.png', login), contentType: 'image/jpeg' }])).toEqual(
+          refusal('evidence/login.png'),
+        );
+        const kept = listed('evidence/login.png', login);
+        expect((await submit(report, [kept])).accepted).toBe(true);
+        await complete(report).expect(200);
+
+        const documents = await api()
+          .get(`${runsBase()}/${runId}/result-documents`)
+          .set('Authorization', human(MEMBER))
+          .expect(200);
+        expect(documents.body.versions).toMatchObject([{ version: 2, images: [kept] }]);
+
+        const served = await image(runId, 2, kept.sha256).buffer(true).expect(200);
+        expect(served.body).toEqual(login);
+        expect(served.headers).toMatchObject({
+          'content-type': 'image/png',
+          'x-content-type-options': 'nosniff',
+          'cache-control': expect.stringContaining('private'),
+        });
+        // Held for the run, but no image of this document; and the proposal is no result document.
+        await image(runId, 2, hashOf(unused)).expect(404);
+        await image(runId, 1, kept.sha256).expect(404);
+        await image(runId, 2, kept.sha256, CONSULTANT).expect(403);
+      });
+
+      it('deletes with the run’s machine data the images no document shows, and keeps the ones a document does', async () => {
+        const { runId, report } = await reporting();
+        const login = png('login');
+        const unused = png('uploaded, then left out of the document');
+        await upload(report, login).expect(200);
+        await upload(report, unused).expect(200);
+        const kept = listed('evidence/login.png', login);
+        expect((await submit(report, [kept])).accepted).toBe(true);
+        await complete(report).expect(200);
+        await vi.waitFor(async () => {
+          await sweep.tick();
+          expect((await detail(runId)).status).toBe('done');
+        });
+        const key = (body: Buffer) => documentImageKey(workspaceId, runId, hashOf(body));
+        expect(archives.objects.has(key(unused))).toBe(true);
+
+        const started = now.getTime();
+        try {
+          now.setTime(started + 31 * 86_400_000);
+          await sweep.tick();
+        } finally {
+          now.setTime(started);
+        }
+
+        expect(await prisma.cloudAgentRunTurn.count({ where: { runId } })).toBe(0);
+        expect(archives.objects.has(key(unused))).toBe(false);
+        expect(archives.objects.has(key(login))).toBe(true);
+        expect((await image(runId, 2, kept.sha256).buffer(true).expect(200)).body).toEqual(login);
+      });
     });
 
     describe('a last-phase question that carries the document', () => {

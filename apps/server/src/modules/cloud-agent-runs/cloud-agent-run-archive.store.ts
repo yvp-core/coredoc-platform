@@ -9,6 +9,9 @@ export interface CloudAgentRunArchiveStore {
   /** Aborting the signal stops the read. */
   getStream(key: string, signal?: AbortSignal): Promise<AsyncIterable<Uint8Array> | null>;
   delete(key: string): Promise<void>;
+  /** Create-only under a key derived from the content: a repeat finds the image stored. */
+  putImage(key: string, body: Buffer, contentType: string): Promise<void>;
+  list(prefix: string): Promise<string[]>;
 }
 
 export const CLOUD_AGENT_RUN_ARCHIVE_STORE = Symbol('CLOUD_AGENT_RUN_ARCHIVE_STORE');
@@ -34,8 +37,25 @@ export class ObjectStorageArchiveStore implements CloudAgentRunArchiveStore {
   delete(key: string): Promise<void> {
     return this.storage.delete(key);
   }
+
+  async putImage(key: string, body: Buffer, contentType: string): Promise<void> {
+    await this.storage.putBufferIfAbsent(key, body, { contentType });
+  }
+
+  list(prefix: string): Promise<string[]> {
+    return this.storage.list(prefix);
+  }
 }
 
 export function stateArchiveKey(workspaceId: string, runId: string, turnId: string, nonce: string): string {
   return `${workspaceId}/agent-runs/${runId}/state/${turnId}-${nonce}.tar.gz`;
+}
+
+/** Every image a run's turns uploaded for a result's document, adopted by a document or not. */
+export function documentImagePrefix(workspaceId: string, runId: string): string {
+  return `${workspaceId}/agent-runs/${runId}/images/`;
+}
+
+export function documentImageKey(workspaceId: string, runId: string, sha256: string): string {
+  return `${documentImagePrefix(workspaceId, runId)}${sha256}`;
 }

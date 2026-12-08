@@ -1,3 +1,4 @@
+import { MAX_DOCUMENT_IMAGE_BYTES } from '@coredoc/core/agent-runner';
 import { describe, it, expect } from 'vitest';
 import {
   ARTIFACT_REVISION_BODY_LIMIT,
@@ -51,6 +52,13 @@ describe('bodyLimitFor', () => {
     expect(bodyLimitFor(mcp, 'POST')).toBe(DEFAULT_BODY_LIMIT);
     expect(bodyLimitFor(`${mcp}?toolset=agent-jira`, 'POST')).toBe(DEFAULT_BODY_LIMIT);
     expect(bodyLimitFor(`${mcp}-config?toolset=agent-google`, 'POST')).toBe(DEFAULT_BODY_LIMIT);
+  });
+
+  it('lets an agent runner upload a document image of the largest size, by PUT only', () => {
+    const image = `/api/v1/workspaces/ws_1/agent-runner/turns/t_1/images/${'ab'.repeat(32)}`;
+    expect(bodyLimitFor(image, 'PUT')).toBeGreaterThan(MAX_DOCUMENT_IMAGE_BYTES);
+    expect(bodyLimitFor(image, 'POST')).toBe(DEFAULT_BODY_LIMIT);
+    expect(bodyLimitFor(`${image}/more`, 'PUT')).toBe(DEFAULT_BODY_LIMIT);
   });
 
   it('keeps the small default ordered below the large limit', () => {

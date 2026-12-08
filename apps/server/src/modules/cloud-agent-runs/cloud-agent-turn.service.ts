@@ -6,6 +6,8 @@ import {
   type ClaimRequest,
   type CompleteTurn,
   type CompleteTurnResponse,
+  type DocumentImage,
+  documentImageType,
   type EventBatch,
   type EventBatchResponse,
   type HeartbeatResponse,
@@ -31,7 +33,11 @@ import { TokenPermission } from '../../auth/token-permissions.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { CloudAgentRun, Prisma } from '../../generated/prisma/client.js';
 import { isUniqueViolation } from '../../libs/coerce.js';
-import { CLOUD_AGENT_RUN_ARCHIVE_STORE, type CloudAgentRunArchiveStore } from './cloud-agent-run-archive.store.js';
+import {
+  CLOUD_AGENT_RUN_ARCHIVE_STORE,
+  type CloudAgentRunArchiveStore,
+  documentImageKey,
+} from './cloud-agent-run-archive.store.js';
 import { CloudAgentRunIssueReader, JiraReadFailure, type ResolvedIssue } from './cloud-agent-run-issue-reader.js';
 import {
   answerForTurn,
@@ -544,6 +550,8 @@ export class CloudAgentTurnService {
   }
 
   async submitResult(lease: TurnLease, result: SubmitResult): Promise<SubmitResultResponse> {
+    const imageErrors = await this.imageErrors(lease, result.documentImages ?? []);
+    if (imageErrors.length) return { accepted: false, errors: imageErrors, stop: false };
     return this.toolCall<SubmitResultResponse>(
       lease,
       { when: 'final', needsIssue: true, wrongPhase: 'submit_result is available only in the final phase.' },
@@ -558,6 +566,28 @@ export class CloudAgentTurnService {
         return { accepted: true, stop: false };
       },
     );
+  }
+
+  /**
+   * The runner's list is not taken on trust: each image must be held for the turn's run with that
+   * hash, type and size. Read outside the transaction; an image is never replaced once stored.
+   */
+  private async imageErrors(lease: TurnLease, images: DocumentImage[]): Promise<string[]> {
+    if (images.length === 0) return [];
+    const turn = await this.prisma.cloudAgentRunTurn.findFirst({
+      where: { id: lease.turnId, workspaceId: lease.runner.workspaceId },
+      select: { runId: true },
+    });
+    // No such turn: the fence of the call that follows answers.
+    if (!turn) return [];
+    const errors: string[] = [];
+    for (const image of images) {
+      const body = await this.archives.get(documentImageKey(lease.runner.workspaceId, turn.runId, image.sha256));
+      if (!body || body.length !== image.bytes || documentImageType(body) !== image.contentType) {
+        errors.push(`Image ${image.path} was not uploaded for this run with that hash, type and size.`);
+      }
+    }
+    return errors;
   }
 
   /** Under automatic acceptance the repository is added and the turn continues; under required, the turn ends. */

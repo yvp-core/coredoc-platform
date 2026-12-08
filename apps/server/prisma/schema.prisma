@@ -1850,6 +1850,7 @@ model CloudAgentRunTurn {
   reportedEventBytes Int     @default(0) @map("reported_event_bytes")
   reportedProposals  Int     @default(0) @map("reported_proposals")
   reportedQuestions  Int     @default(0) @map("reported_questions")
+  reportedImages     Int     @default(0) @map("reported_images")
   createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz
   completedAt      DateTime? @map("completed_at") @db.Timestamptz
 

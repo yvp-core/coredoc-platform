@@ -200,6 +200,27 @@ export class CloudAgentRunsController {
     return this.runs.resultDocuments(workspaceId, runId);
   }
 
+  /** One image of one result document, to whoever can read the document. Only PNG, JPEG and WebP are ever stored. */
+  @Get(':runId/result-documents/:version/images/:sha256')
+  @WorkspaceRole('code')
+  async resultDocumentImage(
+    @Param('workspaceId') workspaceId: string,
+    @Param('runId', ParseUUIDPipe) runId: string,
+    @Param('version', ParseIntPipe) version: number,
+    @Param('sha256') sha256: string,
+    @Res() response: Response,
+  ) {
+    const image = await this.activity.resultDocumentImage(workspaceId, runId, version, sha256);
+    response.set({
+      'Content-Type': image.contentType,
+      'Cache-Control': 'private, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
+      // Opened on its own, the response is an image and nothing that can run.
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+    });
+    response.send(image.body);
+  }
+
   /** Only the latest proposed version; the web app sends the version it displayed. */
   @Post(':runId/specs/:version/accept')
   @HttpCode(200)

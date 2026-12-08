@@ -167,8 +167,14 @@ let putReply: { status: number; code: string; message: string } | null = null;
 
 let specs: ReturnType<typeof spec>[] = [];
 /** What the result-documents route answers: the documents with their text, which the run detail leaves out. */
-let resultDocuments: Array<{ version: number; phase: string; title: string; submittedAt: string; markdown: string }> =
-  [];
+let resultDocuments: Array<{
+  version: number;
+  phase: string;
+  title: string;
+  submittedAt: string;
+  markdown: string;
+  images?: Array<{ path: string; sha256: string }>;
+}> = [];
 let reviewAnswer: 'ok' | 'stale' = 'ok';
 let continueReply: 'ok' | 'closed' = 'ok';
 
@@ -1994,7 +2000,7 @@ describe('agent runs routes', () => {
         currentTurn: null,
         latestSpec: specs[0],
         // As the server lists them: without their text.
-        resultDocuments: resultDocuments.map(({ markdown: _text, ...listed }) => listed),
+        resultDocuments: resultDocuments.map(({ markdown: _text, images: _images, ...listed }) => listed),
         ...overrides,
       });
     };
@@ -2059,6 +2065,34 @@ describe('agent runs routes', () => {
       expect(await screen.findByRole('button', { name: 'Spec: v1 · Accepted' })).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /^(Result|Report):/ })).toBeNull();
     });
+
+    it('shows an image the document carries, and names every other image as text', async () => {
+      const sha256 = 'ab'.repeat(32);
+      resultDocuments = [
+        {
+          ...document(
+            2,
+            'Login review',
+            '![Login page](./evidence/login%20page.png)\n\n![Tracker](https://elsewhere.example/pixel.png)\n\n![Missing](evidence/other.png)',
+          ),
+          images: [{ path: 'evidence/login page.png', sha256 }],
+        },
+      ];
+      detail = finished();
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      fireEvent.click(await screen.findByRole('button', { name: 'Result: v2' }));
+      const article = await within(await screen.findByRole('dialog', { name: 'Result' })).findByRole('article', {
+        name: 'Result v2',
+      });
+
+      expect(within(article).getAllByRole('img')).toHaveLength(1);
+      expect(within(article).getByRole('img', { name: 'Login page' })).toHaveAttribute(
+        'src',
+        `/api/v1/workspaces/ws1/cloud-agent-runs/${RUN_ID}/result-documents/2/images/${sha256}`,
+      );
+      expect(within(article).getByText('[image: Tracker] https://elsewhere.example/pixel.png')).toBeInTheDocument();
+      expect(within(article).getByText('[image: Missing] evidence/other.png')).toBeInTheDocument();
+    });
   });
 
   describe('a link to a document version', () => {
@@ -2076,7 +2110,7 @@ describe('agent runs routes', () => {
         status: 'awaiting_scope_acceptance',
         currentTurn: null,
         latestSpec: specs[1],
-        resultDocuments: resultDocuments.map(({ markdown: _text, ...listed }) => listed),
+        resultDocuments: resultDocuments.map(({ markdown: _text, images: _images, ...listed }) => listed),
       });
     });
 
