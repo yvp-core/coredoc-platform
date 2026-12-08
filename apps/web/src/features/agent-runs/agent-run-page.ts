@@ -142,7 +142,15 @@ export function durationText(totalSeconds: number): string {
 export type ConversationItem =
   | { kind: 'started'; id: string; at: string; text: string }
   | { kind: 'turn'; id: string; at: string; turn: AgentRunTurnActivity }
-  | { kind: 'proposal'; id: string; at: string; spec: AgentRunSpec; reviewable: boolean }
+  | {
+      kind: 'proposal';
+      id: string;
+      at: string;
+      spec: AgentRunSpec;
+      reviewable: boolean;
+      /** The proposal before this one: version numbers are shared with result documents, so they can skip. */
+      previousVersion: number | null;
+    }
   | { kind: 'review'; id: string; at: string; spec: AgentRunSpec }
   | { kind: 'accepted'; id: string; at: string; spec: AgentRunSpec }
   | { kind: 'question'; id: string; at: string; question: AgentRunQuestion; open: boolean }
@@ -259,13 +267,14 @@ export function conversationItems(
 
   const versions = specVersions(run, specs);
   const newest = versions.at(-1)?.version;
-  for (const spec of versions) {
+  for (const [index, spec] of versions.entries()) {
     items.push({
       kind: 'proposal',
       id: `spec-${spec.version}`,
       at: spec.proposedAt,
       spec,
       reviewable: run.status === 'awaiting_scope_acceptance' && spec.status === 'proposed' && spec.version === newest,
+      previousVersion: versions[index - 1]?.version ?? null,
     });
     if (spec.status === 'changes_requested' && spec.reviewText) {
       items.push({ kind: 'review', id: `review-${spec.version}`, at: spec.reviewedAt ?? spec.proposedAt, spec });

@@ -1433,11 +1433,20 @@ describe('agent runs routes', () => {
       expect(within(conversation).getByText('Scope v2')).toBeInTheDocument();
       expect(within(conversation).getByText('Changes requested on v1')).toBeInTheDocument();
       expect(within(conversation).getByText('Cover billing too.')).toBeInTheDocument();
-      expect(within(conversation).getAllByRole('region', { name: 'Scope review' })).toHaveLength(1);
+      expect(within(conversation).getAllByRole('button', { name: /^Review v\d+$/ })).toHaveLength(1);
       expect(
-        within(conversation).getByText('Scope v2').closest('li')!.querySelector('[aria-label="Scope review"]'),
-      ).not.toBeNull();
+        within(within(conversation).getByText('Scope v2').closest('li')!).getByRole('button', { name: 'Review v2' }),
+      ).toBeInTheDocument();
+      // The review itself is in the drawer.
+      expect(within(conversation).queryByRole('button', { name: 'Accept scope' })).toBeNull();
     });
+
+    /** The drawer the review is done in, opened from the proposal's card. */
+    const openReview = async () => {
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      fireEvent.click(await screen.findByRole('button', { name: 'Review v2' }));
+      return within(await screen.findByRole('dialog', { name: 'Spec' }));
+    };
 
     it('opens the spec in a drawer: repositories with eligibility, dropped seeds and candidates', async () => {
       mount(`/w/acme/agent-runs/${RUN_ID}`);
@@ -1481,7 +1490,7 @@ describe('agent runs routes', () => {
       specs[1] = spec(2, 'proposed', { intentReview });
       detail = { ...detail, latestSpec: specs[1] };
       mount(`/w/acme/agent-runs/${RUN_ID}`);
-      fireEvent.click(await screen.findByRole('button', { name: 'Open spec v2' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Review v2' }));
       const drawer = await screen.findByRole('dialog', { name: 'Spec' });
 
       expect(within(drawer).getByText('Product rule decisions you make by accepting this')).toBeInTheDocument();
@@ -1545,7 +1554,7 @@ describe('agent runs routes', () => {
 
     it('never renders a remote image from agent-written markdown', async () => {
       mount(`/w/acme/agent-runs/${RUN_ID}`);
-      fireEvent.click(await screen.findByRole('button', { name: 'Open spec v2' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Review v2' }));
       const drawer = await screen.findByRole('dialog', { name: 'Spec' });
 
       expect(drawer.querySelector('img')).toBeNull();
@@ -1553,8 +1562,8 @@ describe('agent runs routes', () => {
     });
 
     it('accepts the displayed version', async () => {
-      mount(`/w/acme/agent-runs/${RUN_ID}`);
-      fireEvent.click(await screen.findByRole('button', { name: 'Accept scope' }));
+      const drawer = await openReview();
+      fireEvent.click(drawer.getByRole('button', { name: 'Accept scope' }));
 
       await waitFor(() =>
         expect(posts).toEqual([
@@ -1565,18 +1574,18 @@ describe('agent runs routes', () => {
 
     it('says so when the displayed version is no longer the latest', async () => {
       reviewAnswer = 'stale';
-      mount(`/w/acme/agent-runs/${RUN_ID}`);
-      fireEvent.click(await screen.findByRole('button', { name: 'Accept scope' }));
+      const drawer = await openReview();
+      fireEvent.click(drawer.getByRole('button', { name: 'Accept scope' }));
 
-      expect(await screen.findByText(/not the latest proposed version/)).toBeInTheDocument();
+      expect(await drawer.findByText(/not the latest proposed version/)).toBeInTheDocument();
     });
 
     it('requests changes with the reviewer’s text on the displayed version', async () => {
-      mount(`/w/acme/agent-runs/${RUN_ID}`);
-      fireEvent.change(await screen.findByLabelText('Changes to request'), {
-        target: { value: 'Leave billing out.' },
-      });
-      fireEvent.click(screen.getByRole('button', { name: 'Request changes' }));
+      const drawer = await openReview();
+      expect(drawer.getByRole('button', { name: 'Request changes' })).toBeDisabled();
+      fireEvent.click(drawer.getByRole('button', { name: 'Add general feedback' }));
+      fireEvent.change(drawer.getByLabelText('General feedback'), { target: { value: 'Leave billing out.' } });
+      fireEvent.click(drawer.getByRole('button', { name: 'Request changes' }));
 
       await waitFor(() =>
         expect(posts).toEqual([
@@ -1597,7 +1606,187 @@ describe('agent runs routes', () => {
       const document = within(drawer).getByRole('article', { name: 'Spec v1' });
       expect(within(document).getByText('Changes requested')).toBeInTheDocument();
       expect(within(document).getByText('Cover billing too.')).toBeInTheDocument();
+      // An earlier version is read, not reviewed.
       expect(within(drawer).queryByRole('button', { name: 'Accept scope' })).toBeNull();
+      expect(within(drawer).queryByRole('button', { name: /^Comment on/ })).toBeNull();
+    });
+
+    it('shows what changed since the proposal before, which is not always the version one lower', async () => {
+      const before = [
+        '# Exports',
+        '',
+        'CSV only.',
+        '',
+        ...Array.from({ length: 12 }, (_, index) => `Step ${index + 1}.`),
+        '',
+        'No refunds.',
+      ].join('\n');
+      // v2 was a result document: it took a number and is not among the proposals.
+      specs = [
+        spec(1, 'changes_requested', { reviewText: 'Add JSON.', markdown: before }),
+        spec(3, 'proposed', { markdown: before.replace('CSV only.', 'CSV and JSON.') }),
+      ];
+      detail = { ...detail, latestSpec: specs[1] };
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      fireEvent.click(await screen.findByRole('button', { name: 'See what changed since v1' }));
+
+      const drawer = await screen.findByRole('dialog', { name: 'Spec' });
+      const changes = await within(drawer).findByRole('region', { name: 'Changes since v1' });
+      expect(within(changes).getByText(/^1 added, 1 removed/)).toBeInTheDocument();
+      expect(changes.querySelector('del')).toHaveTextContent('- CSV only.');
+      expect(changes.querySelector('ins')).toHaveTextContent('+ CSV and JSON.');
+      expect(within(changes).getByText('Step 2.')).toBeInTheDocument();
+      expect(within(changes).queryByText('Step 12.')).toBeNull();
+      fireEvent.click(within(changes).getByRole('button', { name: '… 12 unchanged lines' }));
+      expect(within(changes).getByText('Step 12.')).toBeInTheDocument();
+
+      expect(within(drawer).getByRole('button', { name: 'Changes since v1' })).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(within(drawer).getByRole('button', { name: 'v1' }));
+      expect(within(drawer).getByRole('article', { name: 'Spec v1' })).toBeInTheDocument();
+      expect(within(drawer).queryByRole('button', { name: /Changes since/ })).toBeNull();
+    });
+
+    const DOCUMENT = [
+      '# Exports',
+      '',
+      'Orders are exported as CSV.',
+      'One file per day.',
+      '',
+      '| Column | Source |',
+      '| --- | --- |',
+      '| total | orders |',
+      '',
+      'Refunds are left out.',
+    ].join('\n');
+    const reviewOf = (markdown: string) => {
+      specs[1] = spec(2, 'proposed', { markdown });
+      detail = { ...detail, latestSpec: specs[1] };
+      return openReview();
+    };
+    type Review = Awaited<ReturnType<typeof openReview>>;
+    const bar = (review: Review) => within(review.getByRole('region', { name: 'Scope review' }));
+    const comment = (review: Review, lines: string, text: string) => {
+      fireEvent.click(review.getByRole('button', { name: `Comment on ${lines}` }));
+      const box = review.getByRole('textbox', { name: `Comment on ${lines}` });
+      expect(box).toHaveFocus();
+      fireEvent.change(box, { target: { value: text } });
+      fireEvent.click(review.getByRole('button', { name: 'Save comment' }));
+    };
+
+    it('sends the comments on blocks with their lines and quotes, in document order, then the general feedback', async () => {
+      const review = await reviewOf(DOCUMENT);
+      comment(review, 'lines 6-8', 'Add the currency column.');
+      comment(review, 'lines 3-4', 'One file per export, not per day.');
+      fireEvent.click(review.getByRole('button', { name: 'Add general feedback' }));
+      fireEvent.change(review.getByLabelText('General feedback'), { target: { value: 'Keep it short.' } });
+      fireEvent.click(review.getByRole('button', { name: 'Request changes' }));
+
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]!.path).toBe(`/api/v1/workspaces/ws1/cloud-agent-runs/${RUN_ID}/specs/2/request-changes`);
+      expect((posts[0]!.body as { text: string }).text).toBe(
+        [
+          'On lines 3-4:',
+          '',
+          '> Orders are exported as CSV.',
+          '> One file per day.',
+          '',
+          'One file per export, not per day.',
+          '',
+          'On lines 6-8:',
+          '',
+          '> | Column | Source |',
+          '> | --- | --- |',
+          '> | total | orders |',
+          '',
+          'Add the currency column.',
+          '',
+          'General feedback:',
+          '',
+          'Keep it short.',
+        ].join('\n'),
+      );
+    });
+
+    it('sends a review of comments alone, and asks before an acceptance leaves them unsent', async () => {
+      const review = await reviewOf(DOCUMENT);
+      expect(review.getByRole('button', { name: 'Request changes' })).toBeDisabled();
+
+      comment(review, 'line 10', 'Say why.');
+      expect(review.getByRole('button', { name: 'Request changes' })).toBeEnabled();
+
+      fireEvent.click(review.getByRole('button', { name: 'Accept scope' }));
+      expect(review.getByText('1 comment is not sent to the agent by accepting.')).toBeInTheDocument();
+      fireEvent.click(review.getByRole('button', { name: 'Keep reviewing' }));
+      expect(posts).toEqual([]);
+      expect(review.getByText('Say why.')).toBeInTheDocument();
+
+      fireEvent.click(review.getByRole('button', { name: 'Accept scope' }));
+      fireEvent.click(review.getByRole('button', { name: 'Accept without the comments' }));
+      await waitFor(() =>
+        expect(posts).toEqual([
+          { path: `/api/v1/workspaces/ws1/cloud-agent-runs/${RUN_ID}/specs/2/accept`, body: undefined },
+        ]),
+      );
+    });
+
+    it('says so before sending when the comments with their quotes are longer than a review may be', async () => {
+      const review = await reviewOf(DOCUMENT);
+      comment(review, 'line 10', 'x'.repeat(20_000));
+
+      expect(review.getByText(/a review holds 20,000/)).toBeInTheDocument();
+      expect(review.getByRole('button', { name: 'Request changes' })).toBeDisabled();
+    });
+
+    it('holds a comment once it is saved, counts it in the bar, and lets it be edited or removed', async () => {
+      const review = await reviewOf(DOCUMENT);
+      expect(bar(review).getByRole('status')).toHaveTextContent(/^Accept this version, or say what should change/);
+
+      // Nothing is held until it is saved, and an empty comment cannot be.
+      fireEvent.click(review.getByRole('button', { name: 'Comment on line 1' }));
+      expect(review.getByRole('button', { name: 'Save comment' })).toBeDisabled();
+      fireEvent.change(review.getByRole('textbox', { name: 'Comment on line 1' }), { target: { value: 'Rename.' } });
+      fireEvent.click(review.getByRole('button', { name: 'Cancel' }));
+      expect(review.getByRole('button', { name: 'Comment on line 1' })).toHaveFocus();
+      expect(review.queryByText('Rename.')).toBeNull();
+
+      fireEvent.click(review.getByRole('button', { name: 'Comment on line 1' }));
+      fireEvent.change(review.getByRole('textbox', { name: 'Comment on line 1' }), { target: { value: 'Rename.' } });
+      fireEvent.keyDown(review.getByRole('textbox', { name: 'Comment on line 1' }), { key: 'Enter', ctrlKey: true });
+      expect(review.getByText('Your comment on line 1, not sent yet')).toBeInTheDocument();
+      expect(review.getByRole('button', { name: 'Edit the comment on line 1' })).toHaveFocus();
+      expect(bar(review).getByRole('status')).toHaveTextContent(/^1 comment to send. “Request changes” sends it/);
+
+      comment(review, 'line 10', 'Say why.');
+      expect(bar(review).getByRole('status')).toHaveTextContent(/^2 comments to send/);
+
+      fireEvent.click(review.getByRole('button', { name: 'Edit the comment on line 1' }));
+      const box = review.getByRole('textbox', { name: 'Comment on line 1' });
+      expect(box).toHaveFocus();
+      expect(box).toHaveValue('Rename.');
+      fireEvent.change(box, { target: { value: 'Rename to “Order exports”.' } });
+      fireEvent.click(review.getByRole('button', { name: 'Save comment' }));
+      expect(review.getByText('Rename to “Order exports”.')).toBeInTheDocument();
+
+      // Closing the drawer does not drop what is held.
+      fireEvent.click(review.getByRole('button', { name: 'Close' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Review v2' }));
+      const reopened = within(await screen.findByRole('dialog', { name: 'Spec' }));
+      expect(bar(reopened).getByRole('status')).toHaveTextContent(/^2 comments to send/);
+
+      fireEvent.click(reopened.getByRole('button', { name: 'Remove the comment on line 10' }));
+      expect(reopened.getByRole('button', { name: 'Comment on line 10' })).toHaveFocus();
+      expect(bar(reopened).getByRole('status')).toHaveTextContent(/^1 comment to send/);
+    });
+
+    it('names the person who wrote a version, in the conversation and in the drawer', async () => {
+      specs = [spec(1, 'superseded'), spec(2, 'accepted', { authoredBy: 'ana@example.test' })];
+      detail = run({ status: 'running', phase: 'implement', latestSpec: specs[1] });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+
+      expect(await screen.findByText('Scope v2, edited by ana@example.test')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Open spec v2' }));
+      const drawer = await screen.findByRole('dialog', { name: 'Spec' });
+      expect(within(drawer).getByText('v2, edited by ana@example.test')).toBeInTheDocument();
     });
 
     it('words the default workflow’s proposal, open items, status and acceptance as before', async () => {
@@ -1605,12 +1794,13 @@ describe('agent runs routes', () => {
       const conversation = await screen.findByRole('region', { name: 'Conversation' });
       expect(await within(conversation).findAllByText(/1 candidate for the PRD/)).toHaveLength(2);
       expect(screen.getByText('Awaiting scope acceptance')).toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: 'Open spec v2' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Review v2' }));
       const drawer = await screen.findByRole('dialog', { name: 'Spec' });
       expect(
         within(drawer).getByRole('heading', { name: 'Candidates for the PRD (open product questions)' }),
       ).toBeInTheDocument();
       expect(within(drawer).getByRole('heading', { name: 'Specification' })).toBeInTheDocument();
+      fireEvent.click(within(drawer).getByRole('button', { name: 'Add general feedback' }));
       expect(
         screen.getByPlaceholderText('What should the agent change in the scope or the specification?'),
       ).toBeVisible();
@@ -1639,20 +1829,22 @@ describe('agent runs routes', () => {
       const conversation = await screen.findByRole('region', { name: 'Conversation' });
 
       expect(await within(conversation).findByText('Review v1')).toBeInTheDocument();
-      expect(within(conversation).getByText('Review v2')).toBeInTheDocument();
+      // The card's heading, and the button that opens the review.
+      expect(within(conversation).getAllByText('Review v2')).toHaveLength(2);
       expect(within(conversation).getAllByText(/Before the next phase: 1/)).toHaveLength(2);
-      expect(within(conversation).getByRole('region', { name: 'Review v2: accept or request changes' })).toBeVisible();
-      expect(within(conversation).getByRole('button', { name: 'Accept Review' })).toBeEnabled();
-      expect(within(conversation).getByPlaceholderText('What should the agent change?')).toBeVisible();
       expect(screen.getByText('Awaiting acceptance')).toBeInTheDocument();
-      expect(screen.queryByText(/candidate|PRD|Scope v|scope acceptance/)).toBeNull();
       expect(screen.getByRole('button', { name: 'Review: v2 · Proposed' })).toBeInTheDocument();
 
-      fireEvent.click(within(conversation).getByRole('button', { name: 'Open Review v2' }));
+      fireEvent.click(within(conversation).getByRole('button', { name: 'Review v2' }));
       const drawer = await screen.findByRole('dialog', { name: 'Review' });
       const document = within(drawer).getByRole('article', { name: 'Review v2' });
       expect(within(document).getByRole('heading', { name: 'Before the next phase' })).toBeInTheDocument();
       expect(within(document).getByRole('heading', { name: 'Review' })).toBeInTheDocument();
+      const review = within(within(drawer).getByRole('region', { name: 'Review v2: accept or request changes' }));
+      expect(review.getByRole('button', { name: 'Accept Review' })).toBeEnabled();
+      fireEvent.click(review.getByRole('button', { name: 'Add general feedback' }));
+      expect(review.getByPlaceholderText('What should the agent change?')).toBeVisible();
+      expect(screen.queryByText(/candidate|PRD|Scope v|scope acceptance/)).toBeNull();
 
       cleanup();
       specs = [spec(1, 'accepted')];
@@ -1705,7 +1897,19 @@ describe('agent runs routes', () => {
       expect(download()).toHaveAttribute('download', 'PROJ-7-v4.md');
       expect(decodeURIComponent(download().getAttribute('href')!)).toContain('# Findings, revised');
 
+      fireEvent.click(within(drawer).getByRole('button', { name: 'Changes since v2' }));
+      const changes = within(drawer).getByRole('region', { name: 'Changes since v2' });
+      expect([...changes.querySelectorAll('del')].map((line) => line.textContent)).toEqual([
+        '- # Findings',
+        '- Section 3 is unclear.',
+      ]);
+      expect([...changes.querySelectorAll('ins')].map((line) => line.textContent)).toEqual([
+        '+ # Findings, revised',
+        '+ Section 3 now reads well.',
+      ]);
+
       fireEvent.click(within(drawer).getByRole('button', { name: 'v2' }));
+      expect(within(drawer).queryByRole('button', { name: /Changes since/ })).toBeNull();
       const earlier = within(drawer).getByRole('article', { name: 'Result v2' });
       expect(within(earlier).getByText('Section 3 is unclear.')).toBeInTheDocument();
       expect(download()).toHaveAttribute('download', 'PROJ-7-v2.md');

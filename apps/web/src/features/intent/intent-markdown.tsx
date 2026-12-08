@@ -10,8 +10,8 @@
  */
 
 import { cn } from '@/lib/utils';
-import { useEffect, useId, useState } from 'react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import { useEffect, useId, useMemo, useState } from 'react';
+import ReactMarkdown, { type Components, type ExtraProps, type Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 function isDarkTheme(): boolean {
@@ -115,28 +115,71 @@ const NO_REMOTE_OVERRIDES: Components = {
 const NO_REMOTE_COMPONENTS: Components = { ...COMPONENTS, ...NO_REMOTE_OVERRIDES };
 const NO_REMOTE_INLINE_COMPONENTS: Components = { ...INLINE_COMPONENTS, ...NO_REMOTE_OVERRIDES };
 
+/** A top-level block of the document and the lines of the source it came from, counted from 1. */
+export interface MarkdownBlockProps {
+  startLine: number;
+  endLine: number;
+  children: React.ReactNode;
+}
+
+interface TreeNode {
+  type: string;
+  position?: unknown;
+  children?: TreeNode[];
+}
+
+/** Puts each top-level element inside an `md-block` element that carries its position in the source. */
+const wrapBlocks = () => (tree: TreeNode) => {
+  tree.children = tree.children?.map((child) =>
+    child.type === 'element' && child.position
+      ? { type: 'element', tagName: 'md-block', properties: {}, children: [child], position: child.position }
+      : child,
+  );
+};
+const BLOCK_PLUGINS = [wrapBlocks] as Options['rehypePlugins'];
+
 export function IntentMarkdown({
   text,
   inline = false,
   noRemote = false,
+  block,
   className,
 }: {
   text: string;
   inline?: boolean;
   noRemote?: boolean;
+  /**
+   * Renders around each top-level block. Without it nothing is wrapped and the output is what it
+   * always was. Pass a component that keeps its identity between renders, or its state is lost.
+   */
+  block?: React.ComponentType<MarkdownBlockProps>;
   className?: string;
 }) {
   const Wrapper = inline ? 'span' : 'div';
-  const components = noRemote
+  const base = noRemote
     ? inline
       ? NO_REMOTE_INLINE_COMPONENTS
       : NO_REMOTE_COMPONENTS
     : inline
       ? INLINE_COMPONENTS
       : COMPONENTS;
+  const components = useMemo(() => {
+    if (!block) return base;
+    const Block = block;
+    const wrapper = ({ node, children }: ExtraProps & { children?: React.ReactNode }) => (
+      <Block startLine={node?.position?.start.line ?? 0} endLine={node?.position?.end.line ?? 0}>
+        {children}
+      </Block>
+    );
+    return { ...base, 'md-block': wrapper } as Components;
+  }, [base, block]);
   return (
     <Wrapper className={cn(className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={block ? BLOCK_PLUGINS : undefined}
+        components={components}
+      >
         {text}
       </ReactMarkdown>
     </Wrapper>

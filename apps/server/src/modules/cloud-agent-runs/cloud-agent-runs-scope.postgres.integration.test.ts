@@ -1,6 +1,6 @@
 import { seedMembers } from '../../database/seed-members.test-support.js';
 import '../../config/load-env.js';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -540,6 +540,70 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: scope phase (PostgreSQL i
     expect(implement.body.prd.markdown).toMatch(/^# PROJ-/);
     const implementToken = await prisma.serviceToken.findFirst({ where: { owningTurnId: implement.id } });
     expect(implementToken?.permissions.sort()).toEqual(['intent:propose', 'intent:read', 'jira:read']);
+  });
+
+  it('a reviewer’s edit supersedes the proposal and is accepted as their version; implementation gets their text', async () => {
+    const run = await startRun();
+    const first = await claimTurn();
+    await turnCall(first, 'propose-scope', proposal()).expect(200);
+    await complete(first).expect(200);
+    const revise = (version: number, markdown: string, user = MEMBER) =>
+      api()
+        .post(`${runsBase()}/${run.id}/specs/${version}/revise`)
+        .set('Authorization', human(user))
+        .send({ markdown });
+    const edited = '# Spec\n\nExport orders as CSV, newest first.';
+
+    // Only the line endings differ: that is an acceptance, not an edit.
+    const unchanged = await revise(1, proposal().specMarkdown.replaceAll('\n', '\r\n')).expect(409);
+    expect(unchanged.body.code).toBe('SPEC_UNCHANGED');
+    expect((await revise(2, edited).expect(409)).body.code).toBe('SPEC_VERSION_STALE');
+    await revise(1, edited, OUTSIDER).expect(403);
+    expect((await detail(run.id)).latestSpec).toMatchObject({ version: 1, status: 'proposed' });
+
+    const accepted = (await revise(1, edited).expect(200)).body;
+    expect(accepted).toMatchObject({
+      status: 'running',
+      phase: 'implement',
+      latestSpec: { version: 2, status: 'accepted', markdown: edited },
+      currentTurn: { kind: 'implement', state: 'queued' },
+    });
+    expect(accepted.repositories.map((r: { key: string }) => r.key)).toEqual(['orders-api']);
+    const specs = await api().get(`${runsBase()}/${run.id}/specs`).set('Authorization', human(MEMBER)).expect(200);
+    const [agents, persons] = specs.body.versions;
+    expect(agents).toMatchObject({
+      version: 1,
+      status: 'superseded',
+      markdown: proposal().specMarkdown,
+      reviewedBy: MEMBER.id,
+      authoredBy: null,
+    });
+    expect(persons).toMatchObject({
+      version: 2,
+      status: 'accepted',
+      reviewedBy: MEMBER.id,
+      authoredBy: MEMBER.email,
+      title: agents.title,
+      summary: agents.summary,
+      repositories: agents.repositories,
+      risks: agents.risks,
+    });
+    const events = await prisma.cloudAgentRunEvent.findMany({
+      where: { runId: run.id, type: 'run_event', payload: { path: ['code'], equals: 'scope_accepted' } },
+    });
+    expect(events.map((event) => event.payload)).toEqual([
+      { code: 'scope_accepted', text: 'Scope version 2 written by a reviewer from version 1 and accepted', version: 2 },
+    ]);
+
+    const implement = await claimTurn();
+    expect(implement.body.acceptedSpec).toMatchObject({
+      version: 2,
+      markdown: edited,
+      acceptedBy: MEMBER.email,
+      digest: createHash('sha256').update(edited).digest('hex'),
+    });
+    // The edit is the reviewer's acceptance: a second one finds nothing to review.
+    expect((await revise(2, '# Again').expect(409)).body.code).toBe('SPEC_VERSION_STALE');
   });
 
   describe('automatic acceptance', () => {

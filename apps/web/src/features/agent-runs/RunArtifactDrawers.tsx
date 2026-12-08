@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { DownloadIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import {
   agentRunActivityQueryOptions,
@@ -12,29 +12,140 @@ import { EmptyNote } from '@/components/empty-note';
 import { Badge } from '@/components/ui/badge';
 import { Segmented } from '@/components/ui/segmented';
 import { IntentMarkdown } from '@/features/intent/intent-markdown';
+import { cn } from '@/lib/utils';
 
 import { specVersions } from './agent-run-page';
 import { workflowLabels } from './agent-run-presentation';
+import { lineDiff } from './line-diff';
 import { RunDrawer } from './RunDrawer';
-import { SpecDocument } from './ScopeReview';
+import { type ReviewDraft, ScopeReview, SpecDocument } from './ScopeReview';
 import type { AgentRunDetail, AgentRunIntentRef } from './types';
+
+const CONTEXT_LINES = 3;
+
+/** Source lines, not rendered markdown: a reflowed paragraph shows as wholly changed. */
+function Changes({ before, after, since }: { before: string; after: string; since: number }) {
+  const lines = useMemo(() => lineDiff(before, after), [before, after]);
+  const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
+  const added = lines.filter((line) => line.kind === 'added').length;
+  const removed = lines.filter((line) => line.kind === 'removed').length;
+  const changed = lines.map((line) => line.kind !== 'same');
+  const far = (index: number) =>
+    index < lines.length &&
+    !changed.slice(Math.max(0, index - CONTEXT_LINES), index + CONTEXT_LINES + 1).includes(true);
+
+  const rows: React.ReactNode[] = [];
+  let shownUntil = 0;
+  for (let index = 0; index < lines.length; index++) {
+    const start = index;
+    if (far(start) && start >= shownUntil) {
+      let end = start;
+      while (far(end)) end++;
+      shownUntil = end;
+      if (end - start > CONTEXT_LINES && !expanded.has(start)) {
+        rows.push(
+          <button
+            key={start}
+            type="button"
+            onClick={() => setExpanded(new Set([...expanded, start]))}
+            className="block w-full px-2 py-0.5 text-left text-ink-4 hover:bg-surface-2 hover:text-ink-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand"
+          >
+            … {end - start} unchanged lines
+          </button>,
+        );
+        index = end - 1;
+        continue;
+      }
+    }
+    const line = lines[index]!;
+    const Line = line.kind === 'added' ? 'ins' : line.kind === 'removed' ? 'del' : 'div';
+    rows.push(
+      <Line
+        key={index}
+        className={cn(
+          'block whitespace-pre-wrap break-words px-2 no-underline',
+          line.kind === 'added' && 'bg-brand-wash text-brand-text',
+          line.kind === 'removed' && 'bg-danger-wash text-danger-text',
+        )}
+      >
+        <span className="select-none">{line.kind === 'added' ? '+ ' : line.kind === 'removed' ? '- ' : '  '}</span>
+        {line.text}
+      </Line>,
+    );
+  }
+
+  return (
+    <section aria-label={`Changes since v${since}`} className="flex flex-col gap-2">
+      <p className="text-[12.5px] text-ink-3">
+        {added + removed === 0
+          ? `The text is the same as in v${since}.`
+          : `${added} added, ${removed} removed since v${since}, as lines of the markdown source.`}
+      </p>
+      <div className="rounded-lg border border-border-soft py-1 font-mono text-[12.5px] text-ink-2">{rows}</div>
+    </section>
+  );
+}
+
+function ChangesToggle({ since, on, onChange }: { since: number; on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={() => onChange(!on)}
+      className={cn(
+        'rounded-md border border-border px-2 py-1 text-[12px] hover:bg-surface-2',
+        on ? 'bg-surface-2 text-ink-1' : 'text-ink-2',
+      )}
+    >
+      Changes since v{since}
+    </button>
+  );
+}
 
 export function SpecDrawer({
   wsId,
   run,
   version,
+  changes: openOnChanges = false,
+  review,
+  onReviewChange,
   onClose,
 }: {
   wsId: string;
   run: AgentRunDetail;
   version?: number;
+  changes?: boolean;
+  review: ReviewDraft | null;
+  onReviewChange: (review: ReviewDraft | null) => void;
   onClose: () => void;
 }) {
   const latest = run.latestSpec;
   const versions = useQuery(agentRunSpecsQueryOptions(wsId, run.id, latest?.version));
   const [selected, setSelected] = useState<number | undefined>(version);
+  const [changes, setChanges] = useState(openOnChanges);
   const all = specVersions(run, versions.data ?? []).reverse();
   const shown = all.find((spec) => spec.version === (selected ?? latest?.version)) ?? all[0];
+  // Proposals and result documents share version numbers, so the one before is the next in this list.
+  const previous = shown ? all[all.indexOf(shown) + 1] : undefined;
+  const reviewable = run.status === 'awaiting_scope_acceptance' && all[0]?.status === 'proposed' ? all[0] : undefined;
+  const reviewing = shown !== undefined && shown === reviewable;
+  const body =
+    shown && previous && changes ? (
+      <Changes
+        key={`${previous.version}-${shown.version}`}
+        before={previous.markdown}
+        after={shown.markdown}
+        since={previous.version}
+      />
+    ) : shown ? (
+      <SpecDocument spec={shown} workflow={run.workflow} commentable={reviewing} />
+    ) : (
+      <EmptyNote>
+        {workflowLabels(run.workflow).proposal
+          ? 'The agent has not proposed anything yet.'
+          : 'The agent has not proposed a scope yet.'}
+      </EmptyNote>
+    );
 
   return (
     <RunDrawer
@@ -50,6 +161,7 @@ export function SpecDrawer({
                 items={all.map((spec) => ({ value: String(spec.version), label: `v${spec.version}` }))}
               />
             )}
+            {previous && <ChangesToggle since={previous.version} on={changes} onChange={setChanges} />}
             <a
               href={`data:text/markdown;charset=utf-8,${encodeURIComponent(shown.markdown)}`}
               download={`${run.issueKey}-v${shown.version}.md`}
@@ -64,14 +176,21 @@ export function SpecDrawer({
       }
       onClose={onClose}
     >
-      {shown ? (
-        <SpecDocument spec={shown} workflow={run.workflow} />
+      {reviewable ? (
+        // Around every view, so the comments are kept while the changes or an earlier version are looked at.
+        <ScopeReview
+          wsId={wsId}
+          runId={run.id}
+          spec={reviewable}
+          proposal={workflowLabels(run.workflow).proposal}
+          draft={review}
+          onDraftChange={onReviewChange}
+          bar={reviewing}
+        >
+          {body}
+        </ScopeReview>
       ) : (
-        <EmptyNote>
-          {workflowLabels(run.workflow).proposal
-            ? 'The agent has not proposed anything yet.'
-            : 'The agent has not proposed a scope yet.'}
-        </EmptyNote>
+        body
       )}
     </RunDrawer>
   );
@@ -82,8 +201,10 @@ export function ResultDrawer({ wsId, run, onClose }: { wsId: string; run: AgentR
   const title = workflowLabels(run.workflow).result ?? 'Result';
   const documents = useQuery(agentRunResultDocumentsQueryOptions(wsId, run.id, run.resultDocuments?.at(-1)?.version));
   const [selected, setSelected] = useState<number>();
+  const [changes, setChanges] = useState(false);
   const all = [...(documents.data ?? [])].reverse();
   const shown = all.find((document) => document.version === selected) ?? all[0];
+  const previous = shown ? all[all.indexOf(shown) + 1] : undefined;
 
   return (
     <RunDrawer
@@ -99,6 +220,7 @@ export function ResultDrawer({ wsId, run, onClose }: { wsId: string; run: AgentR
                 items={all.map((document) => ({ value: String(document.version), label: `v${document.version}` }))}
               />
             )}
+            {previous && <ChangesToggle since={previous.version} on={changes} onChange={setChanges} />}
             <a
               href={`data:text/markdown;charset=utf-8,${encodeURIComponent(shown.markdown)}`}
               download={`${run.issueKey ?? 'result'}-v${shown.version}.md`}
@@ -113,7 +235,14 @@ export function ResultDrawer({ wsId, run, onClose }: { wsId: string; run: AgentR
       }
       onClose={onClose}
     >
-      {shown ? (
+      {shown && previous && changes ? (
+        <Changes
+          key={`${previous.version}-${shown.version}`}
+          before={previous.markdown}
+          after={shown.markdown}
+          since={previous.version}
+        />
+      ) : shown ? (
         <article aria-label={`${title} v${shown.version}`} className="flex flex-col gap-4">
           <h3 className="text-[16px] font-semibold text-ink-1 [text-wrap:balance]">{shown.title}</h3>
           <IntentMarkdown

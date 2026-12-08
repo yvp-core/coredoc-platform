@@ -166,6 +166,8 @@ export interface AgentRunSpec {
     decisions: Array<{ decisionIndex: number; itemId: string; outcome: string; error?: { message: string } }>;
   } | null;
   proposedAt: string;
+  /** The email of the person who wrote this version by editing the one before; null or absent when the agent wrote it. */
+  authoredBy?: string | null;
   reviewedBy: string | null;
   /** Null for a member who left and for automatic acceptance. */
   reviewedByEmail?: string | null;

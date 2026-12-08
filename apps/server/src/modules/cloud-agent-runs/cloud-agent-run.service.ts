@@ -320,6 +320,11 @@ export class CloudAgentRunService {
     return this.detail(workspaceId, runId, actor.role);
   }
 
+  async reviseScope(workspaceId: string, runId: string, version: number, actor: WorkflowActor, markdown: string) {
+    await this.scope.reviseLatest(workspaceId, runId, version, actor, markdown);
+    return this.detail(workspaceId, runId, actor.role);
+  }
+
   async requestScopeChanges(workspaceId: string, runId: string, version: number, actor: WorkflowActor, text: string) {
     await this.scope.requestChanges(workspaceId, runId, version, actor.id, text);
     return this.detail(workspaceId, runId, actor.role);

@@ -800,6 +800,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       await turnCall(resumed, 'propose-scope', { ...proposal, repositories: [] }).expect(200);
       await complete(resumed).expect(200);
       await act(run.id, 'specs/1/accept', MEMBER).expect(403);
+      await act(run.id, 'specs/1/revise', MEMBER, { markdown: '# Mine' }).expect(403);
       await act(run.id, 'specs/1/request-changes', MEMBER, { text: 'No.' }).expect(403);
       expect((await detail(run.id)).status).toBe('awaiting_scope_acceptance');
       await act(run.id, 'specs/1/request-changes', PRODUCT, { text: 'Name the columns.' }).expect(200);
@@ -999,6 +1000,42 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       expect(latestSpec.intentReviewResult).toEqual({
         decisions: [expect.objectContaining({ itemId: rule, outcome: 'accepted' })],
       });
+    });
+
+    it('a reviewer who edits it makes its decisions once, under the key of the version they read, and their version records them', async () => {
+      const rules = await advertise([DEFAULT_WORKFLOW, X, THREE, RULES]);
+      await prisma.cloudAgentRun.updateMany({
+        where: { workspaceId, status: { notIn: ['done', 'failed', 'cancelled'] } },
+        data: { status: 'cancelled' },
+      });
+      const rule = await candidate(`br-edited-${RUN}`);
+      const intentReview = { authorizingSource: source, decisions: [decision(rule, 'accept')] };
+      const { body: run } = await start({ workflow: 'rules' }).expect(201);
+      const turn = await claimTurn(rules);
+      await turnCall(turn, 'propose-scope', { ...proposal, repositories: [], intentReview }).expect(200);
+      await complete(turn).expect(200);
+
+      await act(run.id, 'specs/1/revise', MEMBER, { markdown: '# Spec\n\nReworded by a reviewer.' }).expect(200);
+
+      const made = await prisma.intentAuthorityTransition.findMany({ where: { workspaceId, itemId: rule } });
+      expect(made.map((transition) => transition.actorId)).toEqual([MEMBER.id]);
+      // The key an accept of version 1 would use: an edit lost after its review is finished by either.
+      const keys = await prisma.intentMutationRequest.findMany({
+        where: { workspaceId, idempotencyKey: { startsWith: `agent-run:${run.id}:` } },
+      });
+      expect(keys.map((key) => key.idempotencyKey)).toEqual([`agent-run:${run.id}:proposal-1`]);
+      const { versions } = (await api().get(`${runsBase()}/${run.id}/specs`).set('Authorization', human(MEMBER))).body;
+      expect(versions).toMatchObject([
+        { version: 1, status: 'superseded', intentReviewResult: null },
+        {
+          version: 2,
+          status: 'accepted',
+          authoredBy: MEMBER.email,
+          intentReview: { decisions: [{ itemId: rule }] },
+          intentReviewResult: { decisions: [{ itemId: rule, outcome: 'accepted' }] },
+        },
+      ]);
+      expect((await detail(run.id)).status).toBe('running');
     });
 
     it('a rule of a restricted domain is neither shown to nor decided by a member the domain is withheld from', async () => {
