@@ -730,6 +730,79 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
         { ...second, markdown: '# Review, second pass\n' },
       ]);
     });
+
+    describe('a last-phase question that carries the document', () => {
+      const draft = '# Review\n\nTwo orders are possible.\n';
+      const ask = (turn: Turn) =>
+        turnCall(turn, 'questions', {
+          toolUseId: 'toolu_document',
+          questions: [
+            {
+              question: 'Which clause goes first?',
+              header: 'Order',
+              options: [
+                { label: 'A', description: 'a' },
+                { label: 'B', description: 'b' },
+              ],
+              multiSelect: false,
+            },
+          ],
+          documentMarkdown: draft,
+        }).expect(200);
+      const versions = async (runId: string) =>
+        (
+          await prisma.cloudAgentRunSpecVersion.findMany({
+            where: { runId },
+            orderBy: { version: 'asc' },
+            select: { version: true, status: true, markdown: true },
+          })
+        ).slice(1);
+
+      it('shows it as a draft beside the question, and keeps the result that follows as its own version', async () => {
+        const { runId, report } = await reporting();
+        const asked = await ask(report);
+        expect(asked.body.state).toBe('open');
+        await complete(report).expect(200);
+
+        expect(await detail(runId)).toMatchObject({
+          status: 'awaiting_answer',
+          latestSpec: { version: 1, status: 'accepted' },
+          openQuestion: { requestId: asked.body.requestId, draftVersion: 2 },
+        });
+        const listed = await api().get(`${runsBase()}/${runId}/specs`).set('Authorization', human(MEMBER)).expect(200);
+        expect(listed.body.versions).toMatchObject([
+          { version: 1, status: 'accepted' },
+          { version: 2, status: 'draft', markdown: draft, repositories: [] },
+        ]);
+        expect((await act(runId, 'specs/2/accept').expect(409)).body.code).toBe('SPEC_VERSION_STALE');
+
+        await act(runId, `questions/${asked.body.requestId}/answer`, MEMBER, { answers: [{ labels: ['A'] }] }).expect(
+          200,
+        );
+        const resumed = await claimTurn();
+        const result = { summary: 'Reviewed.', documentMarkdown: '# Review\n\nClause A goes first.\n' };
+        expect((await turnCall(resumed, 'submit-result', result).expect(200)).body.accepted).toBe(true);
+        await complete(resumed).expect(200);
+
+        expect(await versions(runId)).toEqual([
+          { version: 2, status: 'draft', markdown: draft },
+          { version: 3, status: 'result', markdown: result.documentMarkdown },
+        ]);
+        const delivered = await detail(runId);
+        expect(delivered.resultDocuments).toMatchObject([{ version: 3 }]);
+        expect(delivered.questions).toEqual([expect.objectContaining({ state: 'answered', draftVersion: 2 })]);
+      });
+
+      it('keeps no draft when the question was answered at once and no person reads it', async () => {
+        const { runId, report } = await reporting();
+        await prisma.cloudAgentRun.update({ where: { id: runId }, data: { implementQuestionsPolicy: 'assume' } });
+
+        expect((await ask(report)).body.state).toBe('auto_answered');
+
+        expect(await versions(runId)).toEqual([]);
+        expect((await detail(runId)).questions).toEqual([expect.objectContaining({ draftVersion: null })]);
+      });
+    });
   });
 
   describe('workflow access', () => {

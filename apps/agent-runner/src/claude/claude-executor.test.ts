@@ -175,6 +175,9 @@ function fakeQuery(
         },
       );
 
+      if (script.ask?.length && script.resultFile !== undefined) {
+        await writeFile(join(options.cwd!, 'RESULT.md'), script.resultFile);
+      }
       for (const ask of script.ask ?? []) {
         const outcome = await askUserQuestion(options, ask, sessionId);
         record.asks.push(outcome);
@@ -881,6 +884,23 @@ describe('Claude executor in the runner loop', () => {
         await oversized.done;
         expect(oversized.seen[0]!.toolErrors.join()).toContain(`RESULT.md is ${2 * MAX_SPEC_MARKDOWN_CHARS} bytes`);
         expect(api.results).toEqual([]);
+      });
+
+      it('a question carries the content of RESULT.md, and is asked without it when there is no file or it is over the limit', async () => {
+        api.questionState = 'open';
+        const ask = (resultFile?: string) =>
+          runTurn(
+            phaseTurn(contractReview!, 'apply'),
+            { ...acmeSession, ask: [{ toolUseId: 'toolu_ask_1' }], resultFile },
+            { manifest, hostEnv: { PATH: `${root}:/usr/bin` } },
+          ).done;
+        const report = '# Contract review\n\nWhich of the two clauses goes first?\n';
+        await ask(report);
+        await ask();
+        await ask('é'.repeat(MAX_SPEC_MARKDOWN_CHARS));
+
+        const asked = { toolUseId: 'toolu_ask_1', questions: [COLOUR_QUESTION] };
+        expect(api.questions).toEqual([{ ...asked, documentMarkdown: report }, asked, asked]);
       });
     });
 

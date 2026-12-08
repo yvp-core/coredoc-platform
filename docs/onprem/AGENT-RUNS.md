@@ -348,6 +348,11 @@ produces such a document writes it there as markdown before it calls
 - The working directory is emptied after every turn. A session that paused (a
   question, a limit, a repository request) resumes without the file, so the
   skill writes it as its last step and never counts on an earlier copy.
+- A question asked while the file exists carries its content: the person
+  answering reads the document as a draft beside the question (§6). A file
+  over 256 KiB is left out and the question is asked without it. The draft is
+  not the result: the document handed in with `submit_result` is kept as its
+  own version.
 - The runner's own secrets are masked in the document, as in everything else it
   reports.
 
@@ -603,7 +608,9 @@ Then, under **Settings → Agent runs** (workspace admins):
    text it asked. When a question is about the agent's plan, the agent saves
    the plan as a draft before it asks, and the question on the run page links
    to that draft. A draft is only read: nobody accepts it or sends it back,
-   and the proposal that follows the answer is reviewed as usual.
+   and the proposal that follows the answer is reviewed as usual. In the last
+   phase the draft is the result file (§3.2) as it stood when the agent
+   asked.
 
 Each runner token shows its runner's last report, on the settings page and on
 the **Agent runs** page:
@@ -807,6 +814,9 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
 - **The result file (§3.2) needs the server upgraded before the runner.** It
   did not change the protocol version, so nothing is refused: a server from
   before it records the result and drops the document without an error.
+  The same holds for the document a last-phase question carries: a server
+  from before it records the question and drops the document, and a runner
+  from before it asks without one.
 - **The release that adds workflows (§3.2) changes the runner protocol.** A
   runner from before it is refused by the upgraded server, so no turn is
   claimed, and runs wait in the queue, until the runner image is upgraded too.
