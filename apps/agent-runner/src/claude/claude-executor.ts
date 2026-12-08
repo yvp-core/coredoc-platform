@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { copyFile, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { copyFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type {
   HookCallback,
@@ -190,6 +190,9 @@ export class ClaudeExecutor implements TurnExecutor {
         await createTurnDirectories(paths);
         await writeUserRegistryConfig(paths.home, this.options.packageRegistries ?? []);
         if (turn.hasStateArchive) await extractStateArchive(await io.downloadArchive(), paths.state);
+        // The work directory is not archived, so a paused session's result file travels with the state.
+        const keptResult = join(paths.state, RESULT_FILE);
+        if (existsSync(keptResult)) await copyFile(keptResult, join(paths.work, RESULT_FILE));
         if (phase.gate === PhaseGate.None && workflow.repositories === RepositoryMode.Write) {
           return this.implementTurn(turn, io, paths);
         }
@@ -292,7 +295,7 @@ export class ClaudeExecutor implements TurnExecutor {
     if (io.checkpoint.aborted) throw new TurnAbandoned();
     let session = await this.runSession(turn, io, paths, prompt, resume, control, questions, limits);
     let result = session.result;
-    const keep = (outcome: TurnOutcome) => this.keepFailedState(paths, io, outcome);
+    const keep = (outcome: TurnOutcome) => this.keepFailedState(paths, io, control, outcome);
     for (let invocation = 1; ; invocation += 1) {
       const spend = spendOf(result, turn);
       const lastMessage = lastMessageOf(result);
@@ -322,7 +325,7 @@ export class ClaudeExecutor implements TurnExecutor {
           questions.state.parkedQuestion === null &&
           session.checkpoint;
         const outcome: TurnOutcome = checkpoint ? { kind: 'checkpoint' } : { kind: 'ended' };
-        const archived = await this.uploadState(paths, io);
+        const archived = await this.uploadState(paths, io, control);
         return { spend, outcome: archived ?? outcome, repositories: published.reports, lastMessage };
       }
       // Resuming a session that parked a question would re-run the deferred question, so it is not resumed.
@@ -376,7 +379,19 @@ export class ClaudeExecutor implements TurnExecutor {
     }
   }
 
-  private async uploadState(paths: TurnPaths, io: TurnIO): Promise<TurnOutcome | null> {
+  private async uploadState(
+    paths: TurnPaths,
+    io: TurnIO,
+    control: RunControlState,
+    handedIn = control.submitted,
+  ): Promise<TurnOutcome | null> {
+    // Every archive is packed here: none carries a submitted result's file. One too large to submit is kept too, so
+    // the agent can still shorten it; the archive's own limit bounds it.
+    const keptResult = join(paths.state, RESULT_FILE);
+    await rm(keptResult, { force: true });
+    const written =
+      control.resultPath && !handedIn ? statSync(control.resultPath, { throwIfNoEntry: false }) : undefined;
+    if (written?.isFile()) await copyFile(control.resultPath!, keptResult);
     const archive = await packStateArchive(paths.state);
     const cap = this.options.maxArchiveBytes ?? MAX_STATE_ARCHIVE_BYTES;
     if (archive.length > cap) {
@@ -391,8 +406,14 @@ export class ClaudeExecutor implements TurnExecutor {
   }
 
   /** A failed run keeps its archive for the transcript download; not keeping it never hides the failure. */
-  private async keepFailedState(paths: TurnPaths, io: TurnIO, outcome: TurnOutcome): Promise<TurnOutcome> {
-    if (outcome.kind === 'failed') await this.uploadState(paths, io).catch(() => undefined);
+  private async keepFailedState(
+    paths: TurnPaths,
+    io: TurnIO,
+    control: RunControlState,
+    outcome: TurnOutcome,
+  ): Promise<TurnOutcome> {
+    // The server records a result's document only when its turn completes unfailed, so a failed turn's file is kept.
+    if (outcome.kind === 'failed') await this.uploadState(paths, io, control, false).catch(() => undefined);
     return outcome;
   }
 
@@ -456,14 +477,14 @@ export class ClaudeExecutor implements TurnExecutor {
       // Classified from the runner's own state: a recorded proposal or result outlives a late SDK error.
       return {
         spend,
-        outcome: await this.keepFailedState(paths, io, sessionFailureOutcome(session.failure)),
+        outcome: await this.keepFailedState(paths, io, control, sessionFailureOutcome(session.failure)),
         lastMessage,
       };
     }
     // Like an implement turn, a limit hit before any proposal, result or question continues the session.
     const checkpoint = session.checkpoint && !closed && questions.state.parkedQuestion === null;
     if (!final && existsSync(specPath)) await copyFile(specPath, keptSpec);
-    const archived = await this.uploadState(paths, io);
+    const archived = await this.uploadState(paths, io, control);
     return { spend, outcome: archived ?? { kind: checkpoint ? 'checkpoint' : 'ended' }, lastMessage };
   }
 

@@ -87,12 +87,12 @@ export function inputDocument(turn: TurnAssignment): string {
   ].join('\n');
 }
 
-/** The agent writes it beside the task source. The work directory is wiped after every turn, so none outlives its turn. */
+/** The agent writes it beside the task source. Until its result is submitted, the runner carries it across a pause of the session. */
 export const RESULT_FILE = 'RESULT.md';
 
 function resultFileLine(turn: TurnAssignment, sourcePath: string): string {
   const examples = takesPrd(turn) ? 'a PRD, a report, a review' : 'a report, a review';
-  return `When this phase produces a document for people (${examples}), write it as markdown to ${join(dirname(sourcePath), RESULT_FILE)} as your last step before ${SUBMIT_RESULT_TOOL}: its content is kept with the run and shown to reviewers. A code change needs none. The file does not outlive a pause of this session: after one, write it again.`;
+  return `When this phase produces a document for people (${examples}), write it as markdown to ${join(dirname(sourcePath), RESULT_FILE)} as your last step before ${SUBMIT_RESULT_TOOL}: its content is kept with the run and shown to reviewers. A code change needs none.`;
 }
 
 /** `sourcePath` is the turn's PRD.md or INPUT.md; INPUT.md is written beside either. */
