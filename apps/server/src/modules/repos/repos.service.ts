@@ -1,10 +1,27 @@
-import { Injectable, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, ConflictException, NotFoundException } from '@nestjs/common';
 import { ControlPlaneService, type RepoReader, readableRepos } from '../../database/control-plane.service.js';
 import { ResultStorageService } from '../push/result-storage.service.js';
 import type { ConnectRepoInput } from './repos.contract.js';
 import type { UpdateRepoInput } from './repos.contract.js';
 import type { RepoStateResponse } from './dto/repo-state.dto.js';
-import { bindRepoIntentIdentity, resolveIntentRepoKey } from './repo-intent-identity.js';
+import { normalizeGitRemote } from '../../libs/git-remote.js';
+import { bindRepoIntentIdentity, graphRepoHashOf, resolveIntentRepoKey } from './repo-intent-identity.js';
+
+/**
+ * A connect that carries no graph key: nothing was parsed, so the key is minted
+ * here from the durable key, by the algorithm a later parse will use. The
+ * remote is all such a row has to offer, so one that cannot be normalized is
+ * refused instead of stored as "no durable remote".
+ */
+function connectedWithoutParse(input: ConnectRepoInput) {
+  const intentRepoKey = input.intentRepoKey || input.repoName;
+  const gitUrl = input.gitUrl?.trim();
+  if (!gitUrl) throw new BadRequestException('gitUrl is required to connect a repo without a parsed repoKey');
+  if (normalizeGitRemote(gitUrl).status !== 'normalized') {
+    throw new BadRequestException('gitUrl must be a plain clone URL (https, ssh, git or scp form)');
+  }
+  return { ...input, repoKey: graphRepoHashOf(intentRepoKey), intentRepoKey, gitUrl };
+}
 
 @Injectable()
 export class ReposService {
@@ -26,7 +43,8 @@ export class ReposService {
    * permanently unbound — and the obvious retry answers "already connected",
    * so the caller had no remedy at all (spec §6.5 review finding).
    */
-  async connectRepo(workspaceId: string, dto: ConnectRepoInput) {
+  async connectRepo(workspaceId: string, input: ConnectRepoInput) {
+    const dto = input.repoKey === undefined ? connectedWithoutParse(input) : { ...input, repoKey: input.repoKey };
     // Proved BEFORE the row exists: a durable key that does not reproduce the
     // graph key is a caller bug, and refusing it here avoids opening a
     // transaction the caller is about to have rolled back.
@@ -34,6 +52,14 @@ export class ReposService {
 
     try {
       return await this.controlPlane.withRepositoryLock(workspaceId, async (transaction) => {
+        // Only the derived path: a parsing client may already publish two keys
+        // under one name, and that stays as it was.
+        if (
+          input.repoKey === undefined &&
+          (await transaction.workspaceRepo.findFirst({ where: { workspaceId, repoName: dto.repoName } }))
+        ) {
+          throw new ConflictException(`A repo named "${dto.repoName}" is already connected to this workspace`);
+        }
         await this.controlPlane.createRepoIn(transaction, workspaceId, dto);
         // A fresh row is always unbound, so this binding cannot conflict; a
         // storage-constraint backstop that does fire aborts the whole
@@ -47,7 +73,7 @@ export class ReposService {
       });
     } catch (error: unknown) {
       if (error instanceof Error && error.message.includes('Unique constraint')) {
-        throw new ConflictException(`Repo "${dto.repoKey}" is already connected to this workspace`);
+        throw new ConflictException(`Repo "${input.repoKey ?? dto.repoName}" is already connected to this workspace`);
       }
       throw error;
     }

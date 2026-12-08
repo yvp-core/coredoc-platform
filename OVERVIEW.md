@@ -1,7 +1,8 @@
 # Coredoc — How It Works
 
-Coredoc turns repositories into a code graph that developers and AI agents can
-query. The desktop app is the main entry point; CLI and CI cover automated workflows.
+This page covers the graph flow: Coredoc turns repositories into a code graph that
+developers and AI agents can query, from the desktop app, the CLI or CI. Agent runs
+and product intent are described in [the architecture](ARCHITECTURE.md).
 A declarative extraction profile describes a repository's conventions, and language
 substrates provide syntax and optional semantic facts to the shared parser engine.
 

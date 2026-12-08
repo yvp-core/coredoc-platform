@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { copyFile, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { copyFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type {
   HookCallback,
@@ -36,10 +36,19 @@ import type { RunnerApiClient } from '../runner-api.js';
 import { type TurnExecutor, type TurnIO, type TurnResult, TurnAbandoned } from '../runner.js';
 import { deliver } from '../delivery/deliver.js';
 import { failedOutcome as failed, reportingFailures, TurnFailure } from '../turn-failure.js';
+import { serverDriveFiles } from './drive-files.js';
 import { classifyModelFailure } from './model-failure.js';
-import { implementPrompt, inputDocument, RESULT_FILE, runPreamble, scopePrompt, startsFromInput } from './prompts.js';
+import {
+  implementPrompt,
+  inputDocument,
+  RESULT_FILE,
+  runPreamble,
+  scopePrompt,
+  startsFromInput,
+  takesPrd,
+} from './prompts.js';
 import { QuestionBridge } from './question-bridge.js';
-import { RUN_CONTROL_SERVER, type RunControlState, runControlServer } from './run-control.js';
+import { FILE_TRANSFER_TOOLS, RUN_CONTROL_SERVER, type RunControlState, runControlServer } from './run-control.js';
 import { sessionEnvironment } from './session-environment.js';
 import { SessionEvents } from './session-events.js';
 import { extractStateArchive, packStateArchive } from './state-archive.js';
@@ -181,6 +190,9 @@ export class ClaudeExecutor implements TurnExecutor {
         await createTurnDirectories(paths);
         await writeUserRegistryConfig(paths.home, this.options.packageRegistries ?? []);
         if (turn.hasStateArchive) await extractStateArchive(await io.downloadArchive(), paths.state);
+        // The work directory is not archived, so a paused session's result file travels with the state.
+        const keptResult = join(paths.state, RESULT_FILE);
+        if (existsSync(keptResult)) await copyFile(keptResult, join(paths.work, RESULT_FILE));
         if (phase.gate === PhaseGate.None && workflow.repositories === RepositoryMode.Write) {
           return this.implementTurn(turn, io, paths);
         }
@@ -283,7 +295,7 @@ export class ClaudeExecutor implements TurnExecutor {
     if (io.checkpoint.aborted) throw new TurnAbandoned();
     let session = await this.runSession(turn, io, paths, prompt, resume, control, questions, limits);
     let result = session.result;
-    const keep = (outcome: TurnOutcome) => this.keepFailedState(paths, io, outcome);
+    const keep = (outcome: TurnOutcome) => this.keepFailedState(paths, io, control, outcome);
     for (let invocation = 1; ; invocation += 1) {
       const spend = spendOf(result, turn);
       const lastMessage = lastMessageOf(result);
@@ -313,7 +325,7 @@ export class ClaudeExecutor implements TurnExecutor {
           questions.state.parkedQuestion === null &&
           session.checkpoint;
         const outcome: TurnOutcome = checkpoint ? { kind: 'checkpoint' } : { kind: 'ended' };
-        const archived = await this.uploadState(paths, io);
+        const archived = await this.uploadState(paths, io, control);
         return { spend, outcome: archived ?? outcome, repositories: published.reports, lastMessage };
       }
       // Resuming a session that parked a question would re-run the deferred question, so it is not resumed.
@@ -367,7 +379,19 @@ export class ClaudeExecutor implements TurnExecutor {
     }
   }
 
-  private async uploadState(paths: TurnPaths, io: TurnIO): Promise<TurnOutcome | null> {
+  private async uploadState(
+    paths: TurnPaths,
+    io: TurnIO,
+    control: RunControlState,
+    handedIn = control.submitted,
+  ): Promise<TurnOutcome | null> {
+    // Every archive is packed here: none carries a submitted result's file. One too large to submit is kept too, so
+    // the agent can still shorten it; the archive's own limit bounds it.
+    const keptResult = join(paths.state, RESULT_FILE);
+    await rm(keptResult, { force: true });
+    const written =
+      control.resultPath && !handedIn ? statSync(control.resultPath, { throwIfNoEntry: false }) : undefined;
+    if (written?.isFile()) await copyFile(control.resultPath!, keptResult);
     const archive = await packStateArchive(paths.state);
     const cap = this.options.maxArchiveBytes ?? MAX_STATE_ARCHIVE_BYTES;
     if (archive.length > cap) {
@@ -382,8 +406,14 @@ export class ClaudeExecutor implements TurnExecutor {
   }
 
   /** A failed run keeps its archive for the transcript download; not keeping it never hides the failure. */
-  private async keepFailedState(paths: TurnPaths, io: TurnIO, outcome: TurnOutcome): Promise<TurnOutcome> {
-    if (outcome.kind === 'failed') await this.uploadState(paths, io).catch(() => undefined);
+  private async keepFailedState(
+    paths: TurnPaths,
+    io: TurnIO,
+    control: RunControlState,
+    outcome: TurnOutcome,
+  ): Promise<TurnOutcome> {
+    // The server records a result's document only when its turn completes unfailed, so a failed turn's file is kept.
+    if (outcome.kind === 'failed') await this.uploadState(paths, io, control, false).catch(() => undefined);
     return outcome;
   }
 
@@ -447,14 +477,14 @@ export class ClaudeExecutor implements TurnExecutor {
       // Classified from the runner's own state: a recorded proposal or result outlives a late SDK error.
       return {
         spend,
-        outcome: await this.keepFailedState(paths, io, sessionFailureOutcome(session.failure)),
+        outcome: await this.keepFailedState(paths, io, control, sessionFailureOutcome(session.failure)),
         lastMessage,
       };
     }
     // Like an implement turn, a limit hit before any proposal, result or question continues the session.
     const checkpoint = session.checkpoint && !closed && questions.state.parkedQuestion === null;
     if (!final && existsSync(specPath)) await copyFile(specPath, keptSpec);
-    const archived = await this.uploadState(paths, io);
+    const archived = await this.uploadState(paths, io, control);
     return { spend, outcome: archived ?? { kind: checkpoint ? 'checkpoint' : 'ended' }, lastMessage };
   }
 
@@ -706,7 +736,10 @@ export class ClaudeExecutor implements TurnExecutor {
     const preToolUse: HookCallback = async (input) => {
       if (input.hook_event_name !== 'PreToolUse') return {};
       // A subagent's run-control call would end or redirect the turn the main agent owns.
-      if (input.agent_id && input.tool_name.startsWith(`mcp__${RUN_CONTROL_SERVER}__`)) {
+      const runControlTool = input.tool_name.startsWith(`mcp__${RUN_CONTROL_SERVER}__`)
+        ? input.tool_name.slice(`mcp__${RUN_CONTROL_SERVER}__`.length)
+        : null;
+      if (input.agent_id && runControlTool !== null && !FILE_TRANSFER_TOOLS.includes(runControlTool)) {
         return {
           hookSpecificOutput: {
             hookEventName: 'PreToolUse',
@@ -746,6 +779,17 @@ export class ClaudeExecutor implements TurnExecutor {
         },
       };
     };
+    // The session's Google tools and the runner's file transfers answer to the same grant and the same token.
+    control.driveFiles =
+      turn.mcp && workflow.tools.google.includes(ToolAccess.Read)
+        ? serverDriveFiles({
+            url: `${this.options.api.resolve(turn.mcp.path)}?toolset=agent-google`,
+            token: turn.mcp.token,
+            roots: [paths.work, paths.state, paths.tmp],
+            write: workflow.tools.google.includes(ToolAccess.Write),
+            timeoutMs: MCP_TOOL_TIMEOUT_MS,
+          })
+        : undefined;
     const mcpServers: Options['mcpServers'] = {
       [RUN_CONTROL_SERVER]: runControlServer(io, control, phase.gate, entrySkill),
     };
@@ -942,13 +986,15 @@ function spendOf(result: SessionOutcome['result'], turn: TurnAssignment): TurnRe
 /**
  * PRD.md, or INPUT.md for a run that started from an input and has no issue, so no PRD, yet.
  * A run with a `longtext` field keeps INPUT.md beside its PRD: the prompt points at the file for that value.
+ * A turn that takes no PRD gets INPUT.md alone, also once the run has an issue.
  */
 async function writeTaskSource(turn: TurnAssignment, work: string): Promise<string> {
+  const inputOnly = turn.prd === null || !takesPrd(turn);
   const longtext = turn.workflow.input?.fields.some((field) => field.type === 'longtext');
-  if (turn.run.input !== null && (turn.prd === null || longtext)) {
+  if (turn.run.input !== null && (inputOnly || longtext)) {
     const inputPath = join(work, 'INPUT.md');
     await writeFile(inputPath, inputDocument(turn), 'utf8');
-    if (turn.prd === null) return inputPath;
+    if (inputOnly) return inputPath;
   }
   const prdPath = join(work, 'PRD.md');
   await writeFile(prdPath, turn.prd?.markdown ?? '(The server sent no PRD.)\n', 'utf8');

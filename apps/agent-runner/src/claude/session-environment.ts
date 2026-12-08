@@ -16,6 +16,7 @@ const PASSTHROUGH = [
   'NODE_EXTRA_CA_CERTS',
   'SSL_CERT_FILE',
   'SSL_CERT_DIR',
+  'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
 ];
 
 export interface SessionEnvironmentInput {

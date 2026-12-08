@@ -177,6 +177,11 @@ export const WorkflowShapeSchema = z.object({
   labels: WorkflowLabelsSchema.optional(),
   /** Absent from runners before inputs and from workflows that start from an issue. */
   input: WorkflowInputSchema.optional(),
+  /**
+   * `false`: the run's input is its only task source, also once it has an issue; the agent gets no PRD.
+   * Absent from runners before it and from workflows that take the PRD.
+   */
+  prd: z.literal(false).optional(),
 });
 export type WorkflowShape = z.infer<typeof WorkflowShapeSchema>;
 

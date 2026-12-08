@@ -90,3 +90,14 @@ describe('workflow shape input', () => {
     expect(WorkflowShapeSchema.safeParse({ ...DEFAULT_WORKFLOW_SHAPE, input }).success).toBe(false);
   });
 });
+
+describe('workflow shape prd', () => {
+  it('keeps `prd: false` and adds nothing to a shape without it', () => {
+    expect(WorkflowShapeSchema.parse({ ...DEFAULT_WORKFLOW_SHAPE, prd: false }).prd).toBe(false);
+    expect(WorkflowShapeSchema.parse(DEFAULT_WORKFLOW_SHAPE)).not.toHaveProperty('prd');
+  });
+
+  it('refuses `prd: true`, which is what a workflow without the key already means', () => {
+    expect(WorkflowShapeSchema.safeParse({ ...DEFAULT_WORKFLOW_SHAPE, prd: true }).success).toBe(false);
+  });
+});

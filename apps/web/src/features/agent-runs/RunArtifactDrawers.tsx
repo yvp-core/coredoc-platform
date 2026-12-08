@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
-import { DownloadIcon } from 'lucide-react';
+import { Link, useRouter } from '@tanstack/react-router';
+import { DownloadIcon, LinkIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
 import {
@@ -102,11 +102,37 @@ function ChangesToggle({ since, on, onChange }: { since: number; on: boolean; on
   );
 }
 
+/** Copies the address of the run page with this document open, for the version being shown. */
+function CopyLink({ search }: { search: { spec?: number; changes?: boolean; result?: number } }) {
+  const router = useRouter();
+  const href = window.location.origin + router.buildLocation({ to: '.', search }).href;
+  const [copied, setCopied] = useState<{ href: string; ok: boolean }>();
+  const status = copied?.href === href ? (copied.ok ? 'Copied' : 'Copy failed') : 'Copy link';
+  return (
+    <button
+      type="button"
+      onClick={() =>
+        void navigator.clipboard.writeText(href).then(
+          () => setCopied({ href, ok: true }),
+          () => setCopied({ href, ok: false }),
+        )
+      }
+      title="Copy a link to this version"
+      className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[12px] text-ink-2 hover:bg-surface-2"
+    >
+      <LinkIcon className="size-3.5" />
+      {status}
+    </button>
+  );
+}
+
+/** The version and the changes view are the page's, from the URL; a version that is not listed shows the default. */
 export function SpecDrawer({
   wsId,
   run,
   version,
-  changes: openOnChanges = false,
+  changes = false,
+  onShow,
   review,
   onReviewChange,
   onClose,
@@ -115,17 +141,16 @@ export function SpecDrawer({
   run: AgentRunDetail;
   version?: number;
   changes?: boolean;
+  onShow: (version: number, changes: boolean) => void;
   review: ReviewDraft | null;
   onReviewChange: (review: ReviewDraft | null) => void;
   onClose: () => void;
 }) {
   const latest = run.latestSpec;
   const versions = useQuery(agentRunSpecsQueryOptions(wsId, run.id, newestSpecVersion(run)));
-  const [selected, setSelected] = useState<number | undefined>(version);
-  const [changes, setChanges] = useState(openOnChanges);
   const all = specVersions(run, versions.data ?? []).reverse();
   const newest = all.find(isProposal);
-  const shown = all.find((spec) => spec.version === (selected ?? latest?.version)) ?? newest ?? all[0];
+  const shown = all.find((spec) => spec.version === (version ?? latest?.version)) ?? newest ?? all[0];
   // Proposals and result documents share version numbers, so the one before is the next proposal in
   // this list. A draft is passed over: a reviewer compares with what was last proposed.
   const previous = shown ? all.slice(all.indexOf(shown) + 1).find(isProposal) : undefined;
@@ -159,17 +184,20 @@ export function SpecDrawer({
             {all.length > 1 && (
               <Segmented
                 value={String(shown.version)}
-                onChange={(value) => setSelected(Number(value))}
+                onChange={(value) => onShow(Number(value), changes)}
                 items={all.map((spec) => ({
                   value: String(spec.version),
                   label: isProposal(spec) ? `v${spec.version}` : `v${spec.version} draft`,
                 }))}
               />
             )}
-            {previous && <ChangesToggle since={previous.version} on={changes} onChange={setChanges} />}
+            {previous && (
+              <ChangesToggle since={previous.version} on={changes} onChange={(on) => onShow(shown.version, on)} />
+            )}
+            <CopyLink search={{ spec: shown.version, changes: (previous && changes) || undefined }} />
             <a
               href={`data:text/markdown;charset=utf-8,${encodeURIComponent(shown.markdown)}`}
-              download={`${run.issueKey}-v${shown.version}.md`}
+              download={`${run.issueKey ?? 'spec'}-v${shown.version}.md`}
               title="Download this version as markdown"
               className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[12px] text-ink-2 hover:bg-surface-2"
             >
@@ -202,13 +230,24 @@ export function SpecDrawer({
 }
 
 /** A document a result handed in: nothing accepts it or sends it back, so there are no review controls. */
-export function ResultDrawer({ wsId, run, onClose }: { wsId: string; run: AgentRunDetail; onClose: () => void }) {
+export function ResultDrawer({
+  wsId,
+  run,
+  version,
+  onShow,
+  onClose,
+}: {
+  wsId: string;
+  run: AgentRunDetail;
+  version?: number;
+  onShow: (version: number) => void;
+  onClose: () => void;
+}) {
   const title = workflowLabels(run.workflow).result ?? 'Result';
   const documents = useQuery(agentRunResultDocumentsQueryOptions(wsId, run.id, run.resultDocuments?.at(-1)?.version));
-  const [selected, setSelected] = useState<number>();
   const [changes, setChanges] = useState(false);
   const all = [...(documents.data ?? [])].reverse();
-  const shown = all.find((document) => document.version === selected) ?? all[0];
+  const shown = all.find((document) => document.version === version) ?? all[0];
   const previous = shown ? all[all.indexOf(shown) + 1] : undefined;
 
   return (
@@ -221,11 +260,12 @@ export function ResultDrawer({ wsId, run, onClose }: { wsId: string; run: AgentR
             {all.length > 1 && (
               <Segmented
                 value={String(shown.version)}
-                onChange={(value) => setSelected(Number(value))}
+                onChange={(value) => onShow(Number(value))}
                 items={all.map((document) => ({ value: String(document.version), label: `v${document.version}` }))}
               />
             )}
             {previous && <ChangesToggle since={previous.version} on={changes} onChange={setChanges} />}
+            <CopyLink search={{ result: shown.version }} />
             <a
               href={`data:text/markdown;charset=utf-8,${encodeURIComponent(shown.markdown)}`}
               download={`${run.issueKey ?? 'result'}-v${shown.version}.md`}

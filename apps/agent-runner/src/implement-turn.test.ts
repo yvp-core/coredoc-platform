@@ -791,6 +791,28 @@ describe('implement turns in the runner loop', () => {
       expect(api.completions[0]!.body.outcome).toMatchObject({ kind: 'failed', code: RunFailureCode.PushRejected });
     });
 
+    it('a result file whose turn failed after the submit is handed in by the continued run', async () => {
+      const { bare, repo } = await orders({ branchCreated: true });
+      await pushAsPerson(bare, BRANCH, 'earlier-turn.txt', 'pushed by an earlier turn\n');
+      const report = '# Orders export\n\nWhat changed and why.\n';
+      const failed = runTurn(implementAssignment([repo]), [
+        {
+          act: async (cwd) => {
+            await writeFile(join(cwd, 'RESULT.md'), report);
+            await writeFile(join(cwd, 'orders-api', 'src', 'orders.ts'), 'export const orders = [3];\n');
+            await pushAsPerson(bare, BRANCH, 'person.txt', 'a person\n');
+          },
+          submit: RESULT,
+        },
+      ]);
+      await failed.done;
+      expect(api.completions[0]!.body.outcome).toMatchObject({ kind: 'failed', code: RunFailureCode.PushRejected });
+
+      api.results.length = 0;
+      await runTurn(implementAssignment([repo], { hasStateArchive: true }), [{ submit: RESULT }]).done;
+      expect(api.results).toEqual([expect.objectContaining({ documentMarkdown: report })]);
+    });
+
     it('a push that fails for a later repository still reports the heads already pushed', async () => {
       const { bare: ordersBare, repo: ordersRepo } = await orders();
       const billingBare = await bareRemote(root, 'billing', { 'src/billing.ts': 'export const billing = 0;\n' });

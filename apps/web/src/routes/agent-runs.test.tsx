@@ -1603,7 +1603,7 @@ describe('agent runs routes', () => {
       const drawer = await screen.findByRole('dialog', { name: 'Spec' });
       fireEvent.click(await within(drawer).findByRole('button', { name: 'v1' }));
 
-      const document = within(drawer).getByRole('article', { name: 'Spec v1' });
+      const document = await within(drawer).findByRole('article', { name: 'Spec v1' });
       expect(within(document).getByText('Changes requested')).toBeInTheDocument();
       expect(within(document).getByText('Cover billing too.')).toBeInTheDocument();
       // An earlier version is read, not reviewed.
@@ -1642,7 +1642,7 @@ describe('agent runs routes', () => {
 
       expect(within(drawer).getByRole('button', { name: 'Changes since v1' })).toHaveAttribute('aria-pressed', 'true');
       fireEvent.click(within(drawer).getByRole('button', { name: 'v1' }));
-      expect(within(drawer).getByRole('article', { name: 'Spec v1' })).toBeInTheDocument();
+      expect(await within(drawer).findByRole('article', { name: 'Spec v1' })).toBeInTheDocument();
       expect(within(drawer).queryByRole('button', { name: /Changes since/ })).toBeNull();
     });
 
@@ -1902,7 +1902,7 @@ describe('agent runs routes', () => {
       expect(within(drawer).queryByRole('button', { name: 'Accept scope' })).toBeNull();
 
       fireEvent.click(within(drawer).getByRole('button', { name: 'v3' }));
-      expect(within(drawer).getByRole('button', { name: 'Accept scope' })).toBeInTheDocument();
+      expect(await within(drawer).findByRole('button', { name: 'Accept scope' })).toBeInTheDocument();
       expect(within(drawer).getByRole('button', { name: 'Changes since v1' })).toBeInTheDocument();
     });
 
@@ -1969,8 +1969,8 @@ describe('agent runs routes', () => {
       ]);
 
       fireEvent.click(within(drawer).getByRole('button', { name: 'v2' }));
+      const earlier = await within(drawer).findByRole('article', { name: 'Result v2' });
       expect(within(drawer).queryByRole('button', { name: /Changes since/ })).toBeNull();
-      const earlier = within(drawer).getByRole('article', { name: 'Result v2' });
       expect(within(earlier).getByText('Section 3 is unclear.')).toBeInTheDocument();
       expect(download()).toHaveAttribute('download', 'PROJ-7-v2.md');
       expect(within(drawer).queryByRole('button', { name: /accept|request changes/i })).toBeNull();
@@ -1993,6 +1993,93 @@ describe('agent runs routes', () => {
       mount(`/w/acme/agent-runs/${RUN_ID}`);
       expect(await screen.findByRole('button', { name: 'Spec: v1 · Accepted' })).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /^(Result|Report):/ })).toBeNull();
+    });
+  });
+
+  describe('a link to a document version', () => {
+    const report = (version: number) => ({
+      version,
+      phase: 'report',
+      title: `Pass ${version}`,
+      submittedAt: '2026-10-10T09:30:00.000Z',
+      markdown: `# Report v${version}`,
+    });
+    beforeEach(() => {
+      specs = [spec(1, 'changes_requested', { reviewText: 'Cover billing too.' }), spec(2, 'proposed')];
+      resultDocuments = [report(3), report(4)];
+      detail = run({
+        status: 'awaiting_scope_acceptance',
+        currentTurn: null,
+        latestSpec: specs[1],
+        resultDocuments: resultDocuments.map(({ markdown: _text, ...listed }) => listed),
+      });
+    });
+
+    it('opens the spec version the URL names, with its own markdown to download, or on the changes', async () => {
+      mount(`/w/acme/agent-runs/${RUN_ID}?spec=1`);
+      const drawer = await screen.findByRole('dialog', { name: 'Spec' });
+      expect(await within(drawer).findByRole('article', { name: 'Spec v1' })).toBeInTheDocument();
+      const download = within(drawer).getByTitle('Download this version as markdown');
+      expect(download).toHaveAttribute('download', 'PROJ-7-v1.md');
+      expect(decodeURIComponent(download.getAttribute('href')!)).toContain('# Spec v1');
+
+      cleanup();
+      mount(`/w/acme/agent-runs/${RUN_ID}?spec=2&changes=1`);
+      expect(await screen.findByRole('region', { name: 'Changes since v1' })).toBeInTheDocument();
+    });
+
+    it('puts the version being shown in the URL, clears it on close, and reopens it on back', async () => {
+      const router = mount(`/w/acme/agent-runs/${RUN_ID}`);
+      fireEvent.click(await screen.findByRole('button', { name: 'Review v2' }));
+      const drawer = await screen.findByRole('dialog', { name: 'Spec' });
+      expect(router.state.location.search).toEqual({ spec: 2 });
+
+      fireEvent.click(await within(drawer).findByRole('button', { name: 'v1' }));
+      expect(await within(drawer).findByRole('article', { name: 'Spec v1' })).toBeInTheDocument();
+      expect(router.state.location.search).toEqual({ spec: 1 });
+
+      fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(router.state.location.search).toEqual({});
+
+      router.history.back();
+      const reopened = await screen.findByRole('dialog', { name: 'Spec' });
+      expect(within(reopened).getByRole('article', { name: 'Spec v1' })).toBeInTheDocument();
+    });
+
+    it('opens the result document the URL names, and the rail’s entry on the newest', async () => {
+      const router = mount(`/w/acme/agent-runs/${RUN_ID}?result=3`);
+      const drawer = await screen.findByRole('dialog', { name: 'Result' });
+      expect(await within(drawer).findByRole('article', { name: 'Result v3' })).toBeInTheDocument();
+
+      fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Result: v4' }));
+      expect(
+        await within(await screen.findByRole('dialog', { name: 'Result' })).findByRole('article', {
+          name: 'Result v4',
+        }),
+      ).toBeInTheDocument();
+      expect(router.state.location.search).toEqual({ result: 4 });
+    });
+
+    it('shows the default for a version that does not exist, and copies a link to what is shown', async () => {
+      const writeText = vi.fn(async (_text: string) => undefined);
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      mount(`/w/acme/agent-runs/${RUN_ID}?spec=9`);
+      const drawer = await screen.findByRole('dialog', { name: 'Spec' });
+      expect(await within(drawer).findByRole('article', { name: 'Spec v2' })).toBeInTheDocument();
+      fireEvent.click(within(drawer).getByRole('button', { name: 'Copy link' }));
+      expect(await within(drawer).findByRole('button', { name: 'Copied' })).toBeInTheDocument();
+      expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/w/acme/agent-runs/${RUN_ID}?spec=2`);
+
+      cleanup();
+      mount(`/w/acme/agent-runs/${RUN_ID}?result=2`);
+      const result = await screen.findByRole('dialog', { name: 'Result' });
+      expect(await within(result).findByRole('article', { name: 'Result v4' })).toBeInTheDocument();
+      fireEvent.click(within(result).getByRole('button', { name: 'Copy link' }));
+      await waitFor(() =>
+        expect(writeText).toHaveBeenLastCalledWith(`${window.location.origin}/w/acme/agent-runs/${RUN_ID}?result=4`),
+      );
     });
   });
 
