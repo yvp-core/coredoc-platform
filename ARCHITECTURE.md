@@ -1,13 +1,144 @@
 # Coredoc Architecture
 
-Last checked against source: 2026-09-22
+Last checked against source: 2026-12-08
 
-Coredoc extracts a code graph from repositories, makes it queryable by agents,
-and lets teams share it. Desktop is the primary product surface; CLI/SDK and CI
-reuse the parsing and publication workflows. The diagram below covers local and
-hosted-cloud flows; customer on-prem deployments use Neo4j as their primary graph database.
+Coredoc runs software work as **agent runs** and keeps the product knowledge those
+runs read. A run takes a Jira issue or a declared input, works through the phases
+of a workflow in a runner that holds only the customer's credentials, and stops at
+each gate for a person in the web app. Two stores back it: **product intent**
+(reviewed product decisions) and the **code graph** extracted from repositories.
+The first half of this document covers runs, intent and the cloud MCP; the second
+half covers the graph pipeline (CLI, parser, storage, local MCP, desktop).
+Customer on-prem deployments use Neo4j as their primary graph database.
 
-## System Overview
+## Agent runs
+
+```mermaid
+flowchart LR
+    Person[Person · web app] -->|start, answer, accept, send back| Server[Server · run state]
+    Jira[Jira label or status] --> Server
+    Runner[Agent runner · Claude Code] -->|claim, heartbeat, events, propose, ask, submit, complete| Server
+    Runner -->|per-turn token| CloudMCP[Cloud MCP]
+    Runner -->|coredoc/** branches, draft PRs| GitHub
+```
+
+The server owns run state and calls no model. The runner makes only outbound
+requests: it claims one turn at a time, runs Claude Code through the Agent SDK,
+and reports back. The contract is
+[`packages/core/src/agent-runner/protocol.ts`](packages/core/src/agent-runner/protocol.ts);
+every claim carries `RUNNER_PROTOCOL_VERSION`, and every request about a turn
+carries the claim's lease token. Operator-facing behavior, limits and risks are in
+[docs/onprem/AGENT-RUNS.md](docs/onprem/AGENT-RUNS.md). Agent runs are switched on
+per workspace and are off by default.
+
+**Workflows, phases and gates.** A workflow is an ordered list of phases, each run
+in its own Claude Code session. A phase with gate `acceptance` ends with a proposal
+that a person accepts or sends back; the last phase has gate `none` and ends with a
+result. With `delivery: pull-request` a final `delivery` turn, without an agent,
+opens draft pull requests from the run's `coredoc/**` branches. Nothing is merged.
+The built-in `default` workflow is scope → acceptance → implement → pull requests,
+with the Jira issue description as the PRD. A runner image may carry a manifest
+([`manifest.ts`](packages/core/src/agent-runner/manifest.ts)) that declares its own
+workflows, plugins, entry skills, tool grants, MCP servers and start inputs. The
+runner advertises workflow shapes with each claim, and a run keeps the shape it
+started with.
+
+**Runs and turns.** A run starts from the web app, a Jira label, or a Jira status
+trigger. Its statuses are in
+[`run-states.ts`](apps/server/src/modules/cloud-agent-runs/run-states.ts): queued,
+running, awaiting answer, awaiting scope acceptance, delivering, done, failed,
+cancelled. Each claimed turn has a lease kept alive by heartbeats. The session's
+state is archived to object storage between turns so the next turn resumes it. A
+failed or done run can be continued; a run can be re-run.
+
+**Questions.** The agent asks through `AskUserQuestion`; the runner reports the
+question and, under the pause policy, parks the session until a person answers.
+Under the assume policy the question is answered at once and the agent lists its
+assumptions. A question may be handed to a consultant, who sees only the questions
+handed to them on runs they are assigned to.
+
+**Proposals and result documents.** `propose_scope` stores a spec version
+(`draft`, `proposed`, `accepted`, `changes_requested`, `superseded`). A person
+accepts a version or requests changes with a message. A proposal can list review
+decisions on product intent; they are made by the person who accepts it, in that
+person's session, never by a turn token. `submit_result` ends the last phase and
+may hand in a markdown document, kept as a `result` version beside the proposals.
+
+**Credentials.** The runner's environment holds the model key, the bot's GitHub
+token and the runner token, and none of the server's secrets. For each agent turn
+the server mints a short-lived token for the cloud MCP whose permissions follow the
+workflow's tool grants and the phase.
+
+| Concern | Where |
+| --- | --- |
+| Runner API (claim, heartbeat, events, propose, questions, result, archive, complete) | `apps/server/src/modules/cloud-agent-runs/cloud-agent-runner.controller.ts`, `cloud-agent-turn.service.ts`, `turn-lease.ts` |
+| Member API (start, read, accept, request changes, answer, cancel, continue, re-run, settings) | `cloud-agent-runs.controller.ts`, `cloud-agent-run.service.ts` |
+| Statuses, transitions, workflow of a run | `run-states.ts`, `run-transitions.ts`, `run-workflow.ts` |
+| Proposals, questions, delivery, triggers, sweeps | `cloud-agent-run-scope.service.ts`, `cloud-agent-run-questions.service.ts`, `cloud-agent-run-delivery.service.ts`, `cloud-agent-run-trigger.service.ts`, `cloud-agent-run-sweep.service.ts` |
+| Consultant API | `cloud-agent-runs-consultant.controller.ts` |
+| Tables | `CloudAgentRun*`, `AgentRunSettings`, `AgentRunnerSeen` in `apps/server/prisma/schema.prisma` |
+| Runner loop and API client | `apps/agent-runner/src/main.ts`, `runner.ts`, `runner-api.ts` |
+| Session: prompts, run-control tools, questions, tool policy, state archive | `apps/agent-runner/src/claude/` (`claude-executor.ts`, `prompts.ts`, `run-control.ts`, `question-bridge.ts`, `tool-policy.ts`, `state-archive.ts`) |
+| Clones, branches, secret scan, pull requests | `apps/agent-runner/src/git/`, `src/github/`, `src/delivery/deliver.ts` |
+| Runner image and chart | `apps/agent-runner/Dockerfile`, `charts/coredoc/templates/agent-runner-deployment.yaml` |
+
+`apps/server/src/modules/agent-runs` is a different thing: it records usage of
+agent runs made in the desktop app (`DesktopAgentRun`). Cloud agent runs live in
+`cloud-agent-runs`.
+
+### Web app
+
+`apps/web` is a React SPA built separately and served by `apps/server` on the same
+origin. Its workspace sections are Overview, Repositories, Teams, Analytics,
+Intent, Agent runs and Settings; Intent and Agent runs appear only where the
+workspace has them enabled.
+
+- `src/routes/agent-runs.tsx` lists runs and holds the start form: a workflow, then
+  a Jira issue key or the workflow's declared input fields.
+- `src/routes/agent-run.tsx` is the run page: stages, the conversation of questions
+  and events, the latest proposal with its versions, the result document, the
+  activity trace, and cancel, continue and re-run. Components are in
+  `src/features/agent-runs/` (`QuestionCard.tsx`, `ScopeReview.tsx`,
+  `RunArtifactDrawers.tsx`, `RunConversation.tsx`).
+- `src/routes/consultant.tsx` is the consultant's page.
+- `src/features/settings/AgentRunsPanel.tsx` holds agent run settings.
+- `src/routes/intent.tsx` and `src/features/intent/` browse, review and release intent.
+
+## Product intent
+
+Product intent is the workspace's record of product decisions: domains, features
+and items, each item a `candidate` until a person accepts, rejects or supersedes
+it. It exists only in a cloud workspace (PostgreSQL); the local MCP has no intent
+tools. Agents read it and propose candidates; a review decision needs a person's
+session. Anchors tie an item to code graph nodes. They locate implementation
+touchpoints; they do not prove runtime conformance.
+
+Server code is in `apps/server/src/modules/intent/` (routes are split by gate
+across several controllers, see the header of `intent.module.ts`); shared contracts
+are in `packages/core/src/intent/`. Every agent turn may read intent; a run may
+propose candidates in its last phase, or in every phase when the workflow grants
+`tools.intent` write.
+
+## Cloud MCP
+
+`apps/server/src/mcp/` serves MCP per workspace at
+`/api/v1/workspaces/:id/mcp` and at the root `/mcp`. Tools are in `src/mcp/tools/`:
+
+- graph tools (discovery, explanation, impact, cross-repo), with workspace authority;
+- intent tools (`get_intent_context`, `intent_read`, `intent_propose`,
+  `intent_review`, `intent_tree`, `intent_anchor`, `intent_handoff`,
+  `intent_release`, `intent_source_update`);
+- Jira and Google tools for agent runs, served only on a connection that selects
+  `?toolset=agent-jira` or `?toolset=agent-google` (`mcp-toolset.ts`).
+
+`?toolset=intent` limits a connection to the intent tools. The runner connects each
+session to this MCP with the turn's token.
+
+## Code graph
+
+The graph is the code-side knowledge behind the MCP graph tools and intent
+anchors. The rest of this document describes how it is produced and stored. The
+diagram covers local and hosted-cloud flows.
 
 ```mermaid
 flowchart LR
@@ -28,15 +159,15 @@ flowchart LR
 
 | Area | Owns | Starting points |
 | --- | --- | --- |
-| `packages/core` | Shared output/config/intent contracts, IDs, cross-repo linking, utilities | `src/types/output.ts`, `src/id-generator.ts`, `src/cross-repo/` |
+| `apps/server` | NestJS API, WorkOS auth, workspace control plane, agent runs, product intent, cloud MCP, publication jobs | `src/modules/`, `src/mcp/`, `src/auth/`, `prisma/` |
+| `apps/web` | Cloud web UI: React SPA built separately and served by `apps/server` | `src/routes/`, `src/features/` |
+| `apps/agent-runner` | Customer-run runner for cloud agent runs: claims turns over the runner API and runs Claude Code with the pinned plugin; holds the model key and bot token, nothing of the server's | `src/runner.ts`, `src/claude/`, `Dockerfile`; contract in `packages/core/src/agent-runner/` |
+| `packages/core` | Shared output/config/intent contracts, the server-runner protocol, IDs, cross-repo linking, utilities | `src/types/output.ts`, `src/agent-runner/`, `src/intent/`, `src/id-generator.ts`, `src/cross-repo/` |
 | `packages/profile-parser` | Language providers, syntax/semantic facts, shared profile engine, scoring, parser runtime | `src/providers/index.ts`, `src/substrate/engine.ts`, `src/types/profile.ts` |
 | `packages/cli` | Commands and workflow orchestration used by local, desktop, and CI callers | `src/index.ts`, `src/sdk/`, `src/ci/`, `src/parser-loader.ts` |
 | `packages/db` | Backend selection, graph repository contract, file snapshots, source stripping | `src/backend-factory.ts`, `src/types.ts`, `src/strip-source.ts` |
 | `packages/mcp` | Local MCP server and shared graph tools | `src/server.ts`, `src/tools/` |
-| `apps/desktop` | Electron main/preload, React UI, local and cloud workspace experience | `src/main/`, `src/preload/`, `src/renderer/` |
-| `apps/web` | Cloud web UI: React SPA built separately and served by `apps/server` | `src/features/`, `src/routes/` |
-| `apps/server` | NestJS API, WorkOS auth, workspace control plane, publication jobs, cloud MCP and intent | `src/modules/`, `src/auth/`, `prisma/` |
-| `apps/agent-runner` | Customer-run runner for cloud agent runs: claims turns over the runner API and runs Claude Code with the pinned plugin; holds the model key and bot token, nothing of the server's | `src/runner.ts`, `src/claude/`, `Dockerfile`; contract in `packages/core/src/agent-runner/` |
+| `apps/desktop` | Electron app for local use: parse repositories, explore the graph, manage MCP connections, open a cloud workspace | `src/main/`, `src/preload/`, `src/renderer/` |
 
 Cross-package imports use established `@coredoc/<package>` exports. Follow the
 nearest implementation before adding a new layer. Tree-sitter/SCIP runtime belongs
@@ -149,21 +280,17 @@ entrypoints and SDK symbols. An optional project `mapper.json` supplies override
 within that same pass. See [the mapper guide](README.md#cross-service-mapper);
 do not add a second resolution engine alongside it.
 
-## MCP and product intent
+## Graph tools
 
 Graph tools expose discovery, explanation, impact, and cross-repo navigation. Exact
 names and schemas live in `packages/mcp/src/server.ts` and the shared tool definitions;
-cloud wrappers add workspace authority. `run_cypher_query` is backend-gated,
+the [cloud MCP](#cloud-mcp) adds workspace authority. `run_cypher_query` is backend-gated,
 `semantic_search` is optional/local, and tool sets depend on the connected surface.
-
-Product intent complements the code graph. It is owned by a cloud workspace and served
-by workspace intent tools; the local MCP has no intent tools. Read accepted
-decisions/non-goals from the workspace. Code anchors locate
-implementation touchpoints; they do not prove runtime conformance.
 
 ## Distribution and CI
 
-Desktop is the primary distribution. `action.yml` runs the CLI headlessly: the
+The agent runner is its own image, deployed by the same chart as the server
+(`charts/coredoc`). `action.yml` runs the CLI headlessly: the
 default channel downloads a CLI bundle and runtime sidecar; an explicit `image`
 input selects Docker. CI can use a checked-in profile or fetch the workspace profile,
 parse, optionally summarize, and publish. The caller chooses the branch/trigger;

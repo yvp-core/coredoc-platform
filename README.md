@@ -1,9 +1,12 @@
 # Coredoc (coredoc-platform)
 
-Coredoc turns repositories into a code graph for developers and AI agents. The
-**desktop app is the primary entry point**; CLI, CI, REST API, and MCP support
-automated and team workflows. See [the overview](OVERVIEW.md) for the product flow
-and [architecture](ARCHITECTURE.md) for package ownership.
+Coredoc runs software work as agent runs that people gate in the cloud web app,
+and keeps the product knowledge those runs read: reviewed product intent and a
+code graph extracted from repositories. The desktop app and CLI parse repositories
+and explore a graph locally; CI, REST API, and MCP support automated and team
+workflows. See [architecture](ARCHITECTURE.md) for the product flow and package
+ownership, [agent runs](docs/onprem/AGENT-RUNS.md) for how runs work, and
+[the overview](OVERVIEW.md) for the graph flow.
 
 **Parse only trusted repositories and trusted branches.** Enhanced language
 analysis can execute repository build code and access the network. See the
