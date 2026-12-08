@@ -165,6 +165,19 @@ const workspaceAgentRunsRoute = createRoute({
 const workspaceAgentRunRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: '/agent-runs/$runId',
+  // The open document and its version live in the URL so a link to them can be shared.
+  validateSearch: (search: Record<string, unknown>): { spec?: number; changes?: boolean; result?: number } => {
+    const version = (value: unknown) => {
+      const number = Number(value);
+      return Number.isInteger(number) && number > 0 ? number : undefined;
+    };
+    const spec = version(search.spec);
+    return {
+      spec,
+      changes: spec !== undefined && (search.changes === true || search.changes === 1) ? true : undefined,
+      result: spec === undefined ? version(search.result) : undefined,
+    };
+  },
   component: WorkspaceAgentRun,
 });
 
