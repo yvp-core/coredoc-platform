@@ -22,7 +22,7 @@ export type ActivityDrawer =
   | { kind: 'trace'; turnId?: string }
   | { kind: 'skills' }
   | { kind: 'spec'; version?: number; changes?: boolean }
-  | { kind: 'result' }
+  | { kind: 'result'; version?: number }
   | { kind: 'intent' }
   | null;
 
@@ -248,12 +248,14 @@ export function RunActivityDrawer({
   slug,
   run,
   drawer,
+  onOpen,
   onClose,
 }: {
   wsId: string;
   slug: string;
   run: AgentRunDetail;
   drawer: ActivityDrawer;
+  onOpen: (drawer: ActivityDrawer) => void;
   onClose: () => void;
 }) {
   // Held here, so a review being written is still there when its drawer is closed and opened again.
@@ -270,13 +272,22 @@ export function RunActivityDrawer({
           run={run}
           version={drawer.version}
           changes={drawer.changes}
+          onShow={(version, changes) => onOpen({ kind: 'spec', version, changes })}
           review={review}
           onReviewChange={setReview}
           onClose={onClose}
         />
       );
     case 'result':
-      return <ResultDrawer wsId={wsId} run={run} onClose={onClose} />;
+      return (
+        <ResultDrawer
+          wsId={wsId}
+          run={run}
+          version={drawer.version}
+          onShow={(version) => onOpen({ kind: 'result', version })}
+          onClose={onClose}
+        />
+      );
     case 'intent':
       return <IntentDrawer wsId={wsId} slug={slug} run={run} onClose={onClose} />;
     default:

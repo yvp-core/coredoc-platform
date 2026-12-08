@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 
 import { ApiError } from '@/api/client';
 import {
@@ -321,7 +321,24 @@ function RunPage({
   const activity = useQuery(agentRunActivityQueryOptions(wsId, run.id, run.status));
   const specs = useQuery(agentRunSpecsQueryOptions(wsId, run.id, newestSpecVersion(run)));
   const proposals = (specs.data ?? []).filter(isProposal);
-  const [drawer, setDrawer] = useState<ActivityDrawer>(null);
+  // A document drawer and its version are in the URL, so they have a link; the other drawers are kept here.
+  const search = useSearch({ from: '/w/$slug/agent-runs/$runId' });
+  const navigate = useNavigate({ from: '/w/$slug/agent-runs/$runId' });
+  const [panel, setPanel] = useState<ActivityDrawer>(null);
+  const drawer: ActivityDrawer =
+    search.spec !== undefined
+      ? { kind: 'spec', version: search.spec, changes: search.changes }
+      : search.result !== undefined
+        ? { kind: 'result', version: search.result }
+        : panel;
+  const setDrawer = (next: ActivityDrawer) => {
+    const spec = next?.kind === 'spec' ? (next.version ?? run.latestSpec?.version) : undefined;
+    const result = next?.kind === 'result' ? (next.version ?? run.resultDocuments?.at(-1)?.version) : undefined;
+    const linked = spec !== undefined || result !== undefined;
+    setPanel(linked ? null : next);
+    if (linked || drawer !== panel)
+      void navigate({ search: { spec, changes: (next?.kind === 'spec' && next.changes) || undefined, result } });
+  };
   const { refetch } = timeline;
   const shownStatus = useRef(run.status);
   // Polling stops when the run ends; the events written as it ended are read once more.
@@ -399,7 +416,14 @@ function RunPage({
           <ContinueForm wsId={wsId} run={run} />
         </div>
       </div>
-      <RunActivityDrawer wsId={wsId} slug={slug} run={run} drawer={drawer} onClose={() => setDrawer(null)} />
+      <RunActivityDrawer
+        wsId={wsId}
+        slug={slug}
+        run={run}
+        drawer={drawer}
+        onOpen={setDrawer}
+        onClose={() => setDrawer(null)}
+      />
     </>
   );
 }
