@@ -1,12 +1,17 @@
-import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { INTENT_CONFIG, type IntentConfig, configFromEnv } from '../../config/app-config.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { visibleItems } from '../intent/intent-access.js';
 import { isIntentEnabled } from '../intent/intent-enabled.guard.js';
-import { CLOUD_AGENT_RUN_ARCHIVE_STORE, type CloudAgentRunArchiveStore } from './cloud-agent-run-archive.store.js';
-import { CloudAgentRunErrorCode, cloudAgentRunError, RunPhase } from './run-states.js';
+import {
+  CLOUD_AGENT_RUN_ARCHIVE_STORE,
+  type CloudAgentRunArchiveStore,
+  documentImageKey,
+} from './cloud-agent-run-archive.store.js';
+import type { SpecContent } from './cloud-agent-run-scope.service.js';
+import { CloudAgentRunErrorCode, cloudAgentRunError, RunPhase, SpecStatus } from './run-states.js';
 import { findTranscript, MAX_TRANSCRIPT_BYTES, redactTranscript } from './run-transcript.js';
 import { firstPhase, sessionIdOf, workflowOf } from './run-workflow.js';
 
@@ -208,6 +213,20 @@ export class CloudAgentRunActivityService {
     // Ending or destroying the download releases the archive (see findTranscript).
     pipeline(found.stream, redacted).catch(() => undefined);
     return { filename: `${name}-${chosen}-transcript.jsonl`, stream: redacted };
+  }
+
+  /** One image a result document names, by its hash: never an object the document does not list. */
+  async resultDocumentImage(workspaceId: string, runId: string, version: number, sha256: string) {
+    const document = await this.prisma.cloudAgentRunSpecVersion.findFirst({
+      where: { workspaceId, runId, version, status: SpecStatus.Result },
+      select: { content: true },
+    });
+    const image = (document?.content as unknown as SpecContent | undefined)?.images?.find(
+      (candidate) => candidate.sha256 === sha256,
+    );
+    const body = image ? await this.archives.get(documentImageKey(workspaceId, runId, image.sha256)) : null;
+    if (!image || !body) throw new NotFoundException('This document has no such image');
+    return { contentType: image.contentType, body };
   }
 }
 

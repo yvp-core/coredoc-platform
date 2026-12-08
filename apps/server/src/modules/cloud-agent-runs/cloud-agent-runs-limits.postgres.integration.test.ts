@@ -1,6 +1,6 @@
 import { seedMembers } from '../../database/seed-members.test-support.js';
 import '../../config/load-env.js';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -42,7 +42,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 /** Small per-turn caps, so exceeding one takes a few requests. */
-const CAPS = { events: 10, eventBytes: 4_096, proposals: 2, questions: 2 };
+const CAPS = { events: 10, eventBytes: 4_096, proposals: 2, questions: 2, images: 2 };
 
 describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: limits, cancel and failures (PostgreSQL integration)', () => {
   let prisma: PrismaClient;
@@ -448,6 +448,31 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: limits, cancel and failur
         state: 'refused',
         stop: true,
       });
+      expect(await detail(run.id)).toMatchObject({ status: 'failed', failureCode: 'report_limit_exceeded' });
+    });
+
+    it('more new document images than a turn allows fail the run, and one the run holds is never counted or stored again', async () => {
+      const run = await startRun();
+      const turn = await claimTurn();
+      const png = (rest: string) =>
+        Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(rest)]);
+      const upload = (body: Buffer) =>
+        api()
+          .put(`${runnerBase()}/turns/${turn.id}/images/${createHash('sha256').update(body).digest('hex')}`)
+          .set('Authorization', `Bearer ${runnerToken}`)
+          .set(RUNNER_LEASE_HEADER, turn.lease)
+          .set('Content-Type', 'application/octet-stream')
+          .send(body);
+      const held = () => [...archives.objects.keys()].filter((key) => key.includes(`${run.id}/images/`));
+
+      await upload(png('one')).expect(200);
+      for (let repeat = 0; repeat < 3; repeat += 1) await upload(png('one')).expect(200);
+      await upload(png('two')).expect(200);
+      expect(held()).toHaveLength(2);
+      expect((await detail(run.id)).status).toBe('running');
+
+      await upload(png('three')).expect(400);
+      expect(held()).toHaveLength(2);
       expect(await detail(run.id)).toMatchObject({ status: 'failed', failureCode: 'report_limit_exceeded' });
     });
   });

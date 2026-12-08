@@ -1,6 +1,13 @@
 /** Until the plugin ships its hosted mode, the plugin-contract fallbacks live here as instructions. */
 import { dirname, join } from 'node:path';
-import { PhaseGate, RepositoryMode, ToolAccess, type TurnAssignment } from '@coredoc/core/agent-runner';
+import {
+  MAX_DOCUMENT_IMAGE_BYTES,
+  MAX_DOCUMENT_IMAGES,
+  PhaseGate,
+  RepositoryMode,
+  ToolAccess,
+  type TurnAssignment,
+} from '@coredoc/core/agent-runner';
 import type { BaseCandidates } from '../git/branch-scan.js';
 
 export const PROPOSE_SCOPE_TOOL = 'mcp__agent_run__propose_scope';
@@ -92,7 +99,7 @@ export const RESULT_FILE = 'RESULT.md';
 
 function resultFileLine(turn: TurnAssignment, sourcePath: string): string {
   const examples = takesPrd(turn) ? 'a PRD, a report, a review' : 'a report, a review';
-  return `When this phase produces a document for people (${examples}), write it as markdown to ${join(dirname(sourcePath), RESULT_FILE)} as your last step before ${SUBMIT_RESULT_TOOL}: its content is kept with the run and shown to reviewers. A code change needs none.`;
+  return `When this phase produces a document for people (${examples}), write it as markdown to ${join(dirname(sourcePath), RESULT_FILE)} as your last step before ${SUBMIT_RESULT_TOOL}: its content is kept with the run and shown to reviewers. An image it shows as ![alt](path), by a path relative to that file and inside its directory, is kept with it: PNG, JPEG or WebP, at most ${MAX_DOCUMENT_IMAGE_BYTES / (1024 * 1024)} MiB each and ${MAX_DOCUMENT_IMAGES} in a document. A code change needs none.`;
 }
 
 /** `sourcePath` is the turn's PRD.md or INPUT.md; INPUT.md is written beside either. */

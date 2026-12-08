@@ -378,6 +378,23 @@ produces such a document writes it there as markdown before it calls
   own version.
 - The runner's own secrets are masked in the document, as in everything else it
   reports.
+- The document can show images, for instance the screenshots of a workflow
+  with a browser. It names each as `![alt](path)`, by a path relative to
+  `RESULT.md` and inside its directory; the runner hands those files in with
+  the result, and the run page shows them in the document. An image is a PNG,
+  a JPEG or a WebP by its content, whatever its name, of at most 2 MiB, and a
+  document shows at most 20. A file that is missing, outside the directory
+  (by its path or through a link), of another type or over a limit refuses
+  `submit_result` with the reason, and the agent fixes the document. An image
+  at a URL or an absolute path, a reference-style image and an HTML `<img>`
+  are not handed in: the run page names them as text and fetches nothing.
+- Images are kept with their document, in object storage under the run, and
+  anyone who can open the run's documents can open them. **They are stored as
+  they are: secret masking covers text only**, so a screenshot of a page that
+  shows a credential keeps it. The markdown download and the document a
+  question carries have no images.
+- A paused session keeps `RESULT.md` but not the image files, which live in
+  the working directory: after a pause the agent takes them again.
 
 #### Starting a run from an input
 
@@ -956,6 +973,12 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
   The same holds for the document a last-phase question carries: a server
   from before it records the question and drops the document, and a runner
   from before it asks without one.
+- **The images of a result document (§3.2) need the server upgraded before
+  the runner.** They did not change the protocol version, so nothing is
+  refused: a server from before them has no route for an image, the runner
+  then hands in the result without its images, and the run page names them
+  as text. A proxy in front of the server must let a 3 MiB request body
+  through to the runner API, as it already does for state archives.
 - **The documents of a change (§3.2) need both the server and the runner
   upgraded, in either order.** They did not change the protocol version, so
   nothing is refused: an older runner ignores what the server sends, and an
@@ -1105,6 +1128,9 @@ spec:
 - **Archives are unredacted.** State archives hold full transcripts, meaning
   file contents and tool output. They sit in your object storage for 30 days,
   readable by anyone with access to that storage.
+- **Document images are unredacted.** An image a result document shows is
+  stored as the agent made it and kept with the document, visible to anyone
+  who can open the run's documents (§3.2).
 - **Questions are stored unredacted.** The agent's questions to people, and
   their answers, are stored as written and kept with the run. Only run event
   payloads are redacted.
@@ -1134,7 +1160,8 @@ spec:
 - **Throughput.** One replica runs one turn at a time. Size replicas for the
   expected load, or run one Job per turn (§10).
 
-Machine-derived data (run events, turn rows and state archives) is deleted 30
-days after a run ends unless `AGENT_RUN_RETENTION_ENABLED=false`. Runs, specs,
-questions and answers, acceptances and change requests are never deleted
-automatically.
+Machine-derived data (run events, turn rows, state archives and uploaded images
+that no result document shows) is deleted 30 days after a run ends unless
+`AGENT_RUN_RETENTION_ENABLED=false`. Runs, specs, result documents with their
+images, questions and answers, acceptances and change requests are never
+deleted automatically.

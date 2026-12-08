@@ -276,6 +276,8 @@ export interface AgentRunResultDocument {
   phase: string;
   title: string;
   submittedAt: string;
+  /** With the text only: the images the document shows, by the relative path it names each with. */
+  images?: Array<{ path: string; sha256: string }>;
 }
 
 /** Another run of the same change, with what names it and its documents. */

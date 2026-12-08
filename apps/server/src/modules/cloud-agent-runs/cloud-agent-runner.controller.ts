@@ -264,6 +264,21 @@ export class CloudAgentRunnerController {
     return this.archives.upload(turnLease(request, turnId, lease), body);
   }
 
+  /** An image of a result's document: a raw body on its own body-size tier, like the archive. */
+  @Put('turns/:turnId/images/:sha256')
+  @HttpCode(200)
+  @WorkspaceRole('admin')
+  @RequirePermission(TokenPermission.AgentRunnerRun)
+  uploadImage(
+    @Req() request: RunnerRequest & { rawBody?: Buffer },
+    @Param('turnId', ParseUUIDPipe) turnId: string,
+    @Param('sha256') sha256: string,
+    @Headers(RUNNER_LEASE_HEADER) lease: string | undefined,
+  ) {
+    const body = Buffer.isBuffer(request.body) ? request.body : (request.rawBody ?? Buffer.alloc(0));
+    return this.archives.uploadImage(turnLease(request, turnId, lease), sha256, body);
+  }
+
   @Post('turns/:turnId/complete')
   @HttpCode(200)
   @WorkspaceRole('admin')

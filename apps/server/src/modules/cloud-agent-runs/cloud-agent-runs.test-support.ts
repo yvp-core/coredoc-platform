@@ -347,6 +347,14 @@ export class InMemoryArchiveStore implements CloudAgentRunArchiveStore {
   async delete(key: string): Promise<void> {
     this.objects.delete(key);
   }
+
+  async putImage(key: string, body: Buffer): Promise<void> {
+    if (!this.objects.has(key)) this.objects.set(key, Buffer.from(body));
+  }
+
+  async list(prefix: string): Promise<string[]> {
+    return [...this.objects.keys()].filter((key) => key.startsWith(prefix));
+  }
 }
 
 /** The API cannot switch agent runs on or off; an operator sets the flag in the database. */

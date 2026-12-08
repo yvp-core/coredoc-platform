@@ -120,6 +120,11 @@ export const agentRunResultDocumentsQueryOptions = (wsId: string, runId: string,
       ).versions,
   });
 
+/** A plain address for an `img`: the session cookie authenticates it. */
+export function agentRunResultImageUrl(wsId: string, runId: string, version: number, sha256: string): string {
+  return `${base(wsId)}/${runId}/result-documents/${version}/images/${sha256}`;
+}
+
 /** Accept the version the reviewer saw; anything but the latest proposed one is refused as stale. */
 export function acceptAgentRunScope(params: { wsId: string; runId: string; version: number }): Promise<AgentRunDetail> {
   return request<AgentRunDetail>(`${base(params.wsId)}/${params.runId}/specs/${params.version}/accept`, {

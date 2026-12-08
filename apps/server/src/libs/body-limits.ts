@@ -10,7 +10,7 @@
  * Matched against `req.url`, which includes the /api/v1 prefix at the Express layer.
  */
 
-import { MAX_STATE_ARCHIVE_BYTES } from '@coredoc/core/agent-runner';
+import { MAX_DOCUMENT_IMAGE_BYTES, MAX_STATE_ARCHIVE_BYTES } from '@coredoc/core/agent-runner';
 
 const OneMB = 1024 * 1024;
 
@@ -49,6 +49,9 @@ export const INTENT_IMPORT_BODY_LIMIT = 24 * OneMB;
  */
 export const AGENT_STATE_ARCHIVE_BODY_LIMIT = MAX_STATE_ARCHIVE_BYTES + OneMB;
 
+/** An image of an agent run's result document. The headroom lets the service refuse an over-cap image with its reason. */
+export const AGENT_DOCUMENT_IMAGE_BODY_LIMIT = MAX_DOCUMENT_IMAGE_BYTES + OneMB;
+
 /** The agent-google MCP toolset — `create_file` carries up to 1 MiB of text, which JSON escaping enlarges. */
 export const AGENT_GOOGLE_MCP_BODY_LIMIT = 3 * OneMB;
 
@@ -62,6 +65,11 @@ const BODY_LIMITS: ReadonlyArray<{ re: RegExp; limit: number; method?: string }>
   {
     re: /^\/api\/v1\/workspaces\/[^/]+\/agent-runner\/turns\/[^/]+\/archive\/?(?:\?.*)?$/,
     limit: AGENT_STATE_ARCHIVE_BODY_LIMIT,
+    method: 'PUT',
+  },
+  {
+    re: /^\/api\/v1\/workspaces\/[^/]+\/agent-runner\/turns\/[^/]+\/images\/[^/?]+\/?(?:\?.*)?$/,
+    limit: AGENT_DOCUMENT_IMAGE_BODY_LIMIT,
     method: 'PUT',
   },
   {

@@ -6,6 +6,7 @@ import { useMemo, useState } from 'react';
 import {
   agentRunActivityQueryOptions,
   agentRunResultDocumentsQueryOptions,
+  agentRunResultImageUrl,
   agentRunSpecsQueryOptions,
 } from '@/api/queries/agent-runs';
 import { EmptyNote } from '@/components/empty-note';
@@ -249,6 +250,20 @@ export function ResultDrawer({
   const all = [...(documents.data ?? [])].reverse();
   const shown = all.find((document) => document.version === version) ?? all[0];
   const previous = shown ? all[all.indexOf(shown) + 1] : undefined;
+  // The document's own relative paths only, as the runner listed them: nothing else becomes an image.
+  const heldImage = useMemo(() => {
+    const held = new Map(shown?.images?.map((image) => [image.path, image.sha256]));
+    return (src: string) => {
+      let path = src;
+      try {
+        path = decodeURIComponent(src);
+      } catch {
+        // Not percent-encoded: the path is as written.
+      }
+      const sha256 = held.get(path.replace(/^(\.\/)+/, ''));
+      return sha256 && shown ? agentRunResultImageUrl(wsId, run.id, shown.version, sha256) : undefined;
+    };
+  }, [wsId, run.id, shown]);
 
   return (
     <RunDrawer
@@ -292,6 +307,7 @@ export function ResultDrawer({
           <h3 className="text-[16px] font-semibold text-ink-1 [text-wrap:balance]">{shown.title}</h3>
           <IntentMarkdown
             noRemote
+            heldImage={heldImage}
             text={shown.markdown}
             className="rounded-lg border border-border-soft p-3 text-[13.5px] text-ink-2"
           />

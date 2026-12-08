@@ -1,12 +1,14 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
-import { MAX_STATE_ARCHIVE_BYTES } from '@coredoc/core/agent-runner';
+import { documentImageType, MAX_DOCUMENT_IMAGE_BYTES, MAX_STATE_ARCHIVE_BYTES } from '@coredoc/core/agent-runner';
 import { PrismaService } from '../../database/prisma.service.js';
 import {
   CLOUD_AGENT_RUN_ARCHIVE_STORE,
   type CloudAgentRunArchiveStore,
+  documentImageKey,
   stateArchiveKey,
 } from './cloud-agent-run-archive.store.js';
+import { CLOUD_AGENT_RUN_REPORT_CAPS, chargeReport, DEFAULT_REPORT_CAPS, type ReportCaps } from './report-limits.js';
 import { CloudAgentRunErrorCode, cloudAgentRunError, RunFailureCode } from './run-states.js';
 import { CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock } from './run-store.js';
 import { failRun, lockRun } from './run-transitions.js';
@@ -19,6 +21,7 @@ export class CloudAgentTurnArchiveService {
     private readonly prisma: PrismaService,
     @Inject(CLOUD_AGENT_RUN_ARCHIVE_STORE) private readonly archives: CloudAgentRunArchiveStore,
     @Optional() @Inject(CLOUD_AGENT_RUNS_CLOCK) private readonly now: Clock = systemClock,
+    @Optional() @Inject(CLOUD_AGENT_RUN_REPORT_CAPS) private readonly caps: ReportCaps = DEFAULT_REPORT_CAPS,
   ) {}
 
   /**
@@ -77,6 +80,39 @@ export class CloudAgentTurnArchiveService {
       );
     }
     return archive;
+  }
+
+  /**
+   * An image a result's document shows, kept under the run and its content hash; a document version
+   * adopts it by naming it. Nothing the runner says about it is taken on trust.
+   */
+  async uploadImage(lease: TurnLease, sha256: string, body: Buffer): Promise<{ stored: true }> {
+    const contentType = documentImageType(body);
+    const problem =
+      body.length > MAX_DOCUMENT_IMAGE_BYTES
+        ? `An image holds at most ${MAX_DOCUMENT_IMAGE_BYTES} bytes`
+        : !contentType
+          ? 'An image is a PNG, a JPEG or a WebP by its content'
+          : createHash('sha256').update(body).digest('hex') !== sha256
+            ? 'The image is not the content its hash names'
+            : null;
+    if (problem) throw cloudAgentRunError(CloudAgentRunErrorCode.InvalidReport, problem, HttpStatus.BAD_REQUEST);
+    const turn = await this.liveTurn(lease);
+    const key = documentImageKey(lease.runner.workspaceId, turn.run_id, sha256);
+    // Held already, by a retried turn or an earlier submit: nothing is stored, so nothing is counted.
+    if ((await this.archives.list(key)).includes(key)) return { stored: true };
+    const over = await this.prisma.$transaction(async (tx) =>
+      chargeReport(tx, await fenceLiveTurn(tx, lease, this.now()), { images: 1 }, this.caps, this.now()),
+    );
+    if (over) {
+      throw cloudAgentRunError(
+        CloudAgentRunErrorCode.InvalidReport,
+        `A turn uploads at most ${this.caps.images} document images; the run has failed`,
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+    await this.archives.putImage(key, body, contentType!);
+    return { stored: true };
   }
 
   private liveTurn(lease: TurnLease): Promise<FencedTurn> {
