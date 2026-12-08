@@ -17,6 +17,20 @@ FROM moved
 WHERE run."id" = moved."id"
   OR (run."workspace_id" = moved."workspace_id" AND run."jira_issue_id" = moved."jira_issue_id");
 
+-- Runs were numbered by issue, and every run without an issue was 1, so the runs of one change can
+-- share a number. Only the newest run of a change is continued (RUN_SUPERSEDED), which is decided by
+-- that number: each change is renumbered in its existing order, ties broken by creation.
+UPDATE "cloud_agent_runs" AS run
+SET "run_ordinal" = numbered.place
+FROM (
+  SELECT "id",
+    row_number() OVER (
+      PARTITION BY "workspace_id", "change_id" ORDER BY "run_ordinal", "created_at", "id"
+    ) AS place
+  FROM "cloud_agent_runs"
+) AS numbered
+WHERE run."id" = numbered."id" AND run."run_ordinal" <> numbered.place;
+
 -- Hand-written partial unique index (not representable in schema.prisma; guarded by
 -- migration-invariants.test.ts). At most one non-terminal run per workspace and change (ACTIVE_RUN_EXISTS).
 CREATE UNIQUE INDEX "cloud_agent_runs_one_open_run_per_change"
