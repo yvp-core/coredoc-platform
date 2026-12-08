@@ -1,5 +1,5 @@
 import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
-import type { ProposeScope } from '@coredoc/core/agent-runner';
+import type { ProposeScope, TurnAssignment } from '@coredoc/core/agent-runner';
 import { INTENT_CONFIG, type IntentConfig, configFromEnv } from '../../config/app-config.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { CloudAgentRun, CloudAgentRunSpecVersion, Prisma } from '../../generated/prisma/client.js';
@@ -35,7 +35,7 @@ import {
 } from './run-states.js';
 import { CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock, type Tx } from './run-store.js';
 import { lockRun, queueTurn, setRunStatus } from './run-transitions.js';
-import { phaseAfter } from './run-workflow.js';
+import { phaseAfter, workflowOf } from './run-workflow.js';
 
 /** In bytes; the contract caps characters. */
 export const MAX_SPEC_MARKDOWN_BYTES = 256 * 1024;
@@ -45,6 +45,10 @@ const NOT_A_PROPOSAL = [SpecStatus.Draft, SpecStatus.Result];
 
 const RESULT_DOCUMENT = { version: true, phase: true, title: true, proposedAt: true } as const;
 const CHANGE_DOCUMENTS_CAP = 100;
+const EARLIER_RUNS_CAP = 50;
+/** What a turn assignment carries of its change's earlier documents: one run's largest proposal and result always fit. */
+export const TURN_CHANGE_DOCUMENTS_CAP = 10;
+export const TURN_CHANGE_DOCUMENTS_BYTES = 2 * MAX_SPEC_MARKDOWN_BYTES;
 
 export interface SpecRepository {
   key: string;
@@ -599,6 +603,64 @@ export class CloudAgentRunScopeService {
       kind: status === SpecStatus.Result ? ('result' as const) : ('spec' as const),
       submittedAt: proposedAt.toISOString(),
     }));
+  }
+
+  /**
+   * What a turn of the run gets of its change: of each run created before it, the latest accepted
+   * proposal and the latest result document, newest first. One over the caps is named without its
+   * text, never cut.
+   */
+  async earlierChangeDocuments(run: CloudAgentRun): Promise<TurnAssignment['changeDocuments']> {
+    const runs = await this.prisma.cloudAgentRun.findMany({
+      where: { workspaceId: run.workspaceId, changeId: run.changeId, createdAt: { lt: run.createdAt } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: EARLIER_RUNS_CAP,
+      select: { id: true, issueKey: true, displayTitle: true, workflowShape: true },
+    });
+    if (runs.length === 0) return null;
+    const rows = await this.prisma.cloudAgentRunSpecVersion.findMany({
+      where: {
+        workspaceId: run.workspaceId,
+        runId: { in: runs.map(({ id }) => id) },
+        status: { in: [SpecStatus.Accepted, SpecStatus.Result] },
+      },
+      orderBy: [{ runId: 'asc' }, { status: 'asc' }, { version: 'desc' }],
+      distinct: ['runId', 'status'],
+      select: { id: true, runId: true, status: true, version: true, title: true, proposedAt: true },
+    });
+    if (rows.length === 0) return null;
+    rows.sort((a, b) => b.proposedAt.getTime() - a.proposedAt.getTime() || b.id.localeCompare(a.id));
+    const sent = rows.slice(0, TURN_CHANGE_DOCUMENTS_CAP).map(({ id }) => id);
+    const texts = new Map(
+      (
+        await this.prisma.cloudAgentRunSpecVersion.findMany({
+          where: { workspaceId: run.workspaceId, id: { in: sent } },
+          select: { id: true, markdown: true },
+        })
+      ).map(({ id, markdown }) => [id, markdown]),
+    );
+    const documents: NonNullable<TurnAssignment['changeDocuments']>['documents'] = [];
+    const omitted: NonNullable<TurnAssignment['changeDocuments']>['omitted'] = [];
+    let budget = TURN_CHANGE_DOCUMENTS_BYTES;
+    for (const row of rows) {
+      const from = runs.find(({ id }) => id === row.runId)!;
+      const named = {
+        workflowTitle: workflowOf(from).title,
+        runName: from.displayTitle ?? from.issueKey,
+        kind: row.status === SpecStatus.Result ? ('result' as const) : ('spec' as const),
+        version: row.version,
+        title: row.title,
+        submittedAt: row.proposedAt.toISOString(),
+      };
+      const markdown = texts.get(row.id);
+      if (markdown === undefined || Buffer.byteLength(markdown, 'utf8') > budget) {
+        omitted.push(named);
+        continue;
+      }
+      budget -= Buffer.byteLength(markdown, 'utf8');
+      documents.push({ ...named, markdown });
+    }
+    return { documents, omitted };
   }
 
   /** The same documents with their text. */

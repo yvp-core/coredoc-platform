@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { copyFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type {
   HookCallback,
@@ -37,7 +37,16 @@ import { type TurnExecutor, type TurnIO, type TurnResult, TurnAbandoned } from '
 import { deliver } from '../delivery/deliver.js';
 import { failedOutcome as failed, reportingFailures, TurnFailure } from '../turn-failure.js';
 import { classifyModelFailure } from './model-failure.js';
-import { implementPrompt, inputDocument, RESULT_FILE, runPreamble, scopePrompt, startsFromInput } from './prompts.js';
+import {
+  CHANGE_DOCUMENTS_DIR,
+  changeDocumentFiles,
+  implementPrompt,
+  inputDocument,
+  RESULT_FILE,
+  runPreamble,
+  scopePrompt,
+  startsFromInput,
+} from './prompts.js';
 import { QuestionBridge } from './question-bridge.js';
 import { RUN_CONTROL_SERVER, type RunControlState, runControlServer } from './run-control.js';
 import { sessionEnvironment } from './session-environment.js';
@@ -944,6 +953,12 @@ function spendOf(result: SessionOutcome['result'], turn: TurnAssignment): TurnRe
  * A run with a `longtext` field keeps INPUT.md beside its PRD: the prompt points at the file for that value.
  */
 async function writeTaskSource(turn: TurnAssignment, work: string): Promise<string> {
+  const earlier = changeDocumentFiles(turn);
+  if (earlier.length) {
+    const dir = join(work, CHANGE_DOCUMENTS_DIR);
+    await mkdir(dir, { recursive: true });
+    await Promise.all(earlier.map(({ name, content }) => writeFile(join(dir, name), content, 'utf8')));
+  }
   const longtext = turn.workflow.input?.fields.some((field) => field.type === 'longtext');
   if (turn.run.input !== null && (turn.prd === null || longtext)) {
     const inputPath = join(work, 'INPUT.md');
