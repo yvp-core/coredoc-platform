@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { CONNECTORS_CONFIG, type ConnectorsConfig, configFromEnv } from '../../config/app-config.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { agentGoogleFor } from '../../libs/google/agent-google.js';
-import { githubUnavailable } from './run-checks.js';
+import { githubUnavailable, issueUnavailable } from './run-checks.js';
 import { cloudAgentRunError, CloudAgentRunErrorCode } from './run-states.js';
 
 const ADMIN_ROLES = new Set(['admin', 'owner']);
@@ -81,7 +81,11 @@ export class CloudAgentRunWorkflows {
     }
     const github =
       shape.repositories === RepositoryMode.None ? null : await githubUnavailable(this.prisma, workspaceId);
-    return github && `This workflow uses repositories, which need GitHub: ${github.message}`;
+    if (github) return `This workflow uses repositories, which need GitHub: ${github.message}`;
+    const issue = shape.issue === false ? [] : await issueUnavailable(this.prisma, workspaceId);
+    return issue.length
+      ? `Runs of this workflow need a Jira issue: ${issue.map((reason) => reason.message).join(' ')}`
+      : null;
   }
 
   /** Refuses a run of the workflow while the workspace lacks something that workflow uses. */

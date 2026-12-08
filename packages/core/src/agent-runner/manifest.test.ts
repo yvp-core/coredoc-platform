@@ -213,6 +213,27 @@ describe('resolveManifest', () => {
     ).toThrow('The runner manifest is invalid');
   });
 
+  it('keeps `issue: false` on a workflow with an input and puts it in the advertised shape', () => {
+    const [workflow] = resolveManifest(
+      v2({ x: { ...review, input: { fields: [link] }, issue: false } }),
+      DEFAULT_PLUGIN,
+    ).workflows;
+    expect(workflowShape(workflow!).issue).toBe(false);
+  });
+
+  it('refuses `issue: false` without an input, with intent write, and any other value of `issue`', () => {
+    expect(() => resolveManifest(v2({ x: { ...review, issue: false } }), DEFAULT_PLUGIN)).toThrow(
+      'x: a workflow that needs no issue must take an input',
+    );
+    const withInput = { ...review, input: { fields: [link] } };
+    expect(() =>
+      resolveManifest(v2({ x: { ...withInput, issue: false, tools: { intent: ['read', 'write'] } } }), DEFAULT_PLUGIN),
+    ).toThrow('x: a workflow that needs no issue cannot grant intent "write"');
+    expect(() => resolveManifest(v2({ x: { ...withInput, issue: true } }), DEFAULT_PLUGIN)).toThrow(
+      'The runner manifest is invalid',
+    );
+  });
+
   it('refuses an input on a workflow that uses repositories', () => {
     const workflow = { ...review, repositories: 'write', input: { fields: [link] } };
     expect(() => resolveManifest(v2({ x: workflow }), DEFAULT_PLUGIN)).toThrow(

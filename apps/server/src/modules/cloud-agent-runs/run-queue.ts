@@ -19,6 +19,7 @@ import {
   TERMINAL_RUN_STATUSES,
 } from './run-states.js';
 import { appendRunEvents, type Tx } from './run-store.js';
+import { issueUnavailable } from './run-checks.js';
 import { firstPhase, issueStatusFor, newSessionIds } from './run-workflow.js';
 
 export interface NewRun {
@@ -156,12 +157,17 @@ export async function promoteQueuedRuns(
   if (free <= 0) return [];
   // Without an active GitHub connector the runs that use repositories keep waiting, as its first
   // turn would fail each of them; the runs that use none go ahead of them.
+  // The same without Jira: only the runs of a workflow that needs no issue go ahead.
   const github = await tx.deliveryConnector.count({ where: activeGithubConnectors(workspaceId) });
+  const issue = await issueUnavailable(tx, workspaceId);
   const queued = await tx.cloudAgentRun.findMany({
     where: {
       workspaceId,
       status: RunStatus.Queued,
-      ...(github > 0 ? {} : { workflowShape: { path: ['repositories'], equals: RepositoryMode.None } }),
+      AND: [
+        github > 0 ? {} : { workflowShape: { path: ['repositories'], equals: RepositoryMode.None } },
+        issue.length === 0 ? {} : { workflowShape: { path: ['issue'], equals: false } },
+      ],
     },
     orderBy: [{ queuedAt: 'asc' }, { id: 'asc' }],
     take: free,

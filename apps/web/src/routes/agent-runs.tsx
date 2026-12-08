@@ -237,15 +237,26 @@ function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
 function AvailabilityBanner({ wsId }: { wsId: string }) {
   const settings = useQuery(agentRunSettingsQueryOptions(wsId));
   const availability = settings.data?.availability;
-  if (!availability || availability.available) return null;
+  const blocked = [
+    { text: 'Runs cannot start right now; queued runs wait until this is fixed:', reasons: availability?.reasons },
+    {
+      text: 'Workflows that need a Jira issue cannot start right now; their queued runs wait until this is fixed:',
+      reasons: availability?.issueReasons,
+    },
+  ].filter(({ reasons }) => reasons?.length);
+  if (blocked.length === 0) return null;
   return (
     <div className="rounded-lg bg-warn-wash px-3 py-2 text-[13px] text-warn-text">
-      <p>Runs cannot start right now; queued runs wait until this is fixed:</p>
-      <ul className="mt-1 list-disc pl-5">
-        {availability.reasons.map((reason) => (
-          <li key={reason.code}>{reason.message}</li>
-        ))}
-      </ul>
+      {blocked.map(({ text, reasons }) => (
+        <div key={text}>
+          <p>{text}</p>
+          <ul className="mt-1 list-disc pl-5">
+            {reasons?.map((reason) => (
+              <li key={reason.code}>{reason.message}</li>
+            ))}
+          </ul>
+        </div>
+      ))}
     </div>
   );
 }

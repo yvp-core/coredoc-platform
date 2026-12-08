@@ -5,7 +5,7 @@ import { PrismaService } from '../../database/prisma.service.js';
 import type { AgentRunSettings } from '../../generated/prisma/client.js';
 import { LicenseService } from '../license/license.service.js';
 import { CloudAgentRunJiraConnector } from './cloud-agent-run-jira-connector.js';
-import { canActAsRunOwner, githubUnavailable, RUN_OWNER_FIELDS, runOwnerOf } from './run-checks.js';
+import { canActAsRunOwner, githubUnavailable, issueUnavailable, RUN_OWNER_FIELDS, runOwnerOf } from './run-checks.js';
 
 export interface AvailabilityReason {
   code: string;
@@ -17,7 +17,9 @@ export interface Availability {
   reasons: AvailabilityReason[];
   /** What stops only the workflows that use repositories; the others start and run without GitHub. */
   repositoryReasons: AvailabilityReason[];
-  /** The Jira trigger additionally needs a valid run owner and at least one project key. */
+  /** What stops only the workflows whose runs need an issue; one that declares `issue: false` runs without Jira. */
+  issueReasons: AvailabilityReason[];
+  /** The Jira trigger needs an issue too, and additionally needs a valid run owner and at least one project key. */
   trigger: { ready: boolean; projectKeys: string[]; reasons: AvailabilityReason[] };
 }
 
@@ -34,8 +36,8 @@ export class CloudAgentRunAvailability {
   ) {}
 
   async check(workspaceId: string, settings: AgentRunSettings): Promise<Availability> {
-    const [workspace, jira, github, owner] = await Promise.all([
-      this.prisma.workspace.findUnique({ where: { id: workspaceId }, select: { deliveryEnabled: true } }),
+    const [issueReasons, jira, github, owner] = await Promise.all([
+      issueUnavailable(this.prisma, workspaceId),
       this.jira.state(workspaceId),
       githubUnavailable(this.prisma, workspaceId),
       settings.runOwnerId
@@ -56,12 +58,6 @@ export class CloudAgentRunAvailability {
     if (!isEncryptionAvailable()) {
       reasons.push(reason('encryption_key_missing', 'SERVER_ENCRYPTION_KEY is not set; the Jira connector needs it.'));
     }
-    // Every run needs the Jira connector, at the latest to propose or submit, and it is managed there.
-    if (!workspace?.deliveryEnabled) {
-      reasons.push(reason('delivery_disabled', 'Delivery analytics is not enabled; agent runs use its connectors.'));
-    }
-    if (jira.status === 'missing') reasons.push(reason('jira_connector_missing', 'No Jira connector is configured.'));
-    if (jira.status === 'inactive') reasons.push(reason('jira_connector_inactive', 'The Jira connector is paused.'));
     if (this.license?.isExpired()) reasons.push(reason('license_expired', 'The Coredoc license has expired.'));
 
     const projectKeys = jira.status === 'active' ? jira.projectKeys : [];
@@ -87,8 +83,9 @@ export class CloudAgentRunAvailability {
       available,
       reasons,
       repositoryReasons: github ? [github] : [],
+      issueReasons,
       trigger: {
-        ready: settings.enabled && available && triggerReasons.length === 0,
+        ready: settings.enabled && available && issueReasons.length === 0 && triggerReasons.length === 0,
         projectKeys,
         reasons: triggerReasons,
       },

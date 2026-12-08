@@ -30,6 +30,7 @@ import { TokensService } from '../tokens/tokens.service.js';
 import { CLOUD_AGENT_RUN_ARCHIVE_STORE } from './cloud-agent-run-archive.store.js';
 import { CloudAgentRunIssueReader } from './cloud-agent-run-issue-reader.js';
 import { CloudAgentRunSweep } from './cloud-agent-run-sweep.service.js';
+import { CloudAgentRunTrigger } from './cloud-agent-run-trigger.service.js';
 import { CloudAgentRunnerController } from './cloud-agent-runner.controller.js';
 import { CloudAgentRunsController } from './cloud-agent-runs.controller.js';
 import {
@@ -124,6 +125,26 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
   const github = new FakeGithubPulls();
   const now = new Date();
 
+  async function addJiraConnector(): Promise<void> {
+    const connector = await prisma.deliveryConnector.create({
+      data: {
+        workspaceId,
+        provider: 'jira',
+        displayName: 'Jira',
+        baseUrl: 'https://example.atlassian.net',
+        credentialsEncrypted: encrypt(JSON.stringify({ email: 'bot@example.com', apiToken: 'jira-token' })),
+        config: { projects: ['PROJ'] },
+      },
+    });
+    await prisma.deliveryStatusMap.createMany({
+      data: [
+        { workspaceId, connectorId: connector.id, statusRaw: 'To Do', lifecycle: null },
+        { workspaceId, connectorId: connector.id, statusRaw: 'In Progress', lifecycle: 'active' },
+        { workspaceId, connectorId: connector.id, statusRaw: 'Done', lifecycle: 'completed' },
+      ],
+    });
+  }
+
   beforeAll(async () => {
     previousDatabaseUrl = process.env.DATABASE_URL;
     previousEncryptionKey = process.env.SERVER_ENCRYPTION_KEY;
@@ -141,16 +162,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
       { workspaceId, userId: ADMIN.id, email: ADMIN.email, role: 'admin' },
       { workspaceId, userId: MEMBER.id, email: MEMBER.email, role: 'member' },
     ]);
-    const jiraConnector = await prisma.deliveryConnector.create({
-      data: {
-        workspaceId,
-        provider: 'jira',
-        displayName: 'Jira',
-        baseUrl: 'https://example.atlassian.net',
-        credentialsEncrypted: encrypt(JSON.stringify({ email: 'bot@example.com', apiToken: 'jira-token' })),
-        config: { projects: ['PROJ'] },
-      },
-    });
+    await addJiraConnector();
     await prisma.deliveryConnector.create({
       data: {
         workspaceId,
@@ -159,13 +171,6 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
         credentialsEncrypted: encrypt('ghp_read_only'),
         config: { repos: [] },
       },
-    });
-    await prisma.deliveryStatusMap.createMany({
-      data: [
-        { workspaceId, connectorId: jiraConnector.id, statusRaw: 'To Do', lifecycle: null },
-        { workspaceId, connectorId: jiraConnector.id, statusRaw: 'In Progress', lifecycle: 'active' },
-        { workspaceId, connectorId: jiraConnector.id, statusRaw: 'Done', lifecycle: 'completed' },
-      ],
     });
 
     const users = new Map([ADMIN, MEMBER].map((user) => [user.id, user]));
@@ -1212,5 +1217,108 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
     }
     const connected = await start({ workflow: withRepositories.id, issueKey: newIssue() }).expect(201);
     expect(connected.body.status).toBe('running');
+  });
+
+  describe('a workflow that needs no issue', () => {
+    const NO_ISSUE: WorkflowShape = {
+      ...ONE_PHASE,
+      id: 'report-without-issue',
+      title: 'Report without an issue',
+      issue: false,
+    };
+    const INPUT = { link: LINK };
+    let own: Runner;
+
+    beforeAll(async () => {
+      own = await advertise([NO_ISSUE]);
+    });
+
+    const setMaxStartedRuns = (maxStartedRuns: number) =>
+      api().put(`${runsBase()}/settings`).set('Authorization', human(ADMIN)).send({ maxStartedRuns }).expect(200);
+
+    it('runs to done in a workspace without Jira, where a workflow that needs an issue is refused and its queued run waits', async () => {
+      await setMaxStartedRuns(1);
+      const { body: first } = await start({ workflow: NO_ISSUE.id, input: INPUT }).expect(201);
+      const { body: waiting } = await start({ workflow: ONE_PHASE.id, input: INPUT }).expect(201);
+      expect(waiting.status).toBe('queued');
+      await prisma.deliveryConnector.deleteMany({ where: { workspaceId, provider: 'jira' } });
+      await prisma.workspace.update({ where: { id: workspaceId }, data: { deliveryEnabled: false } });
+      try {
+        const view = await api().get(`${runsBase()}/settings`).set('Authorization', human(ADMIN)).expect(200);
+        expect(view.body.availability).toEqual({
+          available: true,
+          reasons: [],
+          repositoryReasons: [],
+          issueReasons: [
+            expect.objectContaining({ code: 'delivery_disabled' }),
+            expect.objectContaining({ code: 'jira_connector_missing' }),
+          ],
+        });
+        expect(view.body.trigger.ready).toBe(false);
+
+        const refused = await start({ workflow: ONE_PHASE.id, input: INPUT }).expect(400);
+        expect(refused.body).toMatchObject({
+          code: 'AGENT_RUNS_UNAVAILABLE',
+          message:
+            'Runs of this workflow need a Jira issue: Delivery analytics is not enabled; the Jira connector is managed there. No Jira connector is configured.',
+        });
+        const { body: second } = await start({ workflow: NO_ISSUE.id, input: INPUT }).expect(201);
+        expect(second.status).toBe('queued');
+        const reads = jira.reads;
+        const calls = jira.calls.length;
+
+        const turn = await claimTurn(own);
+        expect(turn.body).toMatchObject({ run: { id: first.id, issueKey: null }, prd: null });
+        const result = { summary: 'Reported.', documentMarkdown: '# Report\n' };
+        expect((await turnCall(turn, 'submit-result', result).expect(200)).body.accepted).toBe(true);
+        await complete(turn).expect(200);
+
+        const done = await detail(first.id);
+        expect(done).toMatchObject({ status: 'done', issueKey: null, failureCode: null });
+        expect(done.jiraOutcome.done).toBeUndefined();
+
+        await app.get(CloudAgentRunTrigger).tick(workspaceId);
+        await sweep.tick();
+        expect((await detail(waiting.id)).status).toBe('queued');
+        expect((await detail(second.id)).status).toBe('running');
+        expect(jira.reads).toBe(reads);
+        expect(jira.calls.length).toBe(calls);
+      } finally {
+        await prisma.workspace.update({ where: { id: workspaceId }, data: { deliveryEnabled: true } });
+        await addJiraConnector();
+        await setMaxStartedRuns(50);
+      }
+    });
+
+    it('gives its final phase no permission to propose intent, with an issue attached or not; a workflow that needs its issue keeps it', async () => {
+      const permissions = async (turn: Turn) =>
+        (await prisma.serviceToken.findFirstOrThrow({ where: { owningTurnId: turn.id } })).permissions;
+      await start({ workflow: NO_ISSUE.id, input: INPUT }).expect(201);
+      const turn = await claimTurn(own);
+      expect(await permissions(turn)).not.toContain('intent:propose');
+      expect((await turnCall(turn, 'attach-issue', { issueKey: newIssue() }).expect(200)).body.accepted).toBe(true);
+      await fail(turn).expect(200);
+      await act(turn.body.run.id, 'continue', { text: 'Try again.' }).expect(200);
+      expect(await permissions(await claimTurn(own))).not.toContain('intent:propose');
+
+      await start({ workflow: ONE_PHASE.id, input: INPUT }).expect(201);
+      expect(await permissions(await claimTurn())).toContain('intent:propose');
+    });
+
+    it('ends a run that attached an issue as a run of that issue: with the done comment', async () => {
+      const issueKey = newIssue();
+      const { body: run } = await start({ workflow: NO_ISSUE.id, input: INPUT }).expect(201);
+      const turn = await claimTurn(own);
+      expect((await turnCall(turn, 'attach-issue', { issueKey }).expect(200)).body.accepted).toBe(true);
+      expect((await turnCall(turn, 'submit-result', { summary: 'Reported.' }).expect(200)).body.accepted).toBe(true);
+      await complete(turn).expect(200);
+      expect((await detail(run.id)).status).toBe('delivering');
+
+      await vi.waitFor(async () => {
+        await sweep.tick();
+        expect((await detail(run.id)).status).toBe('done');
+      });
+      expect(jira.commentsOn(issueKey)).toHaveLength(1);
+    });
   });
 });

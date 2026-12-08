@@ -25,6 +25,8 @@ function workflowsOf(...runners: unknown[][]): CloudAgentRunWorkflows {
   const prisma = {
     agentRunnerSeen: { findMany: async () => rows },
     agentRunSettings: { findUnique: async () => null },
+    workspace: { findUnique: async () => ({ deliveryEnabled: true }) },
+    deliveryConnector: { findMany: async () => [{ status: 'active' }] },
   } as unknown as PrismaService;
   return new CloudAgentRunWorkflows(prisma, {} as ConnectorsConfig);
 }

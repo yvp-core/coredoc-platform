@@ -9,6 +9,7 @@ import {
   type PhaseEffort,
   PHASE_ID_PATTERN,
   PhaseGate,
+  ToolAccess,
   ToolAccessListSchema,
   type WorkflowTools,
   RepositoryMode,
@@ -147,6 +148,7 @@ const WorkflowSchema = z.strictObject({
     .strictObject({ fields: z.array(z.strictObject(WORKFLOW_INPUT_FIELD)).min(1).max(MAX_WORKFLOW_INPUT_FIELDS) })
     .optional(),
   prd: z.literal(false).optional(),
+  issue: z.literal(false).optional(),
 });
 
 const ManifestV2Schema = z.strictObject({
@@ -182,6 +184,8 @@ export interface ResolvedWorkflow {
   input?: WorkflowInput;
   /** `false`: the input stays the only task source once the run has an issue. */
   prd?: false;
+  /** `false`: a run needs no issue, neither to start nor to end. */
+  issue?: false;
 }
 
 export interface ResolvedManifest {
@@ -252,6 +256,13 @@ function workflowProblems(id: string, workflow: z.infer<typeof WorkflowSchema>):
   if (workflow.prd === false && !workflow.input) {
     problems.push(`${id}: a workflow that takes no PRD must take an input`);
   }
+  if (workflow.issue === false && !workflow.input) {
+    problems.push(`${id}: a workflow that needs no issue must take an input`);
+  }
+  // Intent is sourced at an issue: the server gives such a workflow's turns no permission to propose it.
+  if (workflow.issue === false && workflow.tools.intent.includes(ToolAccess.Write)) {
+    problems.push(`${id}: a workflow that needs no issue cannot grant intent "write"`);
+  }
   if (workflow.input && workflow.repositories !== RepositoryMode.None) {
     problems.push(`${id}: a workflow that takes an input cannot use repositories yet`);
   }
@@ -320,5 +331,6 @@ export function workflowShape(workflow: ResolvedWorkflow): WorkflowShape {
     ...(workflow.labels ? { labels: workflow.labels } : {}),
     ...(workflow.input ? { input: workflow.input } : {}),
     ...(workflow.prd === false ? { prd: false as const } : {}),
+    ...(workflow.issue === false ? { issue: false as const } : {}),
   };
 }

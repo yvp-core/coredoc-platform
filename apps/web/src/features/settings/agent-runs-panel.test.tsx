@@ -59,7 +59,7 @@ beforeEach(() => {
     maxAutoContinuations: 3,
     model: null,
     google: { configured: false, sharedDriveId: null },
-    availability: { available: true, reasons: [], repositoryReasons: [] },
+    availability: { available: true, reasons: [], repositoryReasons: [], issueReasons: [] },
     trigger: { ready: false, projectKeys: ['ORD'], reasons: [] },
     repositories: [],
     runnerTokens: [],
@@ -194,8 +194,9 @@ describe('AgentRunsPanel', () => {
       runOwner: { userId: 'u1', email: 'admin@x.test', valid: true },
       availability: {
         available: false,
-        reasons: [{ code: 'jira_connector_inactive', message: 'The Jira connector is paused.' }],
+        reasons: [{ code: 'license_expired', message: 'The Coredoc license has expired.' }],
         repositoryReasons: [{ code: 'github_connector_inactive', message: 'The GitHub connector is paused.' }],
+        issueReasons: [{ code: 'jira_connector_inactive', message: 'The Jira connector is paused.' }],
       },
       trigger: {
         ready: false,
@@ -209,7 +210,11 @@ describe('AgentRunsPanel', () => {
     };
     mount();
 
-    expect(await screen.findByText('The Jira connector is paused.')).toBeInTheDocument();
+    expect(await screen.findByText('The Coredoc license has expired.')).toBeInTheDocument();
+    // Jira is listed apart: it stops only the workflows whose runs need an issue.
+    expect(
+      screen.getByText(/Workflows whose runs need a Jira issue cannot start/).nextElementSibling,
+    ).toHaveTextContent('The Jira connector is paused.');
     // GitHub is listed apart: it stops only the workflows that use repositories.
     expect(screen.getByText(/Workflows that use repositories cannot start/).nextElementSibling).toHaveTextContent(
       'The GitHub connector is paused.',
