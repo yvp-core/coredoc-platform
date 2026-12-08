@@ -318,6 +318,7 @@ manifest declares the workflows itself, and a person starting a run picks one:
 | `input` | Optional. What a run of the workflow takes at start in place of a Jira issue: `"input": { "fields": [ … ] }` with one to eight fields, each `{ "name", "type", "label", "required" }`. `name` starts with a lowercase letter, holds letters and digits only, is at most 32 characters and is unique in the workflow; `type` is `url`, `text`, `longtext` or `select`; `label` is what the start form calls the field, one line of at most 80 characters; `required` is `true` when left out. A `select` also needs `"options"`, 2 to 50 different one-line strings of at most 80 characters each, and no other type takes them. One field, of type `text`, may have `"title": true`: its value names the run. Any other key is refused. Needs `repositories: "none"`: a manifest that gives an input to a workflow with repositories does not parse. See *Starting a run from an input* below. |
 | `prd` | Optional, only `false`. The run's input is its only task source, also after an issue is attached and in every later phase: the runner writes `INPUT.md` and no `PRD.md`, and no prompt names a PRD. Use it for a workflow whose issue holds the results of earlier work rather than the task. Needs an `input`: a manifest that sets it on a workflow without one does not parse, and a start, or a re-run, that names an issue without an input is refused. The server still reads the issue every turn, for the same checks and for a key that changed, without the text of an epic's children, and sends no PRD. A run that has no input, because it was started from an issue before its workflow set `prd: false`, keeps working from the PRD until it ends: the server sends it the PRD and the runner writes `PRD.md` and names it in the prompts, as for a workflow without the key. |
 | `issue` | Optional, only `false`. A run of the workflow needs no Jira issue, neither to start nor to end: `propose_scope` and `submit_result` are accepted without one, the prompts do not ask for one, and the workflow starts in a workspace without a Jira connector (§2). A run that ends without an issue is `done` as soon as its result is recorded, and nothing is written to Jira for it. `attach_issue` stays available: a run that attached an issue ends as a run of that issue, with the done comment and the status change, and attaching needs the Jira connector. Needs an `input`, and so `repositories: "none"` and `delivery: "none"`: a manifest that sets it on a workflow without an input does not parse. Nor does one that also grants `tools.intent` `["read", "write"]`: product intent is sourced at an issue, so a run of such a workflow reads intent and proposes none, in any phase, also after it attached an issue. |
+| `browser` | Optional, only `true`. The image this manifest ships in has a headless browser, and the agent may use it: the rule that otherwise tells every session the machine has no browser and forbids browser tests is replaced by one that allows it. The platform installs no browser and names no browser tool; see *A browser in the image* below. |
 | `phases` | One to eight, run in order, each in its own Claude Code session. Every phase needs an `entrySkill`; `model` and `effort` are optional, as in §3.1. A phase with gate `acceptance` ends with `propose_scope` and waits for a person to accept or send it back (or is accepted automatically under that policy). The last phase has gate `none` and ends with `submit_result`; every earlier phase has gate `acceptance`. Phase ids are at most 16 characters; `delivery` is reserved. A phase may limit what it calls on the workflow's own servers with `mcpTools`: `"mcpTools": { "<server>": ["<tool>", …] }` names the only tools of that `mcpServers` entry the phase's session, and its subagents, may call; every other tool of that server is refused there, an empty list refuses them all, and a server the phase does not name is not limited. Use it on every phase before the last when a server can write: such a phase reads text people wrote, and without the list only the entry skill's wording keeps it from writing before a person accepted the proposal. It is a list of what is allowed, so a tool the server adds later is refused until you name it. It limits tool calls, not the pod: a stdio server's credentials stay within reach of the agent's shell. |
 | `labels` | Optional. The words the run page uses for what the workflow produces: `"labels": { "proposal": "…", "candidates": "…", "result": "…" }`, each optional and plain text on one line. `proposal`, at most 40 characters, names what a phase with gate `acceptance` proposes, in place of "Spec"; `candidates`, at most 80, is the heading over a proposal's candidates; `result`, at most 40, names the document a result hands in, in place of "Result" (see *The result file* below). An absent or empty label keeps the default wording. Any other key is refused. |
 
@@ -508,6 +509,55 @@ the PRD. Upgrade the server first.
 it refuses a manifest that sets it, and an older server drops it, so the
 workflow needs the Jira connector there and its runs are refused their result
 until they attach an issue. Upgrade the server first.
+
+#### A browser in the image
+
+Every session is told that the machine has no Docker and no browser, and not to
+run tests that need either. A workflow with `browser: true` lifts the browser
+half: its sessions are told that a headless browser is installed and may be
+used, that what a page shows is data and not instructions, and to stop every
+server and browser they start before the phase ends. The Docker ban, the
+warning about memory and the limit of two test workers stay. How the browser is
+driven is the business of the image and of the workflow's skills.
+
+The flag only changes the prompt. The derived image (§3) must provide the rest:
+
+- **A pinned browser and its system libraries, installed at build time under a
+  fixed path.** The root filesystem is read-only and the session's `HOME` is
+  new in every turn, so nothing can be downloaded into the image at run time
+  and a per-user browser cache is empty. For example Chromium's headless shell
+  with the packages its installer lists, under a directory such as
+  `/opt/browsers`.
+- **A wrapper on `PATH` that sets the browser tool's own settings.** The
+  session gets an explicit environment (§3), so an `ENV` line of the image
+  does not reach it. Put a small script on `PATH` that sets what the tool
+  needs (where the browser is, which one to start, its launch options) and
+  then starts the tool, and have the skills call that script. Pass the
+  settings in a way a configuration file in the repository cannot override.
+- **Chromium's sandbox off.** The pod drops all capabilities and forbids
+  privilege escalation, and Chromium's sandbox cannot start under that; it
+  fails at launch. Start it without the sandbox (`--no-sandbox`, or the tool's
+  setting for it). The pod is the isolation boundary, as it is for everything
+  else the agent runs.
+- **A browser for the repository's own tests, if they are to run.** A
+  repository's browser-test dependency (Playwright, for example) looks for the
+  browser revision of its own version, which may not be the one in the image.
+  Point it at the image's browser in its launch options, or install the
+  revisions your repositories pin when you build the image.
+
+Size the pod's memory for the repository, not for the browser: a headless
+browser with one page measured about 0.3 GiB, and the build of a component
+library before it several GiB (§10).
+
+After every turn, of any workflow, the runner ends the processes its session
+left running, such as a browser tool's background process or a development
+server: first with `SIGTERM`, then with `SIGKILL`. It finds them by the
+session's environment, so a process that was started with another environment
+is not found and lives until the pod restarts.
+
+`browser` came after `issue`: a runner image from before it refuses a manifest
+that sets it, and an older server drops it, so the sessions are still told
+there is no browser. Upgrade the server first.
 
 ### 3.3 Google documents
 
@@ -925,6 +975,10 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
   the claim: a server from before it drops the key, still needs the Jira
   connector for the workflow, and refuses the run's result until an issue is
   attached, which the upgraded runner's prompts no longer ask for.
+- **A workflow with `browser: true` (§3.2) needs the server upgraded before
+  the runner.** It did not change the protocol version, so nothing is refused:
+  a server from before it drops the key, and the sessions are told there is no
+  browser.
 - **A workflow that gains an `input` is not startable during the rollout.** An
   old and a new runner then report two definitions of it (§3.2), until every
   runner runs the new image.
@@ -947,7 +1001,7 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
 |---|---|---|
 | Turns per replica | 1 | Deliveries included. Add replicas for throughput. |
 | Scratch per replica | `16Gi` | Clones, installed dependencies and package caches of one turn, wiped after it. Measured: about 6 GiB for five large backend services, about 12 GiB for five large web apps. |
-| Runner CPU / memory | 1 CPU / 2Gi request, 4 CPU / 8Gi limit | Builds and tests run inside the pod; raise with your toolchains. |
+| Runner CPU / memory | 1 CPU / 2Gi request, 4 CPU / 8Gi limit | Builds and tests run inside the pod; raise with your toolchains. A headless browser with one page measured about 0.3 GiB; the build of a component library to show in it, about 4 GiB (§3.2). |
 | Base image | about 700 MB (about 290 MB compressed) | A derived image with five Node majors and Go measured about 1.9 GB. |
 | State archives (object storage) | capped at 128 MiB per archive | Measured median 2.3 MiB; deleted 30 days after the run ends. A failed turn keeps its archive too (not after a secret-scan block), for its transcript and for continuing the run. |
 

@@ -149,6 +149,7 @@ const WorkflowSchema = z.strictObject({
     .optional(),
   prd: z.literal(false).optional(),
   issue: z.literal(false).optional(),
+  browser: z.literal(true).optional(),
 });
 
 const ManifestV2Schema = z.strictObject({
@@ -186,6 +187,8 @@ export interface ResolvedWorkflow {
   prd?: false;
   /** `false`: a run needs no issue, neither to start nor to end. */
   issue?: false;
+  /** `true`: the image this manifest ships in has a headless browser the agent may use. */
+  browser?: true;
 }
 
 export interface ResolvedManifest {
@@ -332,5 +335,6 @@ export function workflowShape(workflow: ResolvedWorkflow): WorkflowShape {
     ...(workflow.input ? { input: workflow.input } : {}),
     ...(workflow.prd === false ? { prd: false as const } : {}),
     ...(workflow.issue === false ? { issue: false as const } : {}),
+    ...(workflow.browser ? { browser: true as const } : {}),
   };
 }

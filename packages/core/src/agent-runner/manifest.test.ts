@@ -221,6 +221,14 @@ describe('resolveManifest', () => {
     expect(workflowShape(workflow!).issue).toBe(false);
   });
 
+  it('keeps `browser: true` in the advertised shape, and refuses any other value of `browser`', () => {
+    const [workflow] = resolveManifest(v2({ x: { ...review, browser: true } }), DEFAULT_PLUGIN).workflows;
+    expect(workflowShape(workflow!).browser).toBe(true);
+    expect(() => resolveManifest(v2({ x: { ...review, browser: false } }), DEFAULT_PLUGIN)).toThrow(
+      'The runner manifest is invalid',
+    );
+  });
+
   it('refuses `issue: false` without an input, with intent write, and any other value of `issue`', () => {
     expect(() => resolveManifest(v2({ x: { ...review, issue: false } }), DEFAULT_PLUGIN)).toThrow(
       'x: a workflow that needs no issue must take an input',

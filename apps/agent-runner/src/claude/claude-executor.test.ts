@@ -1858,6 +1858,37 @@ describe('Claude executor in the runner loop', () => {
     expect(api.completions[0]!.body.outcome).toMatchObject({ kind: 'failed', code: RunFailureCode.ArchiveTooLarge });
   });
 
+  // The cleanup reads /proc and does nothing where there is none.
+  it.skipIf(process.platform !== 'linux')(
+    'a process the session detached is ended with the turn, also when the session failed',
+    async () => {
+      let pid = 0;
+      const { done } = runTurn(
+        assignment(),
+        {},
+        {
+          query: ({ options }) =>
+            // biome-ignore lint/correctness/useYield: the session fails before its first message
+            (async function* () {
+              pid = Number(
+                execFileSync('/bin/sh', ['-c', 'sleep 300 >/dev/null 2>&1 & echo $!'], {
+                  env: options.env,
+                  encoding: 'utf8',
+                }),
+              );
+              throw new Error('the session crashed');
+            })() as ReturnType<QueryFn>,
+        },
+      );
+      await expect(done).resolves.toBe('completed');
+      expect(api.completions[0]!.body.outcome).toMatchObject({ kind: 'failed', code: RunFailureCode.AgentError });
+      expect(pid).toBeGreaterThan(1);
+      // A killed process stays listed, as `Z`, until its parent collects it.
+      const stat = `/proc/${pid}/stat`;
+      expect(existsSync(stat) && !readFileSync(stat, 'utf8').includes(') Z ')).toBe(false);
+    },
+  );
+
   it('refuses a restored archive that escapes the state directory, without starting a session', async () => {
     const { gzipSync } = await import('node:zlib');
     const header = Buffer.alloc(512, 0);

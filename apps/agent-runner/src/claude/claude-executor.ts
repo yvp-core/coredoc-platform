@@ -51,6 +51,7 @@ import {
 } from './prompts.js';
 import { QuestionBridge } from './question-bridge.js';
 import { FILE_TRANSFER_TOOLS, RUN_CONTROL_SERVER, type RunControlState, runControlServer } from './run-control.js';
+import { endLeftoverProcesses } from './leftover-processes.js';
 import { sessionEnvironment } from './session-environment.js';
 import { SessionEvents } from './session-events.js';
 import { extractStateArchive, packStateArchive } from './state-archive.js';
@@ -201,6 +202,7 @@ export class ClaudeExecutor implements TurnExecutor {
         return this.unpushedTurn(turn, io, paths);
       });
     } finally {
+      await endLeftoverProcesses(paths.home);
       await wipeScratch(this.options.scratchRoot);
     }
   }

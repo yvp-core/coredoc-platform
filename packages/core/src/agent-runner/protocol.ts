@@ -188,6 +188,11 @@ export const WorkflowShapeSchema = z.object({
    * nothing to Jira. Absent from runners before it and from workflows whose runs need their issue.
    */
   issue: z.literal(false).optional(),
+  /**
+   * `true`: the runner's image has a headless browser, and the agent is told it may use it.
+   * Absent from runners before it and from workflows whose image has none.
+   */
+  browser: z.literal(true).optional(),
 });
 export type WorkflowShape = z.infer<typeof WorkflowShapeSchema>;
 
