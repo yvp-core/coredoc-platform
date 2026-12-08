@@ -5,7 +5,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RUNNER_LEASE_HEADER, RUNNER_PROTOCOL_VERSION } from '@coredoc/core/agent-runner';
 import { AuthService } from '../../auth/auth.service.js';
 import { STORAGE_CONFIG, configFromEnv } from '../../config/app-config.js';
@@ -474,6 +474,26 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: limits, cancel and failur
       await upload(png('three')).expect(400);
       expect(held()).toHaveLength(2);
       expect(await detail(run.id)).toMatchObject({ status: 'failed', failureCode: 'report_limit_exceeded' });
+    });
+
+    it('an image the store failed to keep is not counted, so retries through an outage do not fail the run', async () => {
+      const run = await startRun();
+      const turn = await claimTurn();
+      const body = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('one')]);
+      const upload = () =>
+        api()
+          .put(`${runnerBase()}/turns/${turn.id}/images/${createHash('sha256').update(body).digest('hex')}`)
+          .set('Authorization', `Bearer ${runnerToken}`)
+          .set(RUNNER_LEASE_HEADER, turn.lease)
+          .set('Content-Type', 'application/octet-stream')
+          .send(body);
+      const outage = vi.spyOn(archives, 'putImage').mockRejectedValue(new Error('storage is down'));
+
+      for (let attempt = 0; attempt < 5; attempt += 1) await upload().expect(500);
+      outage.mockRestore();
+
+      await upload().expect(200);
+      expect((await detail(run.id)).status).toBe('running');
     });
   });
 

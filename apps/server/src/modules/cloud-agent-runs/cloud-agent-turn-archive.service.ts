@@ -111,7 +111,16 @@ export class CloudAgentTurnArchiveService {
         HttpStatus.BAD_REQUEST,
       );
     }
-    await this.archives.putImage(key, body, contentType!);
+    try {
+      await this.archives.putImage(key, body, contentType!);
+    } catch (error) {
+      // Nothing was stored, so the count is given back: a runner retrying through a storage outage must not fail the run.
+      await this.prisma.cloudAgentRunTurn.update({
+        where: { id: turn.id },
+        data: { reportedImages: { decrement: 1 } },
+      });
+      throw error;
+    }
     return { stored: true };
   }
 
