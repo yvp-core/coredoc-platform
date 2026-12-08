@@ -108,6 +108,12 @@ the runner writes with the bot's own token.
 - Every repository an agent may touch must be registered in the workspace with
   its git remote and resolve to exactly one active GitHub connector. Settings
   list each repository with its eligibility and the reason when it is not.
+- A repository does not have to be parsed to be registered: a workspace admin
+  can connect it on the web app's **Repositories** page with its name and git
+  URL, and agent runs and intent keys work from that. Code anchors and graph
+  tools need a parse and `coredoc push`; for that push to attach to the same
+  repository, connect it under the name the CLI config uses (or its
+  `repos[].key`, in the form's optional **Key**).
 - **On GitHub Enterprise Server**, list the agent-run repositories in the
   connector's **Repositories** field (`owner/name`), and set the connector's
   host to `https://<ghes-host>/api/v3`.
@@ -251,9 +257,9 @@ With one, its keys override the defaults:
 | `phases.<scope\|implement>.model` | The model for that phase; it wins over the workspace's model setting. |
 | `phases.<scope\|implement>.effort` | The reasoning effort for that phase's session: `low`, `medium`, `high`, `xhigh` or `max`. Without it the session uses Claude Code's default for the model; a level the model does not support is lowered by Claude Code. Subagents keep the effort their own definition names. |
 | `phases.<scope\|implement>.entrySkill` | `<plugin>:<skill>`. The agent is told to start with it, and `propose_scope` / `submit_result` are refused until the session has invoked it. The skill owns the phase's method: the prompt then carries only the run's facts, the fixed rules, the questions policy and the run-control tools, without the default `coredoc-workflows` steps and without the default intent read (`get_intent_context` for `jira:<KEY>`), which the scope skill then makes itself. Ship a server that supports this before a runner image whose manifest leaves `coredoc-workflows` out. Whether and what the agent asks people is the skill's to decide; where questions go is the workspace's questions policy for that phase. |
-| `tools.jira` | `["read"]` gives the agent `jira_get_issue` and `jira_search` over the workspace Jira connector, confined to its projects. Leaving it out hides the tools from the agent but is not an access boundary: every scope and implement turn token may read those projects, the same issues the run already reads as its PRD. With `["read", "write"]` the final phase of a workflow also gets `jira_update_issue`, which updates the description and adds labels on the issue the run started from or on one of its direct child issues, and `jira_create_child_issue`, which creates an issue under it (a story under an epic). No other existing issue is written. The one write outside the run's issue is `jira_create_issue`, which only the first phase of a run started from an input may call, before that run has an issue (§3.2). `write` is granted only together with `read`. |
+| `tools.jira` | `["read"]` gives the agent `jira_get_issue` and `jira_search` over the workspace Jira connector, confined to its projects. `jira_get_issue` takes two optional switches: `children: false` lists an epic's child issues by key, type, status and summary, without their descriptions, and `comments: true` adds the issue's comments (author's display name, creation date, text), oldest first: the newest 50 and at most 50,000 characters of comment text, with a note in the heading when comments were left out. Leaving it out hides the tools from the agent but is not an access boundary: every scope and implement turn token may read those projects, the same issues the run already reads as its PRD. With `["read", "write"]` the final phase of a workflow also gets `jira_update_issue`, which updates the description and adds labels on the issue the run started from or on one of its direct child issues, and `jira_create_child_issue`, which creates an issue under it (a story under an epic). No other existing issue is written. The one write outside the run's issue is `jira_create_issue`, which only the first phase of a run started from an input may call, before that run has an issue (§3.2). `write` is granted only together with `read`. |
 | `tools.intent` | Every run reads product intent and may propose candidates in its last phase; this key adds to that. `["read", "write"]` is for a workflow that keeps product rules in line with a document (a PRD writer, a release review): its sessions may propose candidates in every phase, and a proposal may list **review decisions** on product intent (`intentReview` of `propose_scope`: the authorizing source and the accept, reject and replace decisions, each with the version it was formed against). No run makes those decisions and no turn token can: they are made by the person who accepts the proposal, in their own session and under their name, at that moment. The person approves what the proposal page shows, and the run wrote the rest of that page, so the server does not take the rules' wording from the run: when the proposal is made it reads each named rule itself, refuses a decision on a rule that does not exist or is at another version, and the page shows each rule as recorded (its statement, the lines under it, its rationale, its details and the conditions it applies under) beside the run's reason and the authorizing source. After the acceptance the page marks each decision as made or not made; a rule that changed after the proposal showed it has moved, so its decision is refused alone, and the others are made. A proposal that lists decisions is never accepted automatically, and a member whose access does not allow reviewing intent cannot accept it. A rule of a restricted intent domain is treated as on every intent page: a member the domain is withheld from sees its id and version without the wording, and cannot accept a proposal that decides it. The decisions and the acceptance are made under the run's lock, so the proposal cannot be sent back or the run cancelled between them. |
-| `tools.google` | `["read"]` or `["read", "write"]` gives the workflow's sessions the Google Docs, Drive and Sheets tools (`read_doc`, `update_doc`, `search_files`, `get_file_metadata`, `read_file_content`, `create_file`, `trash_file`, `get_spreadsheet`, `get_values`, `append_values`, `update_values`) over one shared drive and the files people share with the service account. Documents are changed only through suggestions. Needs the server variables in §3.3. |
+| `tools.google` | `["read"]` or `["read", "write"]` gives the workflow's sessions the Google Docs, Drive and Sheets tools (`read_doc`, `update_doc`, `search_files`, `get_file_metadata`, `read_file_content`, `create_file`, `store_file`, `trash_file`, `get_spreadsheet`, `get_values`, `append_values`, `update_values`) over one shared drive and the files people share with the service account. Documents are changed only through suggestions. Needs the server variables in §3.3. |
 
 A manifest that does not parse, a plugin that does not load, or an entry skill
 Claude Code does not list is a start-up problem (§6): the runner claims nothing
@@ -305,7 +311,9 @@ manifest declares the workflows itself, and a person starting a run picks one:
 | `allowTools` | Optional, version 2 only. Claude Code's web tools are refused in every session unless the workflow names them here: `"allowTools": ["WebFetch"]`, `["WebSearch"]` or both. `WebFetch` reads a page from the runner pod, so the hosts it may reach are the runner's egress (§7); `WebSearch` runs at the model provider. No other tool can be named, and a workflow without the key keeps both refused. A page is text nobody in your deployment wrote: allow these only in a workflow whose skills treat it as data, and weigh it against what the same workflow may write (§11). |
 | `mcpServers` | Optional. MCP servers you run yourself, given to this workflow's sessions beside the platform's: up to ten, as `"<name>": { "url": "https://…", "headers": { … } }` over HTTP. This is how a workflow gets tools the platform does not ship, without a platform change: the server holds the credentials of the system behind it and decides what a run may do there. A header value is literal, or `env:<VARIABLE>` for a key of the runner Secret, which is read at start-up and masked in what the runner reports; an unset variable is a start-up problem. The runner adds `X-Coredoc-Run-Id`, `X-Coredoc-Workflow`, `X-Coredoc-Phase` and `X-Coredoc-Issue` to every request, so the server knows which run is calling; a manifest cannot set `X-Coredoc-*` headers itself. A name is lowercase letters, digits, `-` and `_`, cannot contain `coredoc` or be `agent_run`, and can be `jira` or `google` only in a workflow that does not grant that tool family. Add the server's host to the runner's egress (§7). A server can instead be a program in the runner image, which Claude Code starts for each session and speaks to over stdio: `"<name>": { "command": "…", "args": [ … ], "env": { … } }`, with `env:<VARIABLE>` values read and masked like header values. Install it at build time (§3) and name it by absolute path: a launcher such as `npx` is refused, and the program is started from `/`, not from the repository checkout. It gets no `X-Coredoc-*` values, its credentials sit in the runner pod beside the agent, and the hosts it calls belong in the runner's egress. |
 | `input` | Optional. What a run of the workflow takes at start in place of a Jira issue: `"input": { "fields": [ … ] }` with one to eight fields, each `{ "name", "type", "label", "required" }`. `name` starts with a lowercase letter, holds letters and digits only, is at most 32 characters and is unique in the workflow; `type` is `url`, `text`, `longtext` or `select`; `label` is what the start form calls the field, one line of at most 80 characters; `required` is `true` when left out. A `select` also needs `"options"`, 2 to 50 different one-line strings of at most 80 characters each, and no other type takes them. One field, of type `text`, may have `"title": true`: its value names the run. Any other key is refused. Needs `repositories: "none"`: a manifest that gives an input to a workflow with repositories does not parse. See *Starting a run from an input* below. |
+| `prd` | Optional, only `false`. The run's input is its only task source, also after an issue is attached and in every later phase: the runner writes `INPUT.md` and no `PRD.md`, and no prompt names a PRD. Use it for a workflow whose issue holds the results of earlier work rather than the task. Needs an `input`: a manifest that sets it on a workflow without one does not parse, and a start, or a re-run, that names an issue without an input is refused. The server still reads the issue every turn, for the same checks and for a key that changed, without the text of an epic's children, and sends no PRD. A run that has no input, because it was started from an issue before its workflow set `prd: false`, keeps working from the PRD until it ends: the server sends it the PRD and the runner writes `PRD.md` and names it in the prompts, as for a workflow without the key. |
 | `phases` | One to eight, run in order, each in its own Claude Code session. Every phase needs an `entrySkill`; `model` and `effort` are optional, as in §3.1. A phase with gate `acceptance` ends with `propose_scope` and waits for a person to accept or send it back (or is accepted automatically under that policy). The last phase has gate `none` and ends with `submit_result`; every earlier phase has gate `acceptance`. Phase ids are at most 16 characters; `delivery` is reserved. A phase may limit what it calls on the workflow's own servers with `mcpTools`: `"mcpTools": { "<server>": ["<tool>", …] }` names the only tools of that `mcpServers` entry the phase's session, and its subagents, may call; every other tool of that server is refused there, an empty list refuses them all, and a server the phase does not name is not limited. Use it on every phase before the last when a server can write: such a phase reads text people wrote, and without the list only the entry skill's wording keeps it from writing before a person accepted the proposal. It is a list of what is allowed, so a tool the server adds later is refused until you name it. It limits tool calls, not the pod: a stdio server's credentials stay within reach of the agent's shell. |
+| `labels` | Optional. The words the run page uses for what the workflow produces: `"labels": { "proposal": "…", "candidates": "…", "result": "…" }`, each optional and plain text on one line. `proposal`, at most 40 characters, names what a phase with gate `acceptance` proposes, in place of "Spec"; `candidates`, at most 80, is the heading over a proposal's candidates; `result`, at most 40, names the document a result hands in, in place of "Result" (see *The result file* below). An absent or empty label keeps the default wording. Any other key is refused. |
 
 The server learns a workspace's workflows from what its runner tokens report,
 so a new workflow appears after the first claim of a runner whose image has it.
@@ -343,11 +351,24 @@ produces such a document writes it there as markdown before it calls
 - No file, or an empty one, is a result without a document. A phase that only
   changes code needs none.
 - The document is kept as a version of the run, beside its proposals, and the
-  run page shows it. A file over 256 KiB is refused with its size, and the
-  agent shortens it.
-- The working directory is emptied after every turn. A session that paused (a
-  question, a limit, a repository request) resumes without the file, so the
-  skill writes it as its last step and never counts on an earlier copy.
+  run page shows it under the workflow's `labels.result`, or as "Result"
+  without one. A file over 256 KiB is refused with its size, and the agent
+  shortens it.
+- A continued run can hand in another document; each is its own version. The
+  run detail lists them without their text, and
+  `GET /api/v1/workspaces/<workspace-id>/cloud-agent-runs/<run-id>/result-documents`
+  returns them with it, oldest first, as `versions` (each with `version`,
+  `phase`, `title`, `submittedAt` and `markdown`), to anyone who can open the
+  run.
+- A session that paused (a question, a limit, a repository request) resumes
+  with the file as it left it. Once a result is submitted the copy is gone: a
+  continued run writes its document again. A turn that fails after its submit
+  recorded no result, so its file is kept for the continued run.
+- A question asked while the file exists carries its content: the person
+  answering reads the document as a draft beside the question (§6). A file
+  over 256 KiB is left out and the question is asked without it. The draft is
+  not the result: the document handed in with `submit_result` is kept as its
+  own version.
 - The runner's own secrets are masked in the document, as in everything else it
   reports.
 
@@ -408,7 +429,8 @@ Until the run has an issue:
   the prompt: the prompt names the field and points at `INPUT.md`, where the
   value stands under the heading `## <label> (<name>)` with `> ` before each of
   its lines, so no line of it reads as a heading or as another field. A run
-  with a `longtext` field keeps `INPUT.md` beside its PRD in later turns.
+  with a `longtext` field keeps `INPUT.md` beside its PRD in later turns. A
+  workflow with `"prd": false` keeps `INPUT.md` alone, and gets no PRD.
 - Nothing is written to Jira for the run: no status change, no comment when it
   waits, fails or is cancelled.
 - Any number of such runs can be open at once; the one open run per issue rule
@@ -470,6 +492,10 @@ workflow has one. Upgrade the server before a manifest uses them: an older
 server refuses every claim of a runner that reports a `longtext` or `select`
 field, and it ignores `title`.
 
+`prd` came later still and follows the same rule: a runner image from before it
+refuses a manifest that sets it, and an older server drops it, so its runs get
+the PRD. Upgrade the server first.
+
 ### 3.3 Google documents
 
 A workflow that grants `tools.google` needs three variables on the server, all or none:
@@ -486,7 +512,31 @@ outside the shared drive; a direct edit of a document (`update_doc` takes only
 text insertion and deletion, text and paragraph style and bullet requests, and
 applies them as suggestions); accepting, rejecting or deleting a suggestion;
 writing or deleting a comment; trashing a folder or a file an agent run did
-not create; reading a stored file that is not text or is larger than 2 MiB.
+not create; replacing the content of a file an agent run did not create; reading a stored file that is not text or is larger than 2 MiB.
+
+The runner adds two tools of its own to a session whose workflow grants
+`tools.google`, so that a file's text does not pass through the model:
+
+| Tool | Effect |
+|---|---|
+| `fetch_drive_file` | `{ "fileId", "path" }`. With `read`. Reads the file as `read_file_content` does (a Google Doc as Markdown, a stored text file as it is, 2 MiB at most) and writes the text unchanged to `path`, creating missing directories and overwriting an existing file. Answers `{ "id", "name", "mimeType", "bytes", "path" }`, never the content. |
+| `store_drive_file` | `{ "path", "parentId", "name", "mimeType" }`, the last two optional. With `write`. Stores the text file at `path` (1 MiB at most) in the folder `parentId` under `name` (default: the last segment of the path), with `mimeType` by the name's extension when left out (`.json` `application/json`, `.md` `text/markdown`, otherwise `text/plain`). When the folder holds exactly one file of that name, not trashed, that an agent run created, its content is replaced in place and its id is kept; when it holds none, a file is created. It is refused when the file of that name was not created by an agent run or is a Google document, when several files have the name, and when the folder is outside the shared drive. Answers `{ "id", "name", "mimeType", "replaced", "modifiedTime" }`. |
+
+`path` is absolute and must lie, after its symbolic links are resolved, inside
+the run's working directory, its state directory or the turn's temporary
+directory; any other path is refused. Subagents may call both tools. The runner
+holds no Google credential: each call goes to the server's `agent-google`
+toolset with the turn's own token (`fetch_drive_file` calls
+`read_file_content`, `store_drive_file` calls `store_file`), so the server
+applies the same checks as to the session's own calls. `store_file` is also a
+tool of the session, with the text given in the call.
+
+Stores of one name in one folder are carried out one after another inside the
+server process, so two calls that overlap end in one file. A server that runs
+as several instances does not have that guarantee across instances: two stores
+of a new name that reach different instances at the same moment can each
+create a file, and every later store of that name is then refused until a
+person trashes one of the two.
 
 Adding a tool grant changes the workflow's definition. With more than one
 runner token, the workflow is unstartable until every runner has claimed once
@@ -629,7 +679,9 @@ Then, under **Settings → Agent runs** (workspace admins):
    text it asked. When a question is about the agent's plan, the agent saves
    the plan as a draft before it asks, and the question on the run page links
    to that draft. A draft is only read: nobody accepts it or sends it back,
-   and the proposal that follows the answer is reviewed as usual.
+   and the proposal that follows the answer is reviewed as usual. In the last
+   phase the draft is the result file (§3.2) as it stood when the agent
+   asked.
 
 Each runner token shows its runner's last report, on the settings page and on
 the **Agent runs** page:
@@ -813,10 +865,11 @@ them set. It still checks that Claude Code starts and logs the result.
 | `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | no | | Outbound proxy; passed to Claude Code, git and package managers. |
 | `NODE_USE_ENV_PROXY` | no | | `1` makes the runner's own requests (Coredoc API, GitHub) use the proxy variables. The chart sets it when a proxy is configured. |
 | `NODE_EXTRA_CA_CERTS` / `GIT_SSL_CAINFO` | no | | Extra CA bundle for Node and Claude Code, and git's CA file. The chart sets both from `agentRunner.caBundle`. `SSL_CERT_FILE` and `SSL_CERT_DIR` are passed through when set. |
+| `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | no | Claude Code's default | The context size, in tokens, at which Claude Code compacts a session; at least `100000`. Passed to Claude Code as set. |
 
 Claude Code itself gets an explicit environment built by the runner (`PATH`
-from the image, a per-turn home, the model key, the opt-outs and the proxy and
-CA variables), never the runner's own: the bot token and the runner token are
+from the image, a per-turn home, the model key, the opt-outs, the proxy and
+CA variables and the auto-compact window), never the runner's own: the bot token and the runner token are
 kept out of it.
 
 The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
@@ -833,10 +886,17 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
 - **The result file (§3.2) needs the server upgraded before the runner.** It
   did not change the protocol version, so nothing is refused: a server from
   before it records the result and drops the document without an error.
+  The same holds for the document a last-phase question carries: a server
+  from before it records the question and drops the document, and a runner
+  from before it asks without one.
 - **The documents of a change (§3.2) need both the server and the runner
   upgraded, in either order.** They did not change the protocol version, so
   nothing is refused: an older runner ignores what the server sends, and an
   older server sends none, so a run starts without them and without an error.
+- **The file transfers (§3.3) need the server upgraded before the runner.**
+  `store_drive_file` calls the server's `store_file` tool; a server from
+  before it answers that the tool is unknown, and the call fails with that
+  reason. `fetch_drive_file` works against an older server.
 - **The release that adds workflows (§3.2) changes the runner protocol.** A
   runner from before it is refused by the upgraded server, so no turn is
   claimed, and runs wait in the queue, until the runner image is upgraded too.

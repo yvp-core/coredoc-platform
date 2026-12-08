@@ -2,8 +2,9 @@
  * Under the pause policy the call is deferred, so the session ends with the question parked and the
  * resume turn re-runs it with a person's answers. Nothing here lets a question through without answers.
  */
+import { lstat, readFile } from 'node:fs/promises';
 import type { CanUseTool, HookJSONOutput, PreToolUseHookInput } from '@anthropic-ai/claude-agent-sdk';
-import { ReportQuestionRequestSchema, type TurnAssignment } from '@coredoc/core/agent-runner';
+import { MAX_SPEC_MARKDOWN_CHARS, ReportQuestionRequestSchema, type TurnAssignment } from '@coredoc/core/agent-runner';
 import type { TurnIO } from '../runner.js';
 
 export const ASK_USER_QUESTION = 'AskUserQuestion';
@@ -56,6 +57,8 @@ export class QuestionBridge {
   constructor(
     private readonly turn: TurnAssignment,
     private readonly io: Pick<TurnIO, 'reportQuestion'>,
+    /** The last phase's document file: what it holds when a question is asked goes with the question. */
+    private readonly documentPath?: string,
   ) {}
 
   /** The pre-tool hook's part: null when the call is not this bridge's to decide. */
@@ -76,7 +79,12 @@ export class QuestionBridge {
     if (!questions.success) return decide('deny', { reason: QUESTION_SHAPE });
     let reported: Awaited<ReturnType<TurnIO['reportQuestion']>>;
     try {
-      reported = await this.io.reportQuestion({ toolUseId: input.tool_use_id, questions: questions.data });
+      const documentMarkdown = this.documentPath ? await documentAt(this.documentPath) : undefined;
+      reported = await this.io.reportQuestion({
+        toolUseId: input.tool_use_id,
+        questions: questions.data,
+        ...(documentMarkdown ? { documentMarkdown } : {}),
+      });
     } catch {
       return decide('deny', { reason: NOT_DELIVERED });
     }
@@ -108,5 +116,18 @@ export class QuestionBridge {
     const asked = askedTexts(input);
     const answered = Object.keys(answer.answers);
     return asked.length > 0 && asked.length === answered.length && asked.every((text) => answered.includes(text));
+  }
+}
+
+/** Undefined for anything that cannot go with a question: the question is then asked without a document, never refused. */
+async function documentAt(path: string): Promise<string | undefined> {
+  try {
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.size > MAX_SPEC_MARKDOWN_CHARS) return undefined;
+    const content = await readFile(path, 'utf8');
+    // In bytes, as submit_result and the server count it.
+    return content.trim() && Buffer.byteLength(content) <= MAX_SPEC_MARKDOWN_CHARS ? content : undefined;
+  } catch {
+    return undefined;
   }
 }

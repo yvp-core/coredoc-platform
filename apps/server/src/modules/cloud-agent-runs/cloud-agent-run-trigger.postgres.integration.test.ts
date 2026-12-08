@@ -162,6 +162,9 @@ describe.skipIf(!TEST_DATABASE_URL)('starting cloud agent runs: Jira trigger and
     app = moduleRef.createNestApplication();
     app.setGlobalPrefix('api/v1');
     await app.init();
+    // Listen on loopback: left to supertest, each request binds the wildcard on a random port, and a
+    // request to 127.0.0.1 on that port goes to another process already listening there, which answers 404.
+    await app.listen(0, '127.0.0.1');
   });
 
   afterAll(async () => {

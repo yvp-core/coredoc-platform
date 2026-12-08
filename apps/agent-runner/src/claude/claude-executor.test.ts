@@ -72,7 +72,7 @@ interface SessionScript {
   /** Lists the run-control tools the session is offered into the record's `tools`. */
   listTools?: boolean;
   submit?: SubmitResultRequest;
-  /** What the agent writes to RESULT.md before it submits. */
+  /** What the agent writes to RESULT.md, before it submits when it does. */
   resultFile?: string;
   /** What the agent writes to spec.md before each proposal: the proposal's markdown by default, nothing when null. */
   specFile?: string | null;
@@ -175,6 +175,9 @@ function fakeQuery(
         },
       );
 
+      if (script.ask?.length && script.resultFile !== undefined) {
+        await writeFile(join(options.cwd!, 'RESULT.md'), script.resultFile);
+      }
       for (const ask of script.ask ?? []) {
         const outcome = await askUserQuestion(options, ask, sessionId);
         record.asks.push(outcome);
@@ -261,6 +264,7 @@ function fakeQuery(
         await client.close();
       }
 
+      if (script.resultFile !== undefined) await writeFile(join(options.cwd!, 'RESULT.md'), script.resultFile);
       if (script.listTools || script.submit) {
         const server = options.mcpServers!.agent_run as { instance: { connect(transport: unknown): Promise<void> } };
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -269,7 +273,6 @@ function fakeQuery(
         await client.connect(clientTransport);
         if (script.listTools) record.tools = (await client.listTools()).tools.map(({ name }) => name).sort();
         if (script.submit) {
-          if (script.resultFile !== undefined) await writeFile(join(options.cwd!, 'RESULT.md'), script.resultFile);
           const answer = await client.callTool({ name: 'submit_result', arguments: { ...script.submit } });
           if (answer.isError) record.toolErrors.push(JSON.stringify(answer.content));
         }
@@ -504,14 +507,22 @@ describe('Claude executor in the runner loop', () => {
 
   it('refuses run-control calls from a subagent without ending the turn', async () => {
     const { done, seen } = runTurn(assignment(), {
-      subagentCalls: ['mcp__agent_run__propose_scope', 'mcp__agent_run__read_repo', 'Read'],
+      subagentCalls: [
+        'mcp__agent_run__propose_scope',
+        'mcp__agent_run__read_repo',
+        'Read',
+        'mcp__agent_run__fetch_drive_file',
+        'mcp__agent_run__store_drive_file',
+      ],
       propose: [proposal],
     });
     await expect(done).resolves.toBe('completed');
-    const [propose, read, ordinary] = seen[0]!.subagentDenials;
+    const [propose, read, ordinary, fetch, store] = seen[0]!.subagentDenials;
     expect(propose).toMatch(/Only the main agent may call run-control tools/);
     expect(read).toMatch(/Only the main agent/);
     expect(ordinary).toBeUndefined();
+    // File transfers neither end nor redirect the turn.
+    expect([fetch, store]).toEqual([undefined, undefined]);
     // The main session's proposal still goes through after the refusals.
     expect(api.proposals).toHaveLength(1);
   });
@@ -572,9 +583,14 @@ describe('Claude executor in the runner loop', () => {
     });
 
     it.each([
-      { grant: ['read'], google: true },
-      { grant: [], google: false },
-    ])('google tools $grant gives the google server: $google', async ({ grant, google }) => {
+      { grant: ['read', 'write'], google: true, transfers: ['fetch_drive_file', 'store_drive_file'] },
+      { grant: ['read'], google: true, transfers: ['fetch_drive_file'] },
+      { grant: [], google: false, transfers: [] },
+    ])('google tools $grant gives the google server: $google, and the file transfers $transfers', async ({
+      grant,
+      google,
+      transfers,
+    }) => {
       const manifest = resolveManifest(
         JSON.stringify({
           version: 1,
@@ -586,10 +602,11 @@ describe('Claude executor in the runner loop', () => {
       );
       const { done, seen } = runTurn(
         assignment(),
-        { ...acmeInit, skills: ['acme-agent-run:scope'], propose: [proposal] },
+        { ...acmeInit, skills: ['acme-agent-run:scope'], listTools: true, propose: [proposal] },
         { manifest },
       );
       await expect(done).resolves.toBe('completed');
+      expect(seen[0]!.tools.filter((name) => name.endsWith('_drive_file'))).toEqual(transfers);
       const servers = seen[0]!.options.mcpServers!;
       if (google) {
         expect(servers.google).toMatchObject({
@@ -882,6 +899,61 @@ describe('Claude executor in the runner loop', () => {
         expect(oversized.seen[0]!.toolErrors.join()).toContain(`RESULT.md is ${2 * MAX_SPEC_MARKDOWN_CHARS} bytes`);
         expect(api.results).toEqual([]);
       });
+
+      it('a question carries the content of RESULT.md, and is asked without it when there is no file or it is over the limit', async () => {
+        api.questionState = 'open';
+        const ask = (resultFile?: string) =>
+          runTurn(
+            phaseTurn(contractReview!, 'apply'),
+            { ...acmeSession, ask: [{ toolUseId: 'toolu_ask_1' }], resultFile },
+            { manifest, hostEnv: { PATH: `${root}:/usr/bin` } },
+          ).done;
+        const report = '# Contract review\n\nWhich of the two clauses goes first?\n';
+        await ask(report);
+        await ask();
+        await ask('é'.repeat(MAX_SPEC_MARKDOWN_CHARS));
+
+        const asked = { toolUseId: 'toolu_ask_1', questions: [COLOUR_QUESTION] };
+        expect(api.questions).toEqual([{ ...asked, documentMarkdown: report }, asked, asked]);
+      });
+
+      it('a result file written before a pause is handed in by the resumed session, and by no submit after it', async () => {
+        const first = phaseTurn(contractReview!, 'apply');
+        const turn = (ordinal: number, script: SessionScript) =>
+          runTurn(
+            ordinal === 1
+              ? first
+              : { ...first, turn: { ...first.turn, id: crypto.randomUUID(), ordinal }, hasStateArchive: true },
+            { ...acmeSession, skills: ['acme-agent-run:apply'], ...script },
+            { manifest, hostEnv: { PATH: `${root}:/usr/bin` } },
+          ).done;
+        const report = '# Contract review\n\nTwo clauses need a second look.\n';
+        // The session stops without a result, as it does on a question, a limit or a repository request.
+        await turn(1, { resultFile: report });
+        expect(api.results).toEqual([]);
+
+        await turn(2, { submit: { summary: 'Reviewed.' } });
+        expect(api.results).toEqual([expect.objectContaining({ summary: 'Reviewed.', documentMarkdown: report })]);
+
+        // A continued run submits again in the same session: the accepted result's document is not handed in twice.
+        await turn(3, { submit: { summary: 'Reviewed again.' } });
+        expect(api.results).toHaveLength(2);
+        expect(api.results[1]).not.toHaveProperty('documentMarkdown');
+      });
+
+      it('a result file too large to submit is still there after a pause, so the submit is refused rather than emptied', async () => {
+        const first = phaseTurn(contractReview!, 'apply');
+        const session = { ...acmeSession, skills: ['acme-agent-run:apply'] };
+        const options = { manifest, hostEnv: { PATH: `${root}:/usr/bin` } };
+        await runTurn(first, { ...session, resultFile: 'x'.repeat(MAX_SPEC_MARKDOWN_CHARS + 1) }, options).done;
+        const resumed = {
+          ...first,
+          turn: { ...first.turn, id: crypto.randomUUID(), ordinal: 2 },
+          hasStateArchive: true,
+        };
+        await runTurn(resumed, { ...session, submit: { summary: 'Reviewed.' } }, options).done;
+        expect(api.results).toEqual([]);
+      });
     });
 
     it.each([
@@ -1016,6 +1088,50 @@ describe('Claude executor in the runner loop', () => {
       expect(seen[0]!.input).toContain('## Details (details)\n\n> Exports first.\n> # Then invoices\n');
       expect(seen[0]!.prompt).toContain(`read it in ${join(seen[0]!.options.cwd!, 'INPUT.md')} under the heading`);
       expect(seen[0]!.prompt).not.toContain('Then invoices');
+    });
+
+    describe('of a workflow that takes no PRD', () => {
+      const noPrd = { ...workflow, prd: false as const };
+      const noPrdManifest = { workflows: [{ ...manifest.workflows[0]!, prd: false as const }] };
+
+      it('writes only INPUT.md and names it as the task source after the issue is attached', async () => {
+        const turn = inputTurn({
+          turn: { ...assignment().turn, kind: 'record' },
+          run: { ...assignment().run, input: { link: 'https://example.com/a' } },
+          workflow: noPrd,
+          // Even a PRD the server sent is not written.
+          prd: assignment().prd,
+        });
+        const { done, seen } = runTurn(
+          turn,
+          { ...session('record'), submit: { summary: 'Recorded.' } },
+          { manifest: noPrdManifest },
+        );
+        await expect(done).resolves.toBe('completed');
+        expect(seen[0]!.prd).toBeUndefined();
+        expect(seen[0]!.input).toContain('- Source link (link): https://example.com/a');
+        expect(seen[0]!.prompt).toContain(
+          `The input this run was started with is the task source: ${join(seen[0]!.options.cwd!, 'INPUT.md')}.`,
+        );
+        expect(seen[0]!.prompt).not.toContain('PRD');
+      });
+
+      it('a run without an input, started before the workflow gave up the PRD, still works from the PRD', async () => {
+        const turn = inputTurn({
+          run: { ...assignment().run, input: null },
+          workflow: noPrd,
+          prd: assignment().prd,
+        });
+        const { done, seen } = runTurn(
+          turn,
+          { ...session('draft'), propose: [{ ...proposal, repositories: [] }] },
+          { manifest: noPrdManifest },
+        );
+        await expect(done).resolves.toBe('completed');
+        expect(seen[0]!.prd).toBe(assignment().prd!.markdown);
+        expect(seen[0]!.input).toBeUndefined();
+        expect(seen[0]!.prompt).toContain(`The PRD is the task source: ${join(seen[0]!.options.cwd!, 'PRD.md')}.`);
+      });
     });
   });
 

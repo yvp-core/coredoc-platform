@@ -74,6 +74,16 @@ export interface SpecContent {
   intentReviewResult?: AppliedIntentReview;
 }
 
+/** The content of a version that is a document and proposes nothing. */
+export const DOCUMENT_ONLY: SpecContent = {
+  repositories: [],
+  risks: [],
+  intentReferences: [],
+  assumptions: [],
+  droppedSeeds: [],
+  candidates: [],
+};
+
 export interface RunAssumption {
   phase: string;
   text: string;
@@ -305,6 +315,32 @@ export class CloudAgentRunScopeService {
       content: content as unknown as Prisma.InputJsonObject,
       proposedAt: at,
     };
+    return this.replaceDraft(tx, run, turnId, data);
+  }
+
+  /**
+   * The last phase's document as it stood when its turn asked a question: that turn's draft, which
+   * `draftsAskedAbout` links to the question. One over the size limit is not kept; the question stands.
+   */
+  async saveQuestionDocument(tx: Tx, run: CloudAgentRun, turnId: string, markdown: string, at: Date): Promise<void> {
+    if (Buffer.byteLength(markdown, 'utf8') > MAX_SPEC_MARKDOWN_BYTES) return;
+    await this.replaceDraft(tx, run, turnId, {
+      title: (run.displayTitle ?? run.issueTitle ?? workflowOf(run).title).slice(0, 200),
+      summary: '',
+      markdown,
+      content: DOCUMENT_ONLY as unknown as Prisma.InputJsonObject,
+      proposedAt: at,
+    });
+  }
+
+  private async replaceDraft(
+    tx: Tx,
+    run: CloudAgentRun,
+    turnId: string,
+    data: Pick<Prisma.CloudAgentRunSpecVersionUncheckedCreateInput, 'title' | 'summary' | 'markdown' | 'content'> & {
+      proposedAt: Date;
+    },
+  ): Promise<number> {
     const draft = await tx.cloudAgentRunSpecVersion.findFirst({
       where: { workspaceId: run.workspaceId, runId: run.id, turnId, status: SpecStatus.Draft },
     });

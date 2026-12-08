@@ -195,6 +195,24 @@ describe('resolveManifest', () => {
     expect(() => resolveManifest(v2({ x: { ...review, input: { fields } } }), DEFAULT_PLUGIN)).toThrow(problem);
   });
 
+  it('keeps `prd: false` on a workflow with an input and puts it in the advertised shape', () => {
+    const [workflow] = resolveManifest(
+      v2({ x: { ...review, input: { fields: [link] }, prd: false } }),
+      DEFAULT_PLUGIN,
+    ).workflows;
+    expect(workflow?.prd).toBe(false);
+    expect(workflowShape(workflow!).prd).toBe(false);
+  });
+
+  it('refuses `prd: false` on a workflow without an input, and any other value of `prd`', () => {
+    expect(() => resolveManifest(v2({ x: { ...review, prd: false } }), DEFAULT_PLUGIN)).toThrow(
+      'x: a workflow that takes no PRD must take an input',
+    );
+    expect(() =>
+      resolveManifest(v2({ x: { ...review, input: { fields: [link] }, prd: true } }), DEFAULT_PLUGIN),
+    ).toThrow('The runner manifest is invalid');
+  });
+
   it('refuses an input on a workflow that uses repositories', () => {
     const workflow = { ...review, repositories: 'write', input: { fields: [link] } };
     expect(() => resolveManifest(v2({ x: workflow }), DEFAULT_PLUGIN)).toThrow(

@@ -242,13 +242,19 @@ export class CloudAgentTurnService {
         return { ...assignment, ...(await this.delivery.assignment(run)) };
       await checkRunOwnerAndConnectors(this.prisma, run);
       const withRepositories = usesRepositories(run);
+      // A run without an input, started before its workflow gave up the PRD, keeps working from the PRD.
+      const takesPrd = assignment.workflow.prd !== false || assignment.run.input === null;
       // The PRD is read fresh every turn: the final phase checks its acceptance criteria against it.
       const [repositories, prd, eligible] = await Promise.all([
         withRepositories ? this.implement.repositoriesFor(run, assignment.turn.kind) : [],
         // A run started from an input has no issue, so no PRD, until its first phase attaches one.
-        run.jiraIssueId === null ? null : this.jira.readPrd(run.workspaceId, run.jiraIssueId),
+        // A turn that takes no PRD still has its issue read, for the checks and the key, without its children's text.
+        run.jiraIssueId === null
+          ? null
+          : this.jira.readPrd(run.workspaceId, run.jiraIssueId, takesPrd ? {} : { children: false }),
         withRepositories ? this.scope.eligibleRepositories(run.workspaceId) : null,
       ]);
+      const prdDocument = prd && takesPrd ? { markdown: prd.markdown } : null;
       const readable = [...(eligible?.resolved ?? [])]
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([key, { cloneUrl }]) => ({ key, cloneUrl }));
@@ -258,7 +264,7 @@ export class CloudAgentTurnService {
         return {
           ...assignment,
           changeDocuments,
-          prd: prd && { markdown: prd.markdown },
+          prd: prdDocument,
           repositories,
           acceptedSpec,
           // For read_repo only: the final phase never lists base-branch candidates.
@@ -277,7 +283,7 @@ export class CloudAgentTurnService {
       return {
         ...assignment,
         run: { ...assignment.run, issueKey: prd?.issueKey ?? assignment.run.issueKey },
-        prd: prd && { markdown: prd.markdown },
+        prd: prdDocument,
         repositories,
         // What an earlier phase's reviewer accepted; null in a workflow's first phase.
         acceptedSpec,
@@ -721,7 +727,13 @@ export class CloudAgentTurnService {
       (reason, stop) => ({ state: 'refused', reason, stop }),
       async (tx, turn) => {
         const run = (await lockRun(tx, lease.runner.workspaceId, turn.run_id))!;
-        return recordQuestion(tx, run, turn.id, report, this.now());
+        const at = this.now();
+        const answer = await recordQuestion(tx, run, turn.id, report, at);
+        // Only the last phase's turn: a gated phase's turn publishes its draft as a proposal when it ends.
+        if (answer.state === 'open' && report.documentMarkdown && isFinalPhase(run, turn.kind)) {
+          await this.scope.saveQuestionDocument(tx, run, turn.id, report.documentMarkdown, at);
+        }
+        return answer;
       },
     );
   }

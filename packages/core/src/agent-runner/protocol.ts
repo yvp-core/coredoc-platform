@@ -177,6 +177,11 @@ export const WorkflowShapeSchema = z.object({
   labels: WorkflowLabelsSchema.optional(),
   /** Absent from runners before inputs and from workflows that start from an issue. */
   input: WorkflowInputSchema.optional(),
+  /**
+   * `false`: the run's input is its only task source, also once it has an issue; the agent gets no PRD.
+   * Absent from runners before it and from workflows that take the PRD.
+   */
+  prd: z.literal(false).optional(),
 });
 export type WorkflowShape = z.infer<typeof WorkflowShapeSchema>;
 
@@ -693,6 +698,8 @@ export const ReportQuestionRequestSchema = z.object({
   /** The AskUserQuestion call's tool use id; the resume turn re-runs that call. */
   toolUseId: z.string().min(1).max(255),
   questions: z.array(AskedQuestionSchema).min(1).max(4),
+  /** The last phase's document as it stands when the question is asked; kept as a draft the person reads beside it. */
+  documentMarkdown: z.string().min(1).max(MAX_SPEC_MARKDOWN_CHARS).optional(),
 });
 export type ReportQuestionRequest = z.input<typeof ReportQuestionRequestSchema>;
 export type ReportQuestion = z.output<typeof ReportQuestionRequestSchema>;

@@ -768,7 +768,8 @@ function continuationInput(
 
 /**
  * What a new run keeps of the request's `input`: a workflow that declares none starts from an issue
- * and takes none; one that declares an input starts from it, from an issue, or from both.
+ * and takes none; one that declares an input starts from it, from an issue, or from both. One that
+ * takes no PRD needs its input, since that is its only task source.
  */
 function startInput(workflow: WorkflowShape, input: StartRunInput): Record<string, string> | null {
   if (!workflow.input) {
@@ -776,7 +777,12 @@ function startInput(workflow: WorkflowShape, input: StartRunInput): Record<strin
     if (!input.issueKey) throw new BadRequestException('issueKey must be a string');
     return null;
   }
-  if (!input.input && input.issueKey) return null;
+  if (!input.input && input.issueKey) {
+    if (workflow.prd === false) {
+      throw new BadRequestException(`Workflow "${workflow.id}" takes no PRD, so it starts from its input`);
+    }
+    return null;
+  }
   const parsed = parseRunInput(workflow.input, input.input ?? {});
   if ('errors' in parsed) throw new BadRequestException(parsed.errors[0]);
   return parsed.values;
@@ -794,7 +800,14 @@ function titleFromInput(workflow: WorkflowShape, values: Record<string, string> 
  */
 function rerunInput(workflow: WorkflowShape, previous: CloudAgentRun): Record<string, string> | null {
   const stored = previous.input as Record<string, string> | null;
-  if (previous.jiraIssueId !== null) return stored;
+  if (previous.jiraIssueId !== null) {
+    if (workflow.prd === false && stored === null) {
+      throw new BadRequestException(
+        `Workflow "${workflow.id}" takes no PRD, so a run that has no input cannot be re-run; start a new run`,
+      );
+    }
+    return stored;
+  }
   if (!workflow.input) {
     throw new BadRequestException(
       `Workflow "${workflow.id}" no longer takes an input, so a run without an issue cannot be re-run; start a new run`,
