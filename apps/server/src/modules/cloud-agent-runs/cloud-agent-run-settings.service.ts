@@ -181,7 +181,11 @@ export class CloudAgentRunSettingsService {
       workflowResponders: settings.workflowResponders,
       workflowTriggers: settings.workflowTriggers,
       google: { configured: google !== null, sharedDriveId: google?.sharedDriveId ?? null },
-      availability: { available: availability.available, reasons: availability.reasons },
+      availability: {
+        available: availability.available,
+        reasons: availability.reasons,
+        repositoryReasons: availability.repositoryReasons,
+      },
       trigger: availability.trigger,
       repositories: repositories
         .map(({ repo, resolution }) => ({

@@ -1,6 +1,7 @@
 import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
 import {
   DEFAULT_WORKFLOW_SHAPE,
+  RepositoryMode,
   WORKFLOW_ID_PATTERN,
   type WorkflowShape,
   WorkflowShapeSchema,
@@ -9,6 +10,7 @@ import { z } from 'zod';
 import { CONNECTORS_CONFIG, type ConnectorsConfig, configFromEnv } from '../../config/app-config.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { agentGoogleFor } from '../../libs/google/agent-google.js';
+import { githubUnavailable } from './run-checks.js';
 import { cloudAgentRunError, CloudAgentRunErrorCode } from './run-states.js';
 
 const ADMIN_ROLES = new Set(['admin', 'owner']);
@@ -68,11 +70,26 @@ export class CloudAgentRunWorkflows {
     private readonly connectors: ConnectorsConfig = configFromEnv().connectors,
   ) {}
 
-  /** Why the workflow cannot run in this workspace whoever starts it, or null. */
-  private unavailable(workspaceId: string, shape: WorkflowShape): string | null {
-    return shape.tools.google.length > 0 && !agentGoogleFor(this.connectors, workspaceId)
-      ? 'This workflow uses Google tools, and this server has no Google configuration for this workspace.'
-      : null;
+  /**
+   * Why the workflow cannot run in this workspace whoever starts it, or null: what this workflow
+   * uses beyond what every run needs (`CloudAgentRunAvailability`). Every start, re-run and
+   * continuation asks here, so no workflow waits for a connector it does not use.
+   */
+  private async unavailable(workspaceId: string, shape: WorkflowShape): Promise<string | null> {
+    if (shape.tools.google.length > 0 && !agentGoogleFor(this.connectors, workspaceId)) {
+      return 'This workflow uses Google tools, and this server has no Google configuration for this workspace.';
+    }
+    const github =
+      shape.repositories === RepositoryMode.None ? null : await githubUnavailable(this.prisma, workspaceId);
+    return github && `This workflow uses repositories, which need GitHub: ${github.message}`;
+  }
+
+  /** Refuses a run of the workflow while the workspace lacks something that workflow uses. */
+  async assertAvailable(workspaceId: string, shape: WorkflowShape): Promise<void> {
+    const unavailable = await this.unavailable(workspaceId, shape);
+    if (unavailable) {
+      throw cloudAgentRunError(CloudAgentRunErrorCode.AgentRunsUnavailable, unavailable, HttpStatus.BAD_REQUEST);
+    }
   }
 
   /**
@@ -108,15 +125,17 @@ export class CloudAgentRunWorkflows {
       this.prisma.agentRunSettings.findUnique({ where: { workspaceId }, select: { workflowAccess: true } }),
     ]);
     return {
-      workflows: advertised.map(({ shape, conflict }) => {
-        const access = accessOf(settings?.workflowAccess, shape.id);
-        const reason = conflict
-          ? 'Runners advertise different definitions of this workflow; roll every runner to one image.'
-          : !allowed(access, actor)
-            ? 'Your workspace access does not allow starting this workflow.'
-            : this.unavailable(workspaceId, shape);
-        return { ...shape, access, startable: reason === null, reason };
-      }),
+      workflows: await Promise.all(
+        advertised.map(async ({ shape, conflict }) => {
+          const access = accessOf(settings?.workflowAccess, shape.id);
+          const reason = conflict
+            ? 'Runners advertise different definitions of this workflow; roll every runner to one image.'
+            : !allowed(access, actor)
+              ? 'Your workspace access does not allow starting this workflow.'
+              : await this.unavailable(workspaceId, shape);
+          return { ...shape, access, startable: reason === null, reason };
+        }),
+      ),
     };
   }
 
@@ -138,10 +157,7 @@ export class CloudAgentRunWorkflows {
       );
     }
     await this.assertAllowed(workspaceId, workflowId, actor);
-    const unavailable = this.unavailable(workspaceId, advertised.shape);
-    if (unavailable) {
-      throw cloudAgentRunError(CloudAgentRunErrorCode.AgentRunsUnavailable, unavailable, HttpStatus.BAD_REQUEST);
-    }
+    await this.assertAvailable(workspaceId, advertised.shape);
     return advertised.shape;
   }
 
@@ -177,7 +193,7 @@ export class CloudAgentRunWorkflows {
   /** For runs no person starts: the advertised shape, or null while it is unknown, conflicting or unavailable here. */
   async shape(workspaceId: string, workflowId: string): Promise<WorkflowShape | null> {
     const advertised = (await this.advertised(workspaceId)).find(({ shape }) => shape.id === workflowId);
-    if (!advertised || advertised.conflict || this.unavailable(workspaceId, advertised.shape)) return null;
+    if (!advertised || advertised.conflict || (await this.unavailable(workspaceId, advertised.shape))) return null;
     return advertised.shape;
   }
 }

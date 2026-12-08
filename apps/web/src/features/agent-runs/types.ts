@@ -441,8 +441,8 @@ export interface AgentRunSettings {
   workflowResponders: Record<string, WorkflowAccess>;
   /** A workflow left out is not started by a status. */
   workflowTriggers: Record<string, WorkflowTrigger>;
-  /** Start, re-run and promotion need this. */
-  availability: { available: boolean; reasons: AvailabilityReason[] };
+  /** Start, re-run and promotion need this; `repositoryReasons` stop only the workflows that use repositories. */
+  availability: { available: boolean; reasons: AvailabilityReason[]; repositoryReasons: AvailabilityReason[] };
   /** The Jira trigger additionally needs a valid run owner and a project key. */
   trigger: { ready: boolean; projectKeys: string[]; reasons: AvailabilityReason[] };
   repositories: RepositoryEligibility[];

@@ -4,6 +4,27 @@ import type { CloudAgentRun } from '../../generated/prisma/client.js';
 import { activeGithubConnectors } from '../../libs/github/github-repository-resolver.service.js';
 import { RunCheckFailure } from './cloud-agent-run-implement.service.js';
 import { RunFailureCode } from './run-states.js';
+import { usesRepositories } from './run-workflow.js';
+
+/**
+ * Why a workflow that uses repositories cannot run in the workspace, or null. GitHub serves
+ * repositories and their pull requests only: a workflow without repositories runs without it.
+ */
+export async function githubUnavailable(
+  prisma: Pick<PrismaService, 'deliveryConnector'>,
+  workspaceId: string,
+): Promise<{ code: string; message: string } | null> {
+  const connectors = await prisma.deliveryConnector.findMany({
+    where: { workspaceId, provider: 'github' },
+    select: { status: true },
+  });
+  if (connectors.length === 0) {
+    return { code: 'github_connector_missing', message: 'No GitHub connector is configured.' };
+  }
+  return connectors.some((connector) => connector.status === 'active')
+    ? null
+    : { code: 'github_connector_inactive', message: 'The GitHub connector is paused.' };
+}
 
 /** A member's pending flag and workspace role (its binding on the workspace). */
 export const RUN_OWNER_FIELDS = {
@@ -29,7 +50,8 @@ export async function checkRunOwnerAndConnectors(prisma: PrismaService, run: Clo
       where: { workspaceId_userId: { workspaceId: run.workspaceId, userId: run.runOwnerId } },
       select: RUN_OWNER_FIELDS,
     }),
-    prisma.deliveryConnector.count({ where: activeGithubConnectors(run.workspaceId) }),
+    // Asked only of a run that uses repositories; nothing else in a turn reaches GitHub.
+    usesRepositories(run) ? prisma.deliveryConnector.count({ where: activeGithubConnectors(run.workspaceId) }) : null,
   ]);
   if (!canActAsRunOwner(runOwnerOf(owner))) {
     throw new RunCheckFailure(

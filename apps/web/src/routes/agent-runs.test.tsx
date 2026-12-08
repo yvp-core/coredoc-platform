@@ -618,12 +618,12 @@ describe('agent runs routes', () => {
   it('tells members why runs cannot start', async () => {
     availability = {
       available: false,
-      reasons: [{ code: 'github_connector_inactive', message: 'The GitHub connector is paused.' }],
+      reasons: [{ code: 'jira_connector_inactive', message: 'The Jira connector is paused.' }],
     };
     mount('/w/acme/agent-runs');
 
     expect(await screen.findByText(/Runs cannot start right now/)).toBeInTheDocument();
-    expect(screen.getByText('The GitHub connector is paused.')).toBeInTheDocument();
+    expect(screen.getByText('The Jira connector is paused.')).toBeInTheDocument();
   });
 
   it('starts a run with notes for the agent', async () => {

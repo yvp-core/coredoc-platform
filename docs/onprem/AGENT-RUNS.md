@@ -52,6 +52,15 @@ server-side condition with its reason (§6).
 | 9 | A derived runner image with your toolchains | §3 |
 | 10 | A runner token and the runner Secret | §4 |
 
+Rows 4 to 8 serve repositories and pull requests. A workflow whose manifest
+says `repositories: "none"` (§3.1) needs none of them: it starts, and its turns
+run, in a workspace without a GitHub connector, and a runner whose manifest has
+only such workflows starts without `COREDOC_GITHUB_TOKEN` and checks no bot
+account. A workflow that uses repositories is refused there, and the refusal
+names GitHub; its queued runs wait while the others start. Rows 1 to 3 apply to
+every workflow: a run that starts from an input still attaches a Jira issue
+before it proposes or submits.
+
 ### 2.1 A dedicated model API key
 
 Create an Anthropic API key used by nothing else, and set a **spend limit on it
@@ -763,8 +772,8 @@ them set. It still checks that Claude Code starts and logs the result.
 | `COREDOC_API_URL` | yes | (chart: in-cluster Service) | Coredoc API base URL, e.g. `http://coredoc:3000`. |
 | `COREDOC_WORKSPACE_ID` | yes | | The workspace the runner serves. |
 | `COREDOC_RUNNER_TOKEN` | yes | | The workspace's runner token (`cdt_…`). |
-| `COREDOC_GITHUB_TOKEN` | yes | | The bot account's token (§2.6). |
-| `COREDOC_GIT_AUTHOR_EMAIL` | yes | | Commit author email, the bot's no-reply address. |
+| `COREDOC_GITHUB_TOKEN` | when a workflow uses repositories | | The bot account's token (§2.6). A runner whose manifest has only `repositories: "none"` workflows runs without it and skips the bot's start-up check. |
+| `COREDOC_GIT_AUTHOR_EMAIL` | when a workflow uses repositories | | Commit author email, the bot's no-reply address. The chart always asks for `agentRunner.gitAuthor.email`; without repositories any address does. |
 | `COREDOC_GIT_AUTHOR_NAME` | no | `Coredoc agent` | Commit author name. |
 | `COREDOC_GITHUB_API_URL` | no | `https://api.github.com` | GitHub REST API for the bot's start-up check; `https://<ghes-host>/api/v3` on GitHub Enterprise Server. |
 | `COREDOC_PACKAGE_REGISTRIES` | no | | JSON object keyed by package scope (`@scope`) or `default`: `{"@scope": {"url": "https://npm.pkg.github.com", "credential": "github"}, "default": {"url": "https://npm-mirror.example.com/"}}`. `credential` is `github`, `env:<VARIABLE>` or omitted; a credential is only sent to an `https` registry. An invalid value is reported as a start-up problem (§6). |
