@@ -7,23 +7,31 @@ reference docs into a mandatory workflow for every task.
 
 ## Product and packages
 
-Coredoc turns repositories into a queryable code graph. The **desktop app** is the
-primary entry point; the CLI provides the same parsing and publication workflows
-for scripting and CI. Claude authors declarative extraction profiles; language
-substrates provide syntax and optional semantic facts to the shared engine.
+Coredoc automates software delivery with **agent runs** and keeps the product
+knowledge they work from. A run starts from a Jira issue or a workflow's declared
+input, goes through the workflow's phases in a customer-run runner, and waits at
+each gate for a person in the **web app**: answer its questions, accept its
+proposal or send it back. **Product intent** holds reviewed product decisions;
+the **code graph** extracted from repositories is the code-side knowledge behind
+the MCP graph tools and intent anchors. The desktop app and CLI parse repositories
+and explore a graph locally; the CLI also runs in CI. Claude authors declarative
+extraction profiles; language substrates provide syntax and optional semantic
+facts to the shared engine.
 
 | Area | Responsibility |
 | --- | --- |
-| `apps/desktop` | Electron + React product UI, local workflows, graph explorer, cloud workspace integration |
-| `apps/web` | Cloud web UI (React SPA served by `apps/server`): workspaces, repos, teams, analytics, intent, settings |
+| `apps/server` | NestJS cloud API, auth, workspaces, agent runs (run state, runner API), product intent, cloud MCP, artifact/snapshot publication |
+| `apps/web` | Cloud web UI (React SPA served by `apps/server`): agent runs, intent, repos, teams, analytics, settings |
+| `apps/agent-runner` | Runner for agent runs: claims turns, runs Claude Code, pushes branches and opens draft pull requests; holds only its own credentials |
+| `packages/core` | Shared graph/config/intent contracts, the server-runner protocol and manifest, stable IDs, cross-repo linking and shared utilities |
 | `packages/cli` | Commands, `sdk/` orchestration, profile authoring, summaries, push, headless `ci run` |
 | `packages/profile-parser` | Profiles, language providers/substrates, Tree-sitter and SCIP runtime, extraction and scoring |
-| `packages/core` | Shared graph/config/intent contracts, stable IDs, cross-repo linking and shared utilities |
 | `packages/db` | Graph repositories and backends, snapshot file support, source stripping |
 | `packages/mcp` | Local MCP and shared graph tool definitions/handlers |
-| `apps/server` | NestJS cloud API, auth, workspaces, artifact/snapshot publication, cloud MCP and product intent |
+| `apps/desktop` | Electron + React app for local workflows: parsing, graph explorer, cloud workspace integration |
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for source locations and ownership. For parser
+See [ARCHITECTURE.md](ARCHITECTURE.md) for source locations and ownership, and
+[docs/onprem/AGENT-RUNS.md](docs/onprem/AGENT-RUNS.md) for how agent runs behave. For parser
 work, follow an existing provider and the [language guide](docs/ADDING-A-LANGUAGE.md)
 or [framework guide](docs/ADDING-A-FRAMEWORK.md). The provider registry in source
 is authoritative when a language list in prose is older.
