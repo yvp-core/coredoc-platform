@@ -291,7 +291,7 @@ export class ClaudeExecutor implements TurnExecutor {
       deadlineAt: Date.now() + turn.run.maxTurnDurationSeconds * 1000,
       budgetUsd: turn.run.remainingSpendUsd,
     };
-    const questions = new QuestionBridge(turn, io);
+    const questions = new QuestionBridge(turn, io, control.resultPath);
     if (io.checkpoint.aborted) throw new TurnAbandoned();
     let session = await this.runSession(turn, io, paths, prompt, resume, control, questions, limits);
     let result = session.result;
@@ -465,7 +465,7 @@ export class ClaudeExecutor implements TurnExecutor {
         };
     control.startsFromInput = startsFromInput(turn);
     if (branchScan) control.readRepository = repositoryReader(git, branchScan, paths.work);
-    const questions = new QuestionBridge(turn, io);
+    const questions = new QuestionBridge(turn, io, control.resultPath);
     if (io.checkpoint.aborted) throw new TurnAbandoned();
     const session = await this.runSession(turn, io, paths, prompt, resume, control, questions);
     const spend = spendOf(session.result, turn);

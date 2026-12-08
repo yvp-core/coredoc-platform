@@ -364,6 +364,11 @@ produces such a document writes it there as markdown before it calls
   with the file as it left it. Once a result is submitted the copy is gone: a
   continued run writes its document again. A turn that fails after its submit
   recorded no result, so its file is kept for the continued run.
+- A question asked while the file exists carries its content: the person
+  answering reads the document as a draft beside the question (§6). A file
+  over 256 KiB is left out and the question is asked without it. The draft is
+  not the result: the document handed in with `submit_result` is kept as its
+  own version.
 - The runner's own secrets are masked in the document, as in everything else it
   reports.
 
@@ -648,7 +653,9 @@ Then, under **Settings → Agent runs** (workspace admins):
    text it asked. When a question is about the agent's plan, the agent saves
    the plan as a draft before it asks, and the question on the run page links
    to that draft. A draft is only read: nobody accepts it or sends it back,
-   and the proposal that follows the answer is reviewed as usual.
+   and the proposal that follows the answer is reviewed as usual. In the last
+   phase the draft is the result file (§3.2) as it stood when the agent
+   asked.
 
 Each runner token shows its runner's last report, on the settings page and on
 the **Agent runs** page:
@@ -853,6 +860,9 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
 - **The result file (§3.2) needs the server upgraded before the runner.** It
   did not change the protocol version, so nothing is refused: a server from
   before it records the result and drops the document without an error.
+  The same holds for the document a last-phase question carries: a server
+  from before it records the question and drops the document, and a runner
+  from before it asks without one.
 - **The file transfers (§3.3) need the server upgraded before the runner.**
   `store_drive_file` calls the server's `store_file` tool; a server from
   before it answers that the tool is unknown, and the call fails with that

@@ -712,7 +712,13 @@ export class CloudAgentTurnService {
       (reason, stop) => ({ state: 'refused', reason, stop }),
       async (tx, turn) => {
         const run = (await lockRun(tx, lease.runner.workspaceId, turn.run_id))!;
-        return recordQuestion(tx, run, turn.id, report, this.now());
+        const at = this.now();
+        const answer = await recordQuestion(tx, run, turn.id, report, at);
+        // Only the last phase's turn: a gated phase's turn publishes its draft as a proposal when it ends.
+        if (answer.state === 'open' && report.documentMarkdown && isFinalPhase(run, turn.kind)) {
+          await this.scope.saveQuestionDocument(tx, run, turn.id, report.documentMarkdown, at);
+        }
+        return answer;
       },
     );
   }

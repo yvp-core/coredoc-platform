@@ -676,6 +676,8 @@ export const ReportQuestionRequestSchema = z.object({
   /** The AskUserQuestion call's tool use id; the resume turn re-runs that call. */
   toolUseId: z.string().min(1).max(255),
   questions: z.array(AskedQuestionSchema).min(1).max(4),
+  /** The last phase's document as it stands when the question is asked; kept as a draft the person reads beside it. */
+  documentMarkdown: z.string().min(1).max(MAX_SPEC_MARKDOWN_CHARS).optional(),
 });
 export type ReportQuestionRequest = z.input<typeof ReportQuestionRequestSchema>;
 export type ReportQuestion = z.output<typeof ReportQuestionRequestSchema>;

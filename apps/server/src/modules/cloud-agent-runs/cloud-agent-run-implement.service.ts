@@ -12,11 +12,11 @@ import { PrismaService } from '../../database/prisma.service.js';
 import type { CloudAgentRun, Prisma } from '../../generated/prisma/client.js';
 import { GithubRepositoryResolver } from '../../libs/github/github-repository-resolver.service.js';
 import {
+  DOCUMENT_ONLY,
   MAX_SPEC_MARKDOWN_BYTES,
   nextSpecVersion,
   type RunAssumption,
   type RunRepository,
-  type SpecContent,
 } from './cloud-agent-run-scope.service.js';
 import {
   cloudAgentRunError,
@@ -293,14 +293,6 @@ export class CloudAgentRunImplementService {
     });
     // Written here and not by submit_result: a turn retried or replaced before it settles leaves no document.
     if (result.documentMarkdown) {
-      const content: SpecContent = {
-        repositories: [],
-        risks: [],
-        intentReferences: [],
-        assumptions: [],
-        droppedSeeds: [],
-        candidates: [],
-      };
       await tx.cloudAgentRunSpecVersion.create({
         data: {
           workspaceId: run.workspaceId,
@@ -312,7 +304,7 @@ export class CloudAgentRunImplementService {
           title: (result.documentTitle ?? run.displayTitle ?? run.issueTitle ?? workflowOf(run).title).slice(0, 200),
           summary: result.summary,
           markdown: result.documentMarkdown,
-          content: content as unknown as Prisma.InputJsonObject,
+          content: DOCUMENT_ONLY as unknown as Prisma.InputJsonObject,
           proposedAt: at,
         },
       });
