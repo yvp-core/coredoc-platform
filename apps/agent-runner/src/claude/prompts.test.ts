@@ -228,6 +228,21 @@ describe('prompts of a run started from an input', () => {
     expect(preamble).not.toContain('null');
   });
 
+  it('for a workflow that needs no issue, works from the input and says nothing of an issue to attach', () => {
+    const base = inputTurn();
+    const turn = { ...base, workflow: { ...base.workflow, issue: false as const } };
+    const prompt = scopePrompt(turn, INPUT, SPEC_SCOPE);
+    expect(prompt).toContain(`The input this run was started with is the task source: ${INPUT}.`);
+    expect(prompt).toContain('mcp__agent_run__set_run_title');
+
+    const preamble = runPreamble(turn);
+    expect(preamble).toContain('- mcp__agent_run__set_run_title:');
+    for (const text of [prompt, preamble]) expect(text).not.toMatch(/attach|is refused until an issue/);
+
+    const later = scopePrompt({ ...turn, turn: { ...turn.turn, kind: 'record' } }, INPUT, SPEC_SCOPE);
+    expect(later).not.toMatch(/attach|set_run_title/);
+  });
+
   it('once the issue is attached, reads the PRD again and keeps the input in view', () => {
     const prompt = scopePrompt(inputTurn('PROJ-7'), PRD, SPEC_SCOPE);
     expect(prompt).toContain(`Run phase draft for Jira issue PROJ-7. The PRD is the task source: ${PRD}.`);

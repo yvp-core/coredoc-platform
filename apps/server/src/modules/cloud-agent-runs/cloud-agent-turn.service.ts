@@ -430,8 +430,10 @@ export class CloudAgentTurnService {
   private async mintMcpToken(tx: Tx, run: CloudAgentRun, turnId: string, kind: string, at: Date): Promise<string> {
     // A re-claimed turn replaces the token its lost attempt held.
     await deleteTurnTokens(tx, [turnId]);
-    const { tools } = workflowOf(run);
+    const { tools, issue } = workflowOf(run);
     const final = isFinalPhase(run, kind);
+    // Intent is sourced at a ticket: a workflow that needs no issue proposes none, also once it attached one.
+    const proposes = issue !== false && (final || tools.intent.includes(ToolAccess.Write));
     const plaintext = `cdt_${randomBytes(32).toString('hex')}`;
     await tx.serviceToken.create({
       data: {
@@ -444,7 +446,7 @@ export class CloudAgentTurnService {
         permissions: [
           TokenPermission.IntentRead,
           TokenPermission.JiraRead,
-          ...(final || tools.intent.includes(ToolAccess.Write) ? [TokenPermission.IntentPropose] : []),
+          ...(proposes ? [TokenPermission.IntentPropose] : []),
           ...(final && tools.jira.includes(ToolAccess.Write) ? [TokenPermission.JiraWrite] : []),
           ...(tools.google.includes(ToolAccess.Read) ? [TokenPermission.GoogleRead] : []),
           ...(tools.google.includes(ToolAccess.Write) ? [TokenPermission.GoogleWrite] : []),
@@ -743,7 +745,8 @@ export class CloudAgentTurnService {
    * An agent tool call made during the turn: refused when the run has ended,
    * outside the tool's phases, or over the turn's report caps. `gated` is a phase that
    * ends with a proposal, `final` the one that ends with the result, `agent` either. `needsIssue`
-   * refuses a phase's outcome while a run started from an input has no issue attached.
+   * refuses a phase's outcome while a run started from an input has no issue attached, unless its
+   * workflow needs none.
    */
   private toolCall<T>(
     lease: TurnLease,
@@ -767,7 +770,7 @@ export class CloudAgentTurnService {
       const gated = isGatedPhase(run, turn.kind);
       const inPhase = rules.when === 'gated' ? gated : rules.when === 'final' ? final : gated || final;
       if (!inPhase) return refuse(rules.wrongPhase, false);
-      if (rules.needsIssue && run.jiraIssueId === null) {
+      if (rules.needsIssue && run.jiraIssueId === null && workflowOf(run).issue !== false) {
         return refuse('This run has no issue yet. Attach the issue with attach_issue first, then call again.', false);
       }
       if (rules.charge && (await chargeReport(tx, turn, rules.charge.report, this.caps, this.now()))) {

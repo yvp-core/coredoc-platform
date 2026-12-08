@@ -181,6 +181,13 @@ function taskSource(turn: TurnAssignment, sourcePath: string, outcomeTool: strin
       ? `The PRD is the task source: ${sourcePath}.`
       : `The input this run was started with is the task source: ${sourcePath}.`;
   }
+  // A workflow that needs no issue: nothing to find or attach, and the run stays without one past its first phase.
+  if (turn.workflow.issue === false) {
+    return [
+      `The input this run was started with is the task source: ${sourcePath}.`,
+      ...(startsFromInput(turn) ? [`Give the run a short title with ${SET_RUN_TITLE_TOOL}.`] : []),
+    ].join(' ');
+  }
   return [
     `It has no Jira issue yet: its task source is the input it was started with, ${sourcePath}.`,
     `Find the Jira issue the input is about, or create it when there is none, and attach it with ${ATTACH_ISSUE_TOOL}; ${outcomeTool} is refused until an issue is attached.`,
@@ -241,7 +248,11 @@ export function runPreamble(turn: TurnAssignment, entrySkill?: string, methodOwn
     'Run-control tools of this phase (main session only: a subagent returns what it needs to the main session):',
     ...(startsFromInput(turn)
       ? [
-          `- ${ATTACH_ISSUE_TOOL}: attach the Jira issue this run is for, by its key, once you have found or created it. Until an issue is attached, ${runControl} is refused. An attached issue cannot be changed.`,
+          ...(turn.workflow.issue === false
+            ? []
+            : [
+                `- ${ATTACH_ISSUE_TOOL}: attach the Jira issue this run is for, by its key, once you have found or created it. Until an issue is attached, ${runControl} is refused. An attached issue cannot be changed.`,
+              ]),
           `- ${SET_RUN_TITLE_TOOL}: give the run a short title, the name people see it under. A title a person already gave is kept.`,
         ]
       : []),

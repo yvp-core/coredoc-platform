@@ -26,6 +26,34 @@ export async function githubUnavailable(
     : { code: 'github_connector_inactive', message: 'The GitHub connector is paused.' };
 }
 
+/**
+ * Why a workflow whose runs need an issue cannot run in the workspace; empty when it can. Jira, and
+ * the delivery analytics its connector is managed in, serve the issue only: a workflow that declares
+ * `issue: false` runs without them.
+ */
+export async function issueUnavailable(
+  prisma: Pick<PrismaService, 'workspace' | 'deliveryConnector'>,
+  workspaceId: string,
+): Promise<Array<{ code: string; message: string }>> {
+  const [workspace, connectors] = await Promise.all([
+    prisma.workspace.findUnique({ where: { id: workspaceId }, select: { deliveryEnabled: true } }),
+    prisma.deliveryConnector.findMany({ where: { workspaceId, provider: 'jira' }, select: { status: true } }),
+  ]);
+  const reasons: Array<{ code: string; message: string }> = [];
+  if (!workspace?.deliveryEnabled) {
+    reasons.push({
+      code: 'delivery_disabled',
+      message: 'Delivery analytics is not enabled; the Jira connector is managed there.',
+    });
+  }
+  if (connectors.length === 0) {
+    reasons.push({ code: 'jira_connector_missing', message: 'No Jira connector is configured.' });
+  } else if (!connectors.some((connector) => connector.status === 'active')) {
+    reasons.push({ code: 'jira_connector_inactive', message: 'The Jira connector is paused.' });
+  }
+  return reasons;
+}
+
 /** A member's pending flag and workspace role (its binding on the workspace). */
 export const RUN_OWNER_FIELDS = {
   pending: true,

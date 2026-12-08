@@ -185,6 +185,7 @@ export class CloudAgentRunSettingsService {
         available: availability.available,
         reasons: availability.reasons,
         repositoryReasons: availability.repositoryReasons,
+        issueReasons: availability.issueReasons,
       },
       trigger: availability.trigger,
       repositories: repositories

@@ -183,7 +183,11 @@ let timelineEvents: Array<{
   truncated: boolean;
   createdAt: string;
 }> = EVENTS;
-let availability: { available: boolean; reasons: { code: string; message: string }[] };
+let availability: {
+  available: boolean;
+  reasons: { code: string; message: string }[];
+  issueReasons: { code: string; message: string }[];
+};
 let runnerTokens: Record<string, unknown>[] = [];
 let listNextOffset: number | null = null;
 const NO_ACTIVITY = { turns: [], skills: [], tools: [] };
@@ -212,7 +216,7 @@ beforeEach(() => {
   puts = [];
   requested = [];
   putReply = null;
-  availability = { available: true, reasons: [] };
+  availability = { available: true, reasons: [], issueReasons: [] };
   runnerTokens = [];
   listNextOffset = null;
   activity = NO_ACTIVITY;
@@ -618,12 +622,27 @@ describe('agent runs routes', () => {
   it('tells members why runs cannot start', async () => {
     availability = {
       available: false,
-      reasons: [{ code: 'jira_connector_inactive', message: 'The Jira connector is paused.' }],
+      reasons: [{ code: 'license_expired', message: 'The Coredoc license has expired.' }],
+      issueReasons: [],
     };
     mount('/w/acme/agent-runs');
 
     expect(await screen.findByText(/Runs cannot start right now/)).toBeInTheDocument();
-    expect(screen.getByText('The Jira connector is paused.')).toBeInTheDocument();
+    expect(screen.getByText('The Coredoc license has expired.')).toBeInTheDocument();
+  });
+
+  it('tells members what stops only the workflows that need a Jira issue', async () => {
+    availability = {
+      available: true,
+      reasons: [],
+      issueReasons: [{ code: 'jira_connector_inactive', message: 'The Jira connector is paused.' }],
+    };
+    mount('/w/acme/agent-runs');
+
+    expect(
+      (await screen.findByText(/Workflows that need a Jira issue cannot start right now/)).nextElementSibling,
+    ).toHaveTextContent('The Jira connector is paused.');
+    expect(screen.queryByText(/^Runs cannot start right now/)).not.toBeInTheDocument();
   });
 
   it('starts a run with notes for the agent', async () => {

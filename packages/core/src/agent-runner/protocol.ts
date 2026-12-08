@@ -62,7 +62,8 @@ export const ToolAccessListSchema = z
 
 /**
  * The tool families a workflow grants beyond the Coredoc graph; an absent one grants nothing.
- * Every run reads product intent and may propose candidates in its final phase. `intent: write`
+ * Every run reads product intent and may propose candidates in its final phase, unless its
+ * workflow declares `issue: false`. `intent: write`
  * adds candidates in every phase, and a proposal that lists review decisions on them: the person
  * who accepts the proposal makes those decisions, in their own session. No run ever makes one.
  */
@@ -182,6 +183,11 @@ export const WorkflowShapeSchema = z.object({
    * Absent from runners before it and from workflows that take the PRD.
    */
   prd: z.literal(false).optional(),
+  /**
+   * `false`: a run of the workflow needs no issue; without one it ends with its result and writes
+   * nothing to Jira. Absent from runners before it and from workflows whose runs need their issue.
+   */
+  issue: z.literal(false).optional(),
 });
 export type WorkflowShape = z.infer<typeof WorkflowShapeSchema>;
 

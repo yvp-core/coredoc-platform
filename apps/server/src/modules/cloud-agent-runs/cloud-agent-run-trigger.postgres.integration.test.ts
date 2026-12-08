@@ -625,6 +625,7 @@ describe.skipIf(!TEST_DATABASE_URL)('starting cloud agent runs: Jira trigger and
       available: true,
       reasons: [],
       repositoryReasons: [expect.objectContaining({ code: 'github_connector_inactive' })],
+      issueReasons: [],
     });
 
     const refused = await start(id, { issueKey: 'ORD-53' }).expect(400);
