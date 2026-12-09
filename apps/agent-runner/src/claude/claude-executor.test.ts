@@ -1118,6 +1118,56 @@ describe('Claude executor in the runner loop', () => {
       expect(seen[0]!.input).toBeUndefined();
     });
 
+    it('offers both tools to the one phase of a workflow with repositories, and works from INPUT.md', async () => {
+      const patch = resolveManifest(
+        JSON.stringify({
+          version: 2,
+          workflows: {
+            'link-to-patch': {
+              title: 'Link to patch',
+              repositories: 'write',
+              delivery: 'pull-request',
+              plugins: [{ path: '/opt/acme/plugins/intake' }],
+              input: { fields: [{ name: 'link', type: 'url', label: 'Source link' }] },
+              phases: [{ id: 'patch', gate: 'none', entrySkill: 'intake:patch' }],
+            },
+          },
+        }),
+        PLUGIN,
+      );
+      const turn = inputTurn({
+        turn: { ...assignment().turn, kind: 'patch' },
+        workflow: workflowShape(patch.workflows[0]!),
+        repositories: [],
+      });
+      const { done, seen } = runTurn(
+        turn,
+        {
+          plugins: [{ name: 'intake', path: '/opt/acme/plugins/intake' }],
+          initSkills: ['intake:patch'],
+          skills: ['intake:patch'],
+          listTools: true,
+          control: [
+            { name: 'attach_issue', arguments: { issueKey: 'PROJ-8' } },
+            { name: 'set_run_title', arguments: { title: 'Order exports' } },
+          ],
+          submit: { summary: 'Patched.' },
+        },
+        { manifest: patch, bot: { token: 'ghp_bot', name: 'Coredoc Bot', email: 'bot@users.noreply.example.com' } },
+      );
+      await expect(done).resolves.toBe('completed');
+      const [first] = seen;
+      expect(first!.tools).toEqual(
+        expect.arrayContaining(['attach_issue', 'request_repo', 'set_run_title', 'submit_result']),
+      );
+      expect(first!.control.map(({ isError }) => isError)).toEqual([false, false]);
+      expect(api.attached).toEqual(['PROJ-8']);
+      expect(api.titles).toEqual(['Order exports']);
+      expect(first!.prd).toBeUndefined();
+      expect(first!.prompt).toContain(join(first!.options.cwd!, 'INPUT.md'));
+      expect(first!.prompt).toContain('- Source link (link): https://example.com/a');
+    });
+
     it('keeps INPUT.md beside the PRD for a longtext value, where the prompt says it is', async () => {
       const details = { name: 'details', type: 'longtext' as const, label: 'Details', required: true };
       const turn = inputTurn({

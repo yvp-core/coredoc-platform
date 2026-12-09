@@ -889,7 +889,8 @@ export type ReserveBranchResponse = z.infer<typeof ReserveBranchResponseSchema>;
  * `KEY: outcome`, and pull request titles and commit subjects prefix the key
  * themselves.
  */
-export function withoutIssueKey(issueKey: string, title: string): string {
+export function withoutIssueKey(issueKey: string | null, title: string): string {
+  if (issueKey === null) return title.trim();
   const key = issueKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return title.trim().replace(new RegExp(`^${key}(?![A-Za-z0-9])\\s*[:\\-–—]?\\s*`, 'i'), '');
 }

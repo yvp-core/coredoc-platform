@@ -258,6 +258,7 @@ export class ClaudeExecutor implements TurnExecutor {
       proposedVersion: null,
       submitted: false,
       resultPath: join(paths.work, RESULT_FILE),
+      startsFromInput: startsFromInput(turn),
     };
     if (turn.branchScan) control.readRepository = repositoryReader(git, turn.branchScan, paths.work);
     control.readPullFeedback = () =>

@@ -12,6 +12,7 @@ import {
   type RepositoryReport,
   RUNNER_LEASE_HEADER,
   RUNNER_PROTOCOL_VERSION,
+  type WorkflowShape,
 } from '@coredoc/core/agent-runner';
 import { AuthService } from '../../auth/auth.service.js';
 import { STORAGE_CONFIG, configFromEnv } from '../../config/app-config.js';
@@ -40,6 +41,7 @@ import {
 import {
   advertiseWorkflows,
   advertising,
+  DEFAULT_WORKFLOW,
   DONE_STATUS,
   FakeGithubPulls,
   FakeJira,
@@ -237,11 +239,11 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: delivery (PostgreSQL inte
 
   type Turn = { id: string; lease: string; body: Response['body'] };
 
-  async function claimTurn(): Promise<Turn> {
+  async function claimTurn(versions: object = VERSIONS): Promise<Turn> {
     const res = await api()
       .post(`${runnerBase()}/claim`)
       .set('Authorization', `Bearer ${runnerToken}`)
-      .send({ protocolVersion: RUNNER_PROTOCOL_VERSION, versions: VERSIONS })
+      .send({ protocolVersion: RUNNER_PROTOCOL_VERSION, versions })
       .expect(200);
     return { id: res.body.turn.id as string, lease: res.body.lease.token as string, body: res.body };
   }
@@ -1336,6 +1338,135 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: delivery (PostgreSQL inte
       await api().post(`${runsBase()}/${rerun.body.id}/cancel`).set('Authorization', human(MEMBER)).expect(200);
       expect((await continueRun(failedId).expect(409)).body.code).toBe('RUN_SUPERSEDED');
       expect(await detail(failedId)).toMatchObject({ status: 'failed', continuations: 0 });
+    });
+  });
+
+  describe('a run started from an input', () => {
+    const NO_ISSUE: WorkflowShape = {
+      ...DEFAULT_WORKFLOW,
+      id: 'link-to-pull-requests',
+      title: 'Link to pull requests',
+      input: { fields: [{ name: 'link', type: 'url', label: 'Source link', required: true }] },
+      issue: false,
+    };
+    const ONE_PHASE: WorkflowShape = {
+      ...NO_ISSUE,
+      id: 'link-to-patch',
+      title: 'Link to patch',
+      phases: [{ id: 'implement', gate: 'none' }],
+    } as WorkflowShape;
+    const OWN = advertising({ runner: '0.0.1-test', sdk: '0.3.285' }, [DEFAULT_WORKFLOW, NO_ISSUE, ONE_PHASE]);
+    const INPUT = { link: 'https://docs.example.com/exports' };
+
+    beforeAll(async () => {
+      await advertiseWorkflows(prisma, workspaceId, [DEFAULT_WORKFLOW, NO_ISSUE, ONE_PHASE]);
+    });
+
+    const start = async (workflow: WorkflowShape, body: Record<string, unknown> = {}) =>
+      (
+        await api()
+          .post(runsBase())
+          .set('Authorization', human(MEMBER))
+          .send({ workflow: workflow.id, input: INPUT, ...body })
+          .expect(201)
+      ).body as { id: string; branch: string };
+
+    /** One phase: the agent asks for its repository, pushes it and submits; the delivery turn is claimed. */
+    async function patched(run: { id: string }, before: (turn: Turn) => Promise<unknown>) {
+      const turn = await claimTurn(OWN);
+      await before(turn);
+      const added = await turnCall(turn, 'request-repo', { key: 'orders-api', reason: 'Owns the export' }).expect(200);
+      expect(added.body.state).toBe('added');
+      const result = { summary: 'Fixed.', repositories: [{ key: 'orders-api', summary: 'Header fixed' }] };
+      expect((await turnCall(turn, 'submit-result', result).expect(200)).body.accepted).toBe(true);
+      await turnCall(turn, 'branches', { repository: 'orders-api' }).expect(200);
+      await complete(turn, { repositories: [pushed('orders-api')] }).expect(200);
+      expect((await detail(run.id)).status).toBe('delivering');
+      return claimTurn(OWN);
+    }
+
+    function openPull(branch: string): DeliveryReport[] {
+      issueSeed += 1;
+      const number = issueSeed * 10 + 2;
+      github.add('example-org/orders-api', { number, headRepo: 'example-org/orders-api', headRef: branch });
+      return [opened('orders-api', number)];
+    }
+
+    it('without an issue, delivers pull requests titled by the accepted scope alone and is done with nothing written to Jira', async () => {
+      const reads = jira.reads;
+      const calls = jira.calls.length;
+      const run = await start(NO_ISSUE);
+      expect(run.branch).toBe(`coredoc/run-${run.id.slice(0, 8)}`);
+      const scope = await claimTurn(OWN);
+      expect(scope.body).toMatchObject({ run: { id: run.id, issueKey: null }, prd: null });
+      await turnCall(scope, 'propose-scope', proposal).expect(200);
+      await complete(scope).expect(200);
+      await api().post(`${runsBase()}/${run.id}/specs/1/accept`).set('Authorization', human(MEMBER)).expect(200);
+      const implement = await claimTurn(OWN);
+      const result = {
+        summary: 'Added the orders export.',
+        repositories: [
+          { key: 'orders-api', summary: 'Export endpoint, as OPS-9 asked' },
+          { key: 'billing-api', summary: 'Invoice columns' },
+        ],
+      };
+      expect((await turnCall(implement, 'submit-result', result).expect(200)).body.accepted).toBe(true);
+      for (const key of ['orders-api', 'billing-api']) {
+        await turnCall(implement, 'branches', { repository: key }).expect(200);
+      }
+      await complete(implement, { repositories: [pushed('orders-api'), pushed('billing-api')] }).expect(200);
+
+      const turn = await claimTurn(OWN);
+      expect(turn.body.turn.kind).toBe('delivery');
+      const pulls = turn.body.delivery.pullRequests as Array<{ key: string; title: string; body: string }>;
+      expect(pulls.map(({ key, title }) => [key, title])).toEqual([
+        ['billing-api', 'Order exports'],
+        ['orders-api', 'Order exports'],
+      ]);
+      expect(pulls[1]!.body).toContain(`OPS${NB}9`);
+
+      issueSeed += 1;
+      await complete(turn, { deliveries: openPulls(run.branch) }).expect(200);
+      const done = await detail(run.id);
+      expect(done).toMatchObject({ status: 'done', issueKey: null, failureCode: null });
+      expect(done.pullRequests).toHaveLength(2);
+      expect(done.jiraOutcome.done).toBeUndefined();
+      await sweep.tick();
+      expect((await detail(run.id)).status).toBe('done');
+      expect(jira.reads).toBe(reads);
+      expect(jira.calls.length).toBe(calls);
+    });
+
+    it('in one phase without an issue, titles the pull request by the run’s title and is done once it is recorded', async () => {
+      const run = await start(ONE_PHASE, { scopeAcceptancePolicy: 'automatic' });
+      const turn = await patched(run, (first) =>
+        turnCall(first, 'title', { title: 'Fix the export header' }).expect(200),
+      );
+      expect(turn.body.delivery.pullRequests).toEqual([
+        expect.objectContaining({ key: 'orders-api', title: 'Fix the export header' }),
+      ]);
+      await complete(turn, { deliveries: openPull(run.branch) }).expect(200);
+      expect(await detail(run.id)).toMatchObject({ status: 'done', issueKey: null });
+    });
+
+    it('titles the pull request of a run nobody named by its workflow', async () => {
+      const run = await start(ONE_PHASE, { scopeAcceptancePolicy: 'automatic' });
+      const turn = await patched(run, async () => undefined);
+      expect(turn.body.delivery.pullRequests[0].title).toBe('Link to patch');
+    });
+
+    it('ends a run that attached an issue before delivery as a run of that issue: with the done comment', async () => {
+      issueSeed += 1;
+      const issue = jira.add({ key: `PROJ-${issueSeed}`, summary: 'Export header', project: 'PROJ' });
+      const run = await start(ONE_PHASE, { scopeAcceptancePolicy: 'automatic' });
+      const turn = await patched(run, (first) => turnCall(first, 'attach-issue', { issueKey: issue.key }).expect(200));
+      expect(turn.body.delivery.pullRequests[0].title).toBe(issue.key);
+      await complete(turn, { deliveries: openPull(run.branch) }).expect(200);
+      expect((await detail(run.id)).status).toBe('delivering');
+      await sweep.tick();
+      await sweep.tick();
+      expect(await detail(run.id)).toMatchObject({ status: 'done', jiraOutcome: { done: { state: 'posted' } } });
+      expect(jira.commentsOn(issue.key)).toHaveLength(1);
     });
   });
 });

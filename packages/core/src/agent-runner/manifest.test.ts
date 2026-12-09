@@ -242,11 +242,16 @@ describe('resolveManifest', () => {
     );
   });
 
-  it('refuses an input on a workflow that uses repositories', () => {
-    const workflow = { ...review, repositories: 'write', input: { fields: [link] } };
-    expect(() => resolveManifest(v2({ x: workflow }), DEFAULT_PLUGIN)).toThrow(
-      'x: a workflow that takes an input cannot use repositories yet',
-    );
+  it('keeps an input on a workflow that uses repositories and delivers pull requests, with or without an issue', () => {
+    const workflow = { ...review, repositories: 'write', delivery: 'pull-request', input: { fields: [link] } };
+    const { workflows } = resolveManifest(v2({ x: workflow, y: { ...workflow, issue: false } }), DEFAULT_PLUGIN);
+    expect(workflows.map(workflowShape)).toEqual([
+      expect.objectContaining({ id: 'x', repositories: 'write', delivery: 'pull-request' }),
+      expect.objectContaining({ id: 'y', repositories: 'write', delivery: 'pull-request', issue: false }),
+    ]);
+    expect(() =>
+      resolveManifest(v2({ x: { ...workflow, repositories: 'none', issue: false } }), DEFAULT_PLUGIN),
+    ).toThrow('x: delivery "pull-request" needs repositories "write"');
   });
 
   it.each([

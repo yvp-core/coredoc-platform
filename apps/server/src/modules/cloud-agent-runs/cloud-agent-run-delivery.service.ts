@@ -22,7 +22,7 @@ import { RunEventCode, RunFailureCode, RunPhase, ServerEventType, SpecStatus, Tu
 import { finalPhase, workflowOf } from './run-workflow.js';
 import { appendRunEvents, CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock, type Tx } from './run-store.js';
 import { type JiraCommentOutcome, jiraOutcomeOf } from './jira-outcome.js';
-import { failRun } from './run-transitions.js';
+import { failRun, markRunDone } from './run-transitions.js';
 
 export interface RecordedPullRequest {
   repository: string;
@@ -66,7 +66,6 @@ export class CloudAgentRunDeliveryService {
 
   async assignment(run: CloudAgentRun): Promise<Pick<TurnAssignment, 'repositories' | 'delivery'>> {
     const { issueKey } = run;
-    if (issueKey === null) throw new Error(`Run ${run.id} has no issue to deliver pull requests for`);
     const stored = new Map(runRepositories(run).map((repository) => [repository.key, repository]));
     const repositories = (await this.implement.repositoriesFor(run, finalPhase(workflowOf(run)))).filter(
       (repository) => stored.get(repository.key)?.touched,
@@ -80,6 +79,8 @@ export class CloudAgentRunDeliveryService {
     const runUrl = await runPageUrl(this.prisma, run.workspaceId, run.id);
     const previousRunUrl = run.previousRunId ? await runPageUrl(this.prisma, run.workspaceId, run.previousRunId) : null;
     const mergeOrder = repositories.map((repository) => repository.key);
+    // With a key a blank title leaves the key as the whole title; without one the title has to name the run itself.
+    const specTitle = spec?.title.trim() || issueKey || run.displayTitle || run.issueTitle || workflowOf(run).title;
     return {
       repositories,
       delivery: {
@@ -89,7 +90,7 @@ export class CloudAgentRunDeliveryService {
             key: repository.key,
             ...assemblePullRequest({
               issueKey,
-              specTitle: spec?.title ?? issueKey,
+              specTitle,
               repository: repository.key,
               summary: result?.repositories.find((entry) => entry.key === repository.key)?.summary ?? null,
               mergeOrder,
@@ -367,7 +368,7 @@ export class CloudAgentRunDeliveryService {
     });
   }
 
-  /** On success the done comment is handed to the run sweep. */
+  /** On success the done comment is handed to the run sweep; a run without an issue is done here. */
   async settle(
     tx: Tx,
     run: CloudAgentRun,
@@ -386,6 +387,11 @@ export class CloudAgentRunDeliveryService {
     if (result?.status && result.status !== ResultStatus.Complete) {
       await failRun(tx, run, RunFailureCode.IncompleteResult, (result.unmetCriteria ?? []).join('; '), at);
       return RunFailureCode.IncompleteResult;
+    }
+    // Only a workflow that needs no issue gets here without one: there is no comment to wait for.
+    if (run.jiraIssueId === null) {
+      await markRunDone(tx, run, at, {}, []);
+      return TurnOutcome.Delivered;
     }
     const done: JiraCommentOutcome = { state: 'pending', attempts: 0, nextAttemptAt: at.toISOString() };
     await tx.cloudAgentRun.update({

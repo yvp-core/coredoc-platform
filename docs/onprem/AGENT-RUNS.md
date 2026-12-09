@@ -5,7 +5,9 @@ issue (or starts a run from the **Agent runs** page). An agent reads the issue
 description as the PRD, proposes a scope and a spec, and waits for a person to
 accept them. It then implements the change on `coredoc/<ISSUE-KEY>` branches
 and opens one draft pull request per repository. Nothing is merged: people
-review and merge.
+review and merge. A workflow can also start from a form in place of an issue
+(§3.2); a run that starts without an issue works on `coredoc/run-<id>`
+branches.
 
 The feature is optional and off by default. It adds one component to the
 install: the **agent runner**, a separate Deployment in the same chart that
@@ -315,9 +317,9 @@ manifest declares the workflows itself, and a person starting a run picks one:
 | `plugins`, `tools` | As in §3.1, for this workflow's sessions only. |
 | `allowTools` | Optional, version 2 only. Claude Code's web tools are refused in every session unless the workflow names them here: `"allowTools": ["WebFetch"]`, `["WebSearch"]` or both. `WebFetch` reads a page from the runner pod, so the hosts it may reach are the runner's egress (§7); `WebSearch` runs at the model provider. No other tool can be named, and a workflow without the key keeps both refused. A page is text nobody in your deployment wrote: allow these only in a workflow whose skills treat it as data, and weigh it against what the same workflow may write (§11). |
 | `mcpServers` | Optional. MCP servers you run yourself, given to this workflow's sessions beside the platform's: up to ten, as `"<name>": { "url": "https://…", "headers": { … } }` over HTTP. This is how a workflow gets tools the platform does not ship, without a platform change: the server holds the credentials of the system behind it and decides what a run may do there. A header value is literal, or `env:<VARIABLE>` for a key of the runner Secret, which is read at start-up and masked in what the runner reports; an unset variable is a start-up problem. The runner adds `X-Coredoc-Run-Id`, `X-Coredoc-Workflow`, `X-Coredoc-Phase` and `X-Coredoc-Issue` to every request, so the server knows which run is calling; a manifest cannot set `X-Coredoc-*` headers itself. A name is lowercase letters, digits, `-` and `_`, cannot contain `coredoc` or be `agent_run`, and can be `jira` or `google` only in a workflow that does not grant that tool family. Add the server's host to the runner's egress (§7). A server can instead be a program in the runner image, which Claude Code starts for each session and speaks to over stdio: `"<name>": { "command": "…", "args": [ … ], "env": { … } }`, with `env:<VARIABLE>` values read and masked like header values. Install it at build time (§3) and name it by absolute path: a launcher such as `npx` is refused, and the program is started from `/`, not from the repository checkout. It gets no `X-Coredoc-*` values, its credentials sit in the runner pod beside the agent, and the hosts it calls belong in the runner's egress. |
-| `input` | Optional. What a run of the workflow takes at start in place of a Jira issue: `"input": { "fields": [ … ] }` with one to eight fields, each `{ "name", "type", "label", "required" }`. `name` starts with a lowercase letter, holds letters and digits only, is at most 32 characters and is unique in the workflow; `type` is `url`, `text`, `longtext` or `select`; `label` is what the start form calls the field, one line of at most 80 characters; `required` is `true` when left out. A `select` also needs `"options"`, 2 to 50 different one-line strings of at most 80 characters each, and no other type takes them. One field, of type `text`, may have `"title": true`: its value names the run. Any other key is refused. Needs `repositories: "none"`: a manifest that gives an input to a workflow with repositories does not parse. See *Starting a run from an input* below. |
+| `input` | Optional. What a run of the workflow takes at start in place of a Jira issue: `"input": { "fields": [ … ] }` with one to eight fields, each `{ "name", "type", "label", "required" }`. `name` starts with a lowercase letter, holds letters and digits only, is at most 32 characters and is unique in the workflow; `type` is `url`, `text`, `longtext` or `select`; `label` is what the start form calls the field, one line of at most 80 characters; `required` is `true` when left out. A `select` also needs `"options"`, 2 to 50 different one-line strings of at most 80 characters each, and no other type takes them. One field, of type `text`, may have `"title": true`: its value names the run. Any other key is refused. A workflow with an input may use repositories and deliver pull requests like any other. See *Starting a run from an input* below. |
 | `prd` | Optional, only `false`. The run's input is its only task source, also after an issue is attached and in every later phase: the runner writes `INPUT.md` and no `PRD.md`, and no prompt names a PRD. Use it for a workflow whose issue holds the results of earlier work rather than the task. Needs an `input`: a manifest that sets it on a workflow without one does not parse, and a start, or a re-run, that names an issue without an input is refused. The server still reads the issue every turn, for the same checks and for a key that changed, without the text of an epic's children, and sends no PRD. A run that has no input, because it was started from an issue before its workflow set `prd: false`, keeps working from the PRD until it ends: the server sends it the PRD and the runner writes `PRD.md` and names it in the prompts, as for a workflow without the key. |
-| `issue` | Optional, only `false`. A run of the workflow needs no Jira issue, neither to start nor to end: `propose_scope` and `submit_result` are accepted without one, the prompts do not ask for one, and the workflow starts in a workspace without a Jira connector (§2). A run that ends without an issue is `done` as soon as its result is recorded, and nothing is written to Jira for it. `attach_issue` stays available: a run that attached an issue ends as a run of that issue, with the done comment and the status change, and attaching needs the Jira connector. Needs an `input`, and so `repositories: "none"` and `delivery: "none"`: a manifest that sets it on a workflow without an input does not parse. Nor does one that also grants `tools.intent` `["read", "write"]`: product intent is sourced at an issue, so a run of such a workflow reads intent and proposes none, in any phase, also after it attached an issue. |
+| `issue` | Optional, only `false`. A run of the workflow needs no Jira issue, neither to start nor to end: `propose_scope` and `submit_result` are accepted without one, the prompts do not ask for one, and the workflow starts in a workspace without a Jira connector (§2). A run that ends without an issue is `done` as soon as its result is recorded, or with `delivery: "pull-request"` as soon as its pull requests are, and nothing is written to Jira for it. `attach_issue` stays available: a run that attached an issue ends as a run of that issue, with the done comment and the status change, and attaching needs the Jira connector. Needs an `input`: a manifest that sets it on a workflow without one does not parse. Nor does one that also grants `tools.intent` `["read", "write"]`: product intent is sourced at an issue, so a run of such a workflow reads intent and proposes none, in any phase, also after it attached an issue. |
 | `browser` | Optional, only `true`. The image this manifest ships in has a headless browser, and the agent may use it: the rule that otherwise tells every session the machine has no browser and forbids browser tests is replaced by one that allows it. The platform installs no browser and names no browser tool; see *A browser in the image* below. |
 | `phases` | One to eight, run in order, each in its own Claude Code session. Every phase needs an `entrySkill`; `model` and `effort` are optional, as in §3.1. A phase with gate `acceptance` ends with `propose_scope` and waits for a person to accept or send it back (or is accepted automatically under that policy). The last phase has gate `none` and ends with `submit_result`; every earlier phase has gate `acceptance`. Phase ids are at most 16 characters; `delivery` is reserved. A phase may limit what it calls on the workflow's own servers with `mcpTools`: `"mcpTools": { "<server>": ["<tool>", …] }` names the only tools of that `mcpServers` entry the phase's session, and its subagents, may call; every other tool of that server is refused there, an empty list refuses them all, and a server the phase does not name is not limited. Use it on every phase before the last when a server can write: such a phase reads text people wrote, and without the list only the entry skill's wording keeps it from writing before a person accepted the proposal. It is a list of what is allowed, so a tool the server adds later is refused until you name it. It limits tool calls, not the pod: a stdio server's credentials stay within reach of the agent's shell. |
 | `labels` | Optional. The words the run page uses for what the workflow produces: `"labels": { "proposal": "…", "candidates": "…", "result": "…" }`, each optional and plain text on one line. `proposal`, at most 40 characters, names what a phase with gate `acceptance` proposes, in place of "Spec"; `candidates`, at most 80, is the heading over a proposal's candidates; `result`, at most 40, names the document a result hands in, in place of "Result" (see *The result file* below). An absent or empty label keeps the default wording. Any other key is refused. |
@@ -491,7 +493,14 @@ Until the run has an issue:
 - Any number of such runs can be open at once, each in a change of its own;
   a re-run waits for the open run of its change, as below.
 - The run is listed under its title, or under the workflow's title while it has
-  none. Its branch is `coredoc/run-<first 8 characters of the run id>`.
+  none. Its branch is `coredoc/run-<first 8 characters of the run id>`, and
+  stays that after an issue is attached.
+- In a workflow with repositories, the commits of a turn that began without an
+  issue are named `run-<first 8 characters of the run id>: …` where a run of
+  an issue has its key. A pull request opened for a run that still has no
+  issue, which only an `"issue": false` workflow allows, has no key in its
+  title: the title is the accepted proposal's, or else the run's title, or else
+  the workflow's. Such a run is `done` once its pull requests are recorded.
 - `propose_scope` and `submit_result` are refused, unless the workflow says
   `"issue": false`; `jira_update_issue` and `jira_create_child_issue` are
   refused in every workflow. Requests to the workflow's own `mcpServers` carry
@@ -557,6 +566,13 @@ the PRD. Upgrade the server first.
 it refuses a manifest that sets it, and an older server drops it, so the
 workflow needs the Jira connector there and its runs are refused their result
 until they attach an issue. Upgrade the server first.
+
+An input on a workflow with repositories came after `browser`: a runner image
+from before it refuses a manifest that gives an input to a workflow with
+repositories, and an older server cannot hand out the delivery turn of such a
+run while it has no issue, so its pull requests are never opened. Upgrade the
+server first. Consultants, and the agent's own hand-off of a question to one
+(§6), remain for workflows with `repositories: "none"` only.
 
 #### A browser in the image
 
@@ -1040,6 +1056,10 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
   the runner.** It did not change the protocol version, so nothing is refused:
   a server from before it drops the key, and the sessions are told there is no
   browser.
+- **A workflow with both an `input` and repositories (§3.2) needs the server
+  upgraded before the runner.** It did not change the protocol version: a
+  runner from before it refuses the manifest at start-up, and a server from
+  before it cannot deliver the pull requests of a run that has no issue.
 - **A workflow that gains an `input` is not startable during the rollout.** An
   old and a new runner then report two definitions of it (§3.2), until every
   runner runs the new image.
@@ -1048,7 +1068,7 @@ The server side has one setting of its own, `AGENT_RUN_RETENTION_ENABLED`
   branch and the previous state archive. In an implement turn the agent can
   call `save_progress`, which commits and pushes its changes so far through
   the same secret scan as the turn's own push, as a `wip(<issue>): turn <n>`
-  commit, so the next attempt finds that work on the branch.
+  commit (`wip(run-<id>): turn <n>` while the run has no issue), so the next attempt finds that work on the branch.
 - **Rollouts checkpoint in-flight turns.** On SIGTERM the runner tells the
   session to stop, pushes the work, archives its state and completes the turn
   as a checkpoint that the next turn continues. If that takes longer than
