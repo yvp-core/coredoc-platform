@@ -298,9 +298,12 @@ export const AssignedRepositorySchema = z.object({
 });
 export type AssignedRepository = z.infer<typeof AssignedRepositorySchema>;
 
-const UsageWindowSchema = z
-  .object({ utilization: z.number().min(0).max(100).nullable(), resetsAt: z.iso.datetime().nullable() })
-  .nullable();
+const usageWindow = z.object({
+  utilization: z.number().min(0).max(100).nullable(),
+  resetsAt: z.iso.datetime().nullable(),
+});
+const UsageWindowSchema = usageWindow.nullable();
+export const MAX_MODEL_WINDOWS = 10;
 
 /** A development runner's Claude subscription keys by label, never the tokens. */
 export const SubscriptionKeyStatusSchema = z.object({
@@ -315,6 +318,11 @@ export const SubscriptionKeyStatusSchema = z.object({
   exhaustedSince: z.iso.datetime().nullable().optional(),
   fiveHour: UsageWindowSchema,
   sevenDay: UsageWindowSchema,
+  /** A model's own weekly window, by the name Claude gives it (`Fable`). Absent from runners before it. */
+  models: z
+    .array(usageWindow.extend({ name: z.string().min(1).max(40) }))
+    .max(MAX_MODEL_WINDOWS)
+    .optional(),
   checkedAt: z.iso.datetime().nullable(),
 });
 export type SubscriptionKeyStatus = z.infer<typeof SubscriptionKeyStatusSchema>;

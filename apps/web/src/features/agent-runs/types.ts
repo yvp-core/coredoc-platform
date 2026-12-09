@@ -396,6 +396,8 @@ export interface SubscriptionKeyStatus {
   exhaustedUntil: string | null;
   fiveHour: UsageWindow | null;
   sevenDay: UsageWindow | null;
+  /** A model's own weekly window, e.g. `Fable`. */
+  models?: (UsageWindow & { name: string })[];
   checkedAt: string | null;
 }
 

@@ -30,6 +30,15 @@ describe('mergeKeyStatuses', () => {
     ]);
   });
 
+  it("keeps a model's window the later read did not cover, and takes the one it did", () => {
+    const model = (name: string, utilization: number) => ({ name, ...window(utilization) });
+    const known = { ...atLimit, models: [model('Fable', 100), model('Opus', 20)] };
+    const reported = { ...later, models: [model('Opus', 35)] };
+
+    expect(mergeKeyStatuses([known], [reported], NOW)[0]?.models).toEqual([model('Fable', 100), model('Opus', 35)]);
+    expect(mergeKeyStatuses([known], [fresh('alpha')], NOW)[0]?.models).toEqual(known.models);
+  });
+
   it('takes a later read, which lifts the limit, and keeps the window that read did not cover', () => {
     expect(mergeKeyStatuses([atLimit], [later], NOW)).toEqual([lifted]);
   });

@@ -535,11 +535,12 @@ export class ClaudeExecutor implements TurnExecutor {
     },
   ): Promise<SessionOutcome> {
     const keys = this.options.subscriptionKeys;
+    const model = this.phase(turn).phase.model ?? turn.run.model;
     let previous: SessionOutcome | null = null;
     for (;;) {
-      const key = keys?.current() ?? null;
+      const key = keys?.current(model) ?? null;
       if (keys && !key) {
-        return { failure: allKeysExhausted(keys), result: previous?.result ?? null, checkpoint: false };
+        return { failure: allKeysExhausted(keys, model), result: previous?.result ?? null, checkpoint: false };
       }
       const continuing = previous !== null && sessionExists(paths, turn.run.sessionId);
       const outcome = await this.runSessionOnce(
@@ -555,7 +556,7 @@ export class ClaudeExecutor implements TurnExecutor {
       );
       outcome.result ??= previous?.result ?? null;
       if (!outcome.rotate) return outcome;
-      this.log(`subscription key ${key?.label} reached its limit; continuing with ${keys?.current()?.label}`);
+      this.log(`subscription key ${key?.label} reached its limit; continuing with ${keys?.current(model)?.label}`);
       previous = outcome;
     }
   }
@@ -608,6 +609,7 @@ export class ClaudeExecutor implements TurnExecutor {
       outcome.failure ??= failure;
       stop();
     };
+    const model = this.phase(turn).phase.model ?? turn.run.model;
     // A model API failure arrives as a synthetic assistant message naming its kind, then the result.
     let apiError: SDKAssistantMessageError | null = null;
     const activity = new SessionEvents();
@@ -640,7 +642,7 @@ export class ClaudeExecutor implements TurnExecutor {
       for await (const message of stream) {
         if (keys && key && message.type === 'rate_limit_event') {
           const info = message.rate_limit_info;
-          keys.recordRateLimit(key.label, info);
+          keys.recordRateLimit(key.label, info, model);
           if (info.status === 'rejected')
             rejectedResetsAt = info.resetsAt === undefined ? null : epochMs(info.resetsAt);
         }
@@ -666,9 +668,9 @@ export class ClaudeExecutor implements TurnExecutor {
             if (keys && key && (rejectedResetsAt !== undefined || usageLimitReached(text))) {
               // Read before the key is set aside: the windows say when it resets if the stream did not.
               await recordPlanUsage(keys, key.label, stream.planUsage);
-              keys.markExhausted(key.label, rejectedResetsAt ?? null);
-              if (keys.current()) outcome.rotate = true;
-              else fail(allKeysExhausted(keys));
+              keys.markExhausted(key.label, rejectedResetsAt ?? null, text, model);
+              if (keys.current(model)) outcome.rotate = true;
+              else fail(allKeysExhausted(keys, model));
             } else {
               const failure = classifyModelFailure({
                 error: apiError,
@@ -965,8 +967,8 @@ function missingLimit(turn: TurnAssignment): TurnOutcome | null {
   return null;
 }
 
-function allKeysExhausted(keys: SubscriptionKeys): SessionFailure {
-  const resetsAt = keys.nextResetAt()?.toISOString();
+function allKeysExhausted(keys: SubscriptionKeys, model: string | null | undefined): SessionFailure {
+  const resetsAt = keys.nextResetAt(model)?.toISOString();
   return {
     code: RunFailureCode.AgentError,
     reason: `Every subscription key is at its usage limit${resetsAt ? `; the first resets at ${resetsAt}` : ''}.`,

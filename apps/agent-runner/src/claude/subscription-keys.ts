@@ -1,9 +1,10 @@
 /**
  * Development runners only: several Claude subscription tokens, used one at a time. A key that reaches
- * a plan limit is set aside until the limit resets and the next one takes over.
+ * a plan limit is set aside until the limit resets and the next one takes over; one that reaches a
+ * model's own limit is set aside for that model only.
  */
 import type { SDKRateLimitInfo } from '@anthropic-ai/claude-agent-sdk';
-import { MAX_SUBSCRIPTION_KEYS, type SubscriptionKeyStatus } from '@coredoc/core/agent-runner';
+import { MAX_MODEL_WINDOWS, MAX_SUBSCRIPTION_KEYS, type SubscriptionKeyStatus } from '@coredoc/core/agent-runner';
 
 export interface SubscriptionKey {
   label: string;
@@ -11,9 +12,12 @@ export interface SubscriptionKey {
 }
 
 type UsageWindow = NonNullable<SubscriptionKeyStatus['fiveHour']>;
+type ModelWindow = NonNullable<SubscriptionKeyStatus['models']>[number];
 export interface PlanUsage {
   fiveHour?: UsageWindow | null;
   sevenDay?: UsageWindow | null;
+  /** Only the models read: the others keep what is known of them. */
+  models?: ModelWindow[];
 }
 
 /** Used when a limit was reached and nothing said when it resets. */
@@ -25,22 +29,37 @@ export function usageLimitReached(text: string): boolean {
   return LIMIT_REACHED_TEXT.test(text);
 }
 
-/** The two windows the settings show, out of the SDK's `/usage` answer; null when the credential has no plan limits. */
+/** "You've hit your Fable limit": the refusal names the window it is about. */
+const LIMIT_NAME = /you've (?:hit|reached) your ([\w-]+) limit/i;
+const titled = (name: string) => name.charAt(0).toUpperCase() + name.slice(1).toLowerCase();
+
+/** `claude-fable-5-2` is counted in the window Claude calls `Fable`. */
+function modelFamily(model: string | null | undefined): string | null {
+  const family = model?.match(/^claude-([a-z]+)/)?.[1];
+  return family ? titled(family) : null;
+}
+
+/** The windows the settings show, out of the SDK's `/usage` answer; null when the credential has no plan limits. */
 export function planUsageOf(usage: {
   rate_limits: {
     five_hour?: { utilization: number | null; resets_at: string | null } | null;
     seven_day?: { utilization: number | null; resets_at: string | null } | null;
+    model_scoped?: { display_name: string; utilization: number | null; resets_at: string | null }[];
   } | null;
 }): PlanUsage | null {
   if (!usage.rate_limits) return null;
-  const window = (source: { utilization: number | null; resets_at: string | null } | null | undefined) =>
-    source
-      ? {
-          utilization: source.utilization === null ? null : Math.min(100, Math.max(0, source.utilization)),
-          resetsAt: source.resets_at ? new Date(source.resets_at).toISOString() : null,
-        }
-      : null;
-  return { fiveHour: window(usage.rate_limits.five_hour), sevenDay: window(usage.rate_limits.seven_day) };
+  const read = (source: { utilization: number | null; resets_at: string | null }) => ({
+    utilization: source.utilization === null ? null : Math.min(100, Math.max(0, source.utilization)),
+    resetsAt: source.resets_at ? new Date(source.resets_at).toISOString() : null,
+  });
+  const { five_hour, seven_day, model_scoped } = usage.rate_limits;
+  return {
+    fiveHour: five_hour ? read(five_hour) : null,
+    sevenDay: seven_day ? read(seven_day) : null,
+    ...(model_scoped
+      ? { models: model_scoped.map((row) => ({ name: row.display_name.slice(0, 40), ...read(row) })) }
+      : {}),
+  };
 }
 
 /** `label:token,label:token`; a bare token is labelled by its position. */
@@ -66,6 +85,7 @@ interface KeyState {
   exhaustedSince: number | null;
   fiveHour: UsageWindow | null;
   sevenDay: UsageWindow | null;
+  models: Map<string, UsageWindow>;
   checkedAt: number | null;
 }
 
@@ -84,25 +104,62 @@ export class SubscriptionKeys {
         exhaustedSince: null,
         fiveHour: null,
         sevenDay: null,
+        models: new Map(),
         checkedAt: null,
       });
     }
   }
 
-  /** The first key not at a limit, or null when every key is. */
-  current(): SubscriptionKey | null {
-    return this.keys.find((key) => (this.states.get(key.label)?.exhaustedUntil ?? 0) <= this.now()) ?? null;
+  /**
+   * The first key not at a limit, or null when every key is. A key whose window for `model` is full
+   * is passed over for that model only: it still serves the others.
+   */
+  current(model?: string | null): SubscriptionKey | null {
+    return this.keys.find((key) => this.blockedUntil(key.label, model) === null) ?? null;
   }
 
-  /** When the first exhausted key is usable again. */
-  nextResetAt(): Date | null {
-    const resets = [...this.states.values()].flatMap((state) => state.exhaustedUntil ?? []);
+  /** When the first key that cannot run `model` is usable again. */
+  nextResetAt(model?: string | null): Date | null {
+    const resets = this.keys.flatMap((key) => this.blockedUntil(key.label, model) ?? []);
     return resets.length > 0 ? new Date(Math.min(...resets)) : null;
   }
 
-  markExhausted(label: string, resetsAt: number | null): void {
+  private blockedUntil(label: string, model: string | null | undefined): number | null {
+    const state = this.states.get(label)!;
+    const family = modelFamily(model);
+    const own = family ? state.models.get(family) : undefined;
+    const until = Math.max(
+      state.exhaustedUntil ?? 0,
+      (own?.utilization ?? 0) >= 100 && own?.resetsAt ? Date.parse(own.resetsAt) : 0,
+    );
+    return until > this.now() ? until : null;
+  }
+
+  /**
+   * `refusal` is Claude Code's message. It names the window that is full, which the stream's event
+   * does not always do, and gives no figure for it: a refused window is at 100%.
+   */
+  markExhausted(label: string, resetsAt: number | null, refusal = '', model?: string | null): void {
     const state = this.states.get(label);
     if (!state) return;
+    const name = refusal.match(LIMIT_NAME)?.[1]?.toLowerCase();
+    const family = modelFamily(model);
+    if (name && family && titled(name) === family) {
+      // The session's own model is full, and only it: the key is not set aside. Any other name sets
+      // the whole key aside, so a refusal this does not understand cannot be retried on the same key.
+      const known = Date.parse(state.models.get(family)?.resetsAt ?? '');
+      const until = [resetsAt, known].find((at) => at !== null && at > this.now()) ?? this.now() + UNKNOWN_RESET_MS;
+      this.recordUsage(label, {
+        models: [{ name: family, utilization: 100, resetsAt: new Date(until).toISOString() }],
+      });
+      return;
+    }
+    const full = (known: UsageWindow | null): UsageWindow => ({
+      utilization: 100,
+      resetsAt: resetsAt === null ? (known?.resetsAt ?? null) : new Date(resetsAt).toISOString(),
+    });
+    if (name === 'session') this.recordUsage(label, { fiveHour: full(state.fiveHour) });
+    if (name === 'weekly') this.recordUsage(label, { sevenDay: full(state.sevenDay) });
     const known = [...windowsAtLimit(state), ...(resetsAt === null ? [] : [resetsAt])].filter((at) => at > this.now());
     state.exhaustedUntil = known.length > 0 ? Math.max(...known) : this.now() + UNKNOWN_RESET_MS;
     state.exhaustedSince = this.now();
@@ -113,18 +170,46 @@ export class SubscriptionKeys {
     if (!state) return;
     if (usage.fiveHour !== undefined) state.fiveHour = usage.fiveHour;
     if (usage.sevenDay !== undefined) state.sevenDay = usage.sevenDay;
+    for (const { name, ...window } of usage.models ?? []) state.models.set(name, window);
     state.checkedAt = this.now();
   }
 
-  /** The stream's own report: only the window that changed, and it is all there is when `/usage` is unavailable. */
-  recordRateLimit(label: string, info: SDKRateLimitInfo): void {
-    const window: UsageWindow = {
-      // Reported as a fraction where `/usage` reports a percentage.
-      utilization: info.utilization === undefined ? null : Math.min(100, info.utilization * 100),
-      resetsAt: info.resetsAt === undefined ? null : new Date(epochMs(info.resetsAt)).toISOString(),
-    };
-    if (info.rateLimitType === 'five_hour') this.recordUsage(label, { fiveHour: window });
-    if (info.rateLimitType === 'seven_day') this.recordUsage(label, { sevenDay: window });
+  /**
+   * The stream's own report, and all there is when `/usage` is unavailable (a token without the
+   * profile scope). `unifiedWindows` is not in the SDK's type: Claude Code 2.1.340 sends in it every
+   * window the session counts against, each with its figure, where the event itself names one window
+   * and gives a figure only past a warning threshold. `model` is the session's: the window of a
+   * model with its own limit (Fable) comes as `seven_day_overage_included`, with no model named.
+   */
+  recordRateLimit(label: string, info: SDKRateLimitInfo, model?: string | null): void {
+    type Source = Pick<SDKRateLimitInfo, 'status' | 'utilization' | 'resetsAt'>;
+    const all = (info as { unifiedWindows?: Record<string, Source> }).unifiedWindows;
+    const sources = all ?? (info.rateLimitType ? { [info.rateLimitType]: info } : {});
+    const usage: PlanUsage = {};
+    for (const [type, source] of Object.entries(sources)) {
+      const window: UsageWindow = {
+        // Reported as a fraction where `/usage` reports a percentage; a refused window has none and is full.
+        utilization:
+          source.status === 'rejected'
+            ? 100
+            : source.utilization === undefined
+              ? null
+              : Math.min(100, Math.max(0, source.utilization * 100)),
+        resetsAt: source.resetsAt === undefined ? null : new Date(epochMs(source.resetsAt)).toISOString(),
+      };
+      const name =
+        type === 'seven_day_opus'
+          ? 'Opus'
+          : type === 'seven_day_sonnet'
+            ? 'Sonnet'
+            : type === 'seven_day_overage_included'
+              ? modelFamily(model)
+              : null;
+      if (type === 'five_hour') usage.fiveHour = window;
+      else if (type === 'seven_day') usage.sevenDay = window;
+      else if (name) usage.models = [...(usage.models ?? []), { name, ...window }];
+    }
+    if (Object.keys(usage).length > 0) this.recordUsage(label, usage);
   }
 
   report(): SubscriptionKeyStatus[] {
@@ -140,6 +225,7 @@ export class SubscriptionKeys {
           exhausted && state.exhaustedSince !== null ? new Date(state.exhaustedSince).toISOString() : null,
         fiveHour: state.fiveHour,
         sevenDay: state.sevenDay,
+        models: [...state.models].slice(0, MAX_MODEL_WINDOWS).map(([name, window]) => ({ name, ...window })),
         checkedAt: state.checkedAt === null ? null : new Date(state.checkedAt).toISOString(),
       };
     });

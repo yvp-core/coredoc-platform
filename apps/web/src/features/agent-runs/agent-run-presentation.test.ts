@@ -144,11 +144,14 @@ describe('subscriptionKeyText', () => {
           exhaustedUntil: '2026-11-17T15:00:00.000Z',
           fiveHour: { utilization: 100, resetsAt: '2026-11-17T15:00:00.000Z' },
           sevenDay: null,
+          models: [{ name: 'Fable', utilization: 100, resetsAt: '2026-11-20T12:00:00.000Z' }],
           checkedAt: null,
         },
         now,
       ),
-    ).toBe('bob · at its limit, back in 3 hours · 5 h 100% (resets in 3 hours) · week — · not read yet');
+    ).toBe(
+      'bob · at its limit, back in 3 hours · 5 h 100% (resets in 3 hours) · week — · Fable 100% (resets in 3 days) · not read yet',
+    );
   });
 });
 
