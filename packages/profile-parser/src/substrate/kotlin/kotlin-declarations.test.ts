@@ -157,13 +157,29 @@ describe('functions — file level is decided by the PARENT node', () => {
     expect(f.functions[0].parameters.map((p) => p.name)).toEqual(['n']);
   });
 
-  it('ANTI: the `fun interface` member is NOT emitted as a top-level function', async () => {
+  it('reads a `fun interface` as an interface whose member is a method, not a top-level function', async () => {
     const f = await facts(
       'a/C.kt',
-      ['package a', 'fun interface Cb { fun on(v: Int) }', 'fun realTop() {}'].join('\n'),
+      ['package a', 'internal fun interface Cb { fun on(v: Int) }', 'fun realTop() {}'].join('\n'),
     );
-    expect(f.hasSyntaxError).toBe(true);
-    expect(f.functions.map((fn) => fn.name)).toEqual(['realTop']);
+    expect(f.hasSyntaxError).toBe(false);
+    expect(f.interfaces.map((i) => i.name)).toEqual(['Cb']);
+    expect(f.functions.map((fn) => `${fn.kind}:${fn.name}`)).toEqual(['method:on', 'function:realTop']);
+  });
+
+  it('ANTI: the words `fun interface` in a KDoc or a string are left as written', async () => {
+    const f = await facts(
+      'a/D.kt',
+      [
+        'package a',
+        'class C {',
+        '  /** A fun interface for callbacks. */',
+        '  fun label(): String = "a fun interface"',
+        '}',
+      ].join('\n'),
+    );
+    expect(f.functions[0].documentation).toBe('A fun interface for callbacks.');
+    expect(f.functions[0].sourceCode).toContain('"a fun interface"');
   });
 
   it('ANTI: a local function and one inside a lambda emit no FunctionNode', async () => {
@@ -365,7 +381,7 @@ describe('annotation index', () => {
 
 describe('syntax errors', () => {
   it('walks the declarations outside an ERROR subtree rather than throwing', async () => {
-    const f = await facts('a/E.kt', 'package a\nfun interface Cb { fun on(v: Int) }\nclass Impl { fun go() {} }');
+    const f = await facts('a/E.kt', 'package a\nval x = = 1\nclass Impl { fun go() {} }');
     expect(f.hasSyntaxError).toBe(true);
     expect(f.classes.map((c) => c.name)).toEqual(['Impl']);
   });

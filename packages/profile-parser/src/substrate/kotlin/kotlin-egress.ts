@@ -1,5 +1,5 @@
 /**
- * Kotlin → backend egress (Retrofit), per spec §Egress.
+ * Kotlin → backend egress (Retrofit, and the Ktor client at the end of this file), per spec §Egress.
  *
  * Endpoint DEFINITIONS come from the verb annotations on the functions of an emitted
  * interface/abstract class; the BASE PATH comes from the `Retrofit.Builder()….baseUrl(<expr>)`
@@ -23,7 +23,10 @@ import {
   annotationArg,
   annotationsOf,
   argValue,
+  bodyOf,
   calleeChain,
+  propertyFacts,
+  receiverTypeOf,
   callArgs,
   firstChildOfType,
   hasModifier,
@@ -420,41 +423,300 @@ export function extractKotlinEgress(
     for (const [fqcn, api] of collectEndpoints(facts, verbs)) apis.set(fqcn, api);
   }
   const endpointsDefined = [...apis.values()].reduce((n, api) => n + api.endpoints.size, 0);
-  if (apis.size === 0) return { edges: [], endpointsDefined: 0, egressCallSites: 0 };
-  resolveBasePaths(allFacts, index, apis);
+  if (apis.size > 0) resolveBasePaths(allFacts, index, apis);
 
   const factsByPath = new Map(allFacts.map((f) => [f.relPath, f]));
   const edges: ExternalCallEdge[] = [];
   for (const facts of allFacts) {
     const lookup = indexKotlinFile(facts);
+    const ktorVerbs = importedKtorVerbs(facts);
     for (const call of facts.calls) {
+      // `template` undefined = no static path (a dynamic endpoint).
+      const emit = (client: string, method: HttpMethod, template: string | undefined) => {
+        const line = call.location.startLine;
+        const id = idGen.externalCallId(
+          call.enclosingFunctionId,
+          client,
+          method,
+          `${facts.relPath}:${line}:${template ?? ''}`,
+        );
+        edges.push({
+          id,
+          versionedId: idGen.versionedId(id, `${method} ${template ?? ''}`),
+          callerId: call.enclosingFunctionId,
+          // Empty on purpose — see the file header.
+          serviceName: '',
+          method,
+          targetDescriptor:
+            template === undefined
+              ? { protocol: 'http' }
+              : { protocol: 'http', http: { method, pathTemplate: template } },
+          location: call.location,
+        });
+      };
+
+      const ktorMethod = ktorVerbs.get(call.name);
+      if (ktorMethod && call.receiverName) {
+        const type = receiverTypeName(facts, lookup, index, call, call.receiverName);
+        if (type?.replace(/\?$/, '').split('.').pop() === KTOR_CLIENT_TYPE) {
+          // The enclosing function's parameters and locals shadow members: they are opaque here.
+          const env = new Map<string, string>();
+          for (const p of lookup.functionsById.get(call.enclosingFunctionId)?.parameters ?? []) {
+            env.set(p.name, `{${p.name}}`);
+          }
+          for (const name of lookup.localsByFunction.get(call.enclosingFunctionId)?.keys() ?? []) {
+            env.set(name, `{${name}}`);
+          }
+          const scope = { facts, root: fileRoot(call.node), owner: owningDecl(facts, call.node), env, hops: 0 };
+          emit(KTOR_CLIENT_TYPE, ktorMethod, ktorPathTemplate({ index, factsByPath }, call.args, scope));
+          continue;
+        }
+      }
+
+      if (apis.size === 0) continue;
       const decl = receiverDecl(facts, lookup, factsByPath, index, call);
       if (!decl) continue;
       const api = apis.get(decl.fqcn);
       const endpoint = api?.endpoints.get(call.name);
       if (!api || !endpoint) continue;
-
-      const line = call.location.startLine;
-      const template = endpoint.dynamic ? '' : joinPathTemplate(api.basePath, endpoint.path ?? '');
-      const id = idGen.externalCallId(
-        call.enclosingFunctionId,
+      emit(
         api.decl.simpleName,
         endpoint.method,
-        `${facts.relPath}:${line}:${template}`,
+        endpoint.dynamic ? undefined : joinPathTemplate(api.basePath, endpoint.path ?? ''),
       );
-      edges.push({
-        id,
-        versionedId: idGen.versionedId(id, `${endpoint.method} ${template}`),
-        callerId: call.enclosingFunctionId,
-        // Empty on purpose — see the file header.
-        serviceName: '',
-        method: endpoint.method,
-        targetDescriptor: endpoint.dynamic
-          ? { protocol: 'http' }
-          : { protocol: 'http', http: { method: endpoint.method, pathTemplate: template } },
-        location: call.location,
-      });
     }
   }
   return { edges, endpointsDefined, egressCallSites: edges.length };
+}
+
+// ---------------------------------------------------------------------------
+// Ktor client
+// ---------------------------------------------------------------------------
+
+/**
+ * Ktor has no endpoint definitions: a request is a verb builder from `io.ktor.client.request`
+ * called on an `HttpClient` (`client.get(url) { … }`). The verbs are extension functions, so a
+ * file can only call one it IMPORTS — that import, plus the receiver's declared type, is what
+ * separates a request from any other `.get(…)`.
+ */
+const KTOR_CLIENT_TYPE = 'HttpClient';
+const KTOR_REQUEST_PACKAGE = 'io.ktor.client.request';
+/** Parameter names of the verb builders that carry the URL or its path. */
+const KTOR_URL_ARGUMENTS: ReadonlySet<string> = new Set(['urlString', 'url', 'path']);
+const KTOR_VERBS: ReadonlyMap<string, HttpMethod> = new Map([
+  ['get', 'GET'],
+  ['post', 'POST'],
+  ['put', 'PUT'],
+  ['patch', 'PATCH'],
+  ['delete', 'DELETE'],
+  ['head', 'HEAD'],
+  ['options', 'OPTIONS'],
+]);
+
+/** The Ktor verb builders this file can call, by the local name they are imported under. */
+function importedKtorVerbs(facts: KotlinFileFacts): ReadonlyMap<string, HttpMethod> {
+  const out = new Map<string, HttpMethod>();
+  for (const imp of facts.imports) {
+    if (imp.isWildcard && imp.path === KTOR_REQUEST_PACKAGE) return KTOR_VERBS;
+    if (!imp.path.startsWith(`${KTOR_REQUEST_PACKAGE}.`)) continue;
+    const method = KTOR_VERBS.get(imp.path.slice(KTOR_REQUEST_PACKAGE.length + 1));
+    if (method) out.set(imp.localName, method);
+  }
+  return out;
+}
+
+/**
+ * The path of a URL argument, or undefined when nothing static remains. `scheme://host` and a
+ * LEADING interpolation (the base URL variable) are dropped; later interpolations stay as
+ * `{expr}` segments. The expression is folded by `foldUrl`; what that cannot read is dynamic.
+ */
+function ktorPathTemplate(folder: UrlFolder, args: readonly TsNode[], scope: UrlScope): string | undefined {
+  // The URL is the first positional argument or one named as the URL. The component overload
+  // (`get(host = …, path = …)`) names its arguments, and only `path` of those is a path.
+  const label = (a: TsNode) => {
+    const kids = namedChildren(a);
+    return kids.length > 1 && kids[0].type === 'simple_identifier' ? (kids[0].text as string) : undefined;
+  };
+  const arg =
+    args.find((a) => KTOR_URL_ARGUMENTS.has(label(a) ?? '')) ?? (args[0] && !label(args[0]) ? args[0] : undefined);
+  const value = arg ? (argValue(arg) ?? arg) : undefined;
+  let raw = value ? foldUrl(folder, value, scope) : undefined;
+  if (raw === undefined) return undefined;
+  const scheme = raw.indexOf('://');
+  if (scheme >= 0) {
+    const slash = raw.indexOf('/', scheme + 3);
+    raw = slash >= 0 ? raw.slice(slash) : '';
+  } else {
+    raw = raw.replace(/^\{[^}]*\}/, '');
+  }
+  if (raw.replace(/\{[^}]*\}|\//g, '') === '') return undefined;
+  return joinPathTemplate('', raw);
+}
+
+// ---------------------------------------------------------------------------
+// URL folding
+// ---------------------------------------------------------------------------
+
+/** Declarations followed while folding one URL: a helper calling a helper is a handful. */
+const MAX_URL_HOPS = 4;
+
+interface UrlFolder {
+  index: KotlinTypeIndex;
+  factsByPath: ReadonlyMap<string, KotlinFileFacts>;
+}
+
+/** Where an expression is written: what an unqualified name in it can refer to. */
+interface UrlScope {
+  facts: KotlinFileFacts;
+  root: TsNode;
+  /** The innermost type declaration around the expression. */
+  owner?: KotlinTypeDecl;
+  /** Parameter and local names → their folded value (`{name}` when unknown). They shadow members. */
+  env: ReadonlyMap<string, string>;
+  hops: number;
+}
+
+function fileRoot(node: TsNode): TsNode {
+  let cur = node;
+  for (let i = 0; i < MAX_DESCENDANT_DEPTH && cur.parent; i++) cur = cur.parent;
+  return cur;
+}
+
+/** The single receiver-less function `name` declared directly in `container`. Overloads are not guessed. */
+function functionIn(container: TsNode | undefined, name: string): TsNode | undefined {
+  if (!container) return undefined;
+  const hits = namedChildren(container).filter(
+    (c) => c.type === 'function_declaration' && functionName(c) === name && !receiverTypeOf(c),
+  );
+  return hits.length === 1 ? hits[0] : undefined;
+}
+
+/** The initializer of the read-only property `name` declared directly in `container`. */
+function valueIn(container: TsNode | undefined, name: string): TsNode | undefined {
+  if (!container) return undefined;
+  for (const child of namedChildren(container)) {
+    if (child.type !== 'property_declaration') continue;
+    const prop = propertyFacts(child);
+    if (prop?.name === name) return prop.isReadonly ? prop.initializer : undefined;
+  }
+  return undefined;
+}
+
+/** The one expression a function returns: an expression body, or a block that is only `return <expr>`. */
+function returnedExpression(fn: TsNode): TsNode | undefined {
+  const body = firstChildOfType(fn, 'function_body');
+  const kids = body ? namedChildren(body) : [];
+  if (kids.length !== 1) return undefined;
+  if (kids[0].type !== 'statements') return kids[0];
+  const statements = namedChildren(kids[0]);
+  if (statements.length !== 1 || statements[0].type !== 'jump_expression') return undefined;
+  return (statements[0].text as string).startsWith('return') ? namedChildren(statements[0])[0] : undefined;
+}
+
+function scopeOfDecl(folder: UrlFolder, decl: KotlinTypeDecl, hops: number): UrlScope | undefined {
+  const facts = folder.factsByPath.get(decl.filePath);
+  return facts ? { facts, root: fileRoot(decl.node), owner: decl, env: new Map(), hops } : undefined;
+}
+
+/** Where an unqualified name is looked up, nearest first: the owner, its companion, the file. */
+function unqualified(scope: UrlScope, find: (container: TsNode | undefined) => TsNode | undefined): TsNode | undefined {
+  const body = scope.owner && bodyOf(scope.owner.node);
+  const companion = body && firstChildOfType(body, 'companion_object');
+  return find(body) ?? find(companion && bodyOf(companion)) ?? find(scope.root);
+}
+
+/** An unqualified name: a parameter or local, else a read-only property in reach (`unqualified`). */
+function foldName(folder: UrlFolder, name: string, scope: UrlScope): string {
+  const bound = scope.env.get(name);
+  if (bound !== undefined) return bound;
+  const init = unqualified(scope, (container) => valueIn(container, name));
+  if (!init || scope.hops >= MAX_URL_HOPS) return `{${name}}`;
+  return foldUrl(folder, init, { ...scope, env: new Map(), hops: scope.hops + 1 }) ?? `{${name}}`;
+}
+
+/**
+ * Folds a string-valued expression into a template: literals, `+` chains, `$x` / `${…}`
+ * interpolation, read-only properties, and calls to an in-repo function whose body is ONE
+ * expression, with its parameters substituted. A value that cannot be read becomes a `{name}`
+ * placeholder; a CALL that cannot be followed makes the whole expression undefined, because an
+ * unknown call may contribute any number of path segments.
+ */
+function foldUrl(folder: UrlFolder, node: TsNode, scope: UrlScope, depth = 0): string | undefined {
+  if (depth > MAX_NESTED_DEPTH) return undefined;
+  switch (node.type) {
+    case 'parenthesized_expression': {
+      const inner = namedChildren(node)[0];
+      return inner ? foldUrl(folder, inner, scope, depth + 1) : undefined;
+    }
+    case 'string_literal': {
+      let out = '';
+      for (const part of namedChildren(node)) {
+        if (part.type === 'string_content') out += part.text as string;
+        else if (part.type === 'interpolated_identifier') out += foldName(folder, part.text as string, scope);
+        else if (part.type === 'interpolated_expression') {
+          const inner = namedChildren(part)[0];
+          out += (inner && foldUrl(folder, inner, scope, depth + 1)) ?? `{${part.text}}`;
+        }
+      }
+      return out;
+    }
+    case 'additive_expression': {
+      if (node.child(1)?.text !== '+') return undefined;
+      let out = '';
+      for (const operand of namedChildren(node)) {
+        const value = foldUrl(folder, operand, scope, depth + 1);
+        if (value === undefined) return undefined;
+        out += value;
+      }
+      return out;
+    }
+    case 'simple_identifier':
+      return foldName(folder, node.text as string, scope);
+    case 'navigation_expression': {
+      // `Type.CONST`; any other member access is an opaque value.
+      const [receiver, suffix] = namedChildren(node);
+      const member = suffix && (firstChildOfType(suffix, 'simple_identifier')?.text as string | undefined);
+      const opaque = `{${node.text}}`;
+      if (receiver?.type !== 'simple_identifier' || !member || scope.env.has(receiver.text as string)) return opaque;
+      const hit = folder.index.resolve(receiver.text as string, scope.facts);
+      if (hit.status !== 'resolved' || scope.hops >= MAX_URL_HOPS) return opaque;
+      const init = valueIn(bodyOf(hit.decl.node), member);
+      const declScope = init && scopeOfDecl(folder, hit.decl, scope.hops + 1);
+      return (declScope && foldUrl(folder, init, declScope, depth + 1)) ?? opaque;
+    }
+    case 'call_expression': {
+      if (scope.hops >= MAX_URL_HOPS) return undefined;
+      const chain = calleeChain(node);
+      if (chain?.root.type !== 'simple_identifier' || chain.members.length > 1) return undefined;
+      const rootName = chain.root.text as string;
+      let fn: TsNode | undefined;
+      let target: UrlScope | undefined;
+      if (chain.members.length === 0) {
+        fn = unqualified(scope, (container) => functionIn(container, rootName));
+        target = { ...scope, hops: scope.hops + 1 };
+      } else if (!scope.env.has(rootName)) {
+        const hit = folder.index.resolve(rootName, scope.facts);
+        if (hit.status !== 'resolved') return undefined;
+        fn = functionIn(bodyOf(hit.decl.node), chain.members[0]);
+        target = scopeOfDecl(folder, hit.decl, scope.hops + 1);
+      }
+      const expr = fn && returnedExpression(fn);
+      if (!fn || !expr || !target) return undefined;
+
+      // Every parameter is bound, so a name in the body never falls through to an outer member.
+      const params = parameterFacts(fn).map((p) => p.name);
+      const env = new Map(params.map((p) => [p, `{${p}}`]));
+      callArgs(node).forEach((arg, i) => {
+        const kids = namedChildren(arg);
+        const label = kids.length > 1 && kids[0].type === 'simple_identifier' ? (kids[0].text as string) : undefined;
+        const param = label ?? params[i];
+        const value = argValue(arg);
+        if (!param || !env.has(param) || !value) return;
+        env.set(param, foldUrl(folder, value, scope, depth + 1) ?? `{${param}}`);
+      });
+      return foldUrl(folder, expr, { ...target, env }, depth + 1);
+    }
+    default:
+      return undefined;
+  }
 }

@@ -76,6 +76,11 @@ export interface Substrate<P extends ScipProfile, F extends SourceFile = ParsedS
   parserVersion: string;
   /** Tree-sitter grammar for the shared parse. Omit to read sources only (no shared trees). */
   grammar?: SupportedLanguage;
+  /**
+   * Rewrites a source for the shared parse when the bundled grammar lags the language. Must
+   * preserve every offset (same-length replacement only); `SourceFile.source` stays the original.
+   */
+  grammarSource?(source: string): string;
   /** The exact source set — the same function the provider's `sourceFiles` exposes to the scorer. */
   scope(profile: P, repoRoot: string): SourceFileScope;
   /** Compiler call index, merged by `ctx.enhanceCalls`. */
@@ -116,7 +121,11 @@ export async function parseSubstrate<P extends ScipProfile, F extends SourceFile
         const source = readFileSync(`${root}/${relPath}`, 'utf-8');
         // tree-sitter tolerates syntax errors and utf-8 decode is lenient, so a throw here is an
         // unreadable file or an unexpected parser/WASM failure: the file is skipped, not fatal.
-        files.push((parser ? { relPath, source, root: parser.parse(source).rootNode } : { relPath, source }) as F);
+        files.push(
+          (parser
+            ? { relPath, source, root: parser.parse(substrate.grammarSource?.(source) ?? source).rootNode }
+            : { relPath, source }) as F,
+        );
       } catch {
         skipped.push(relPath);
       }

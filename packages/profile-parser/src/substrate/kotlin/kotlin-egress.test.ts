@@ -244,6 +244,91 @@ describe('call sites', () => {
   });
 });
 
+describe('Ktor client', () => {
+  const service = (imports: string[], body: string[]) =>
+    ['package a', ...imports, 'class Svc(private val client: HttpClient, val base: String) {', ...body, '}'].join('\n');
+
+  it('emits an edge per imported verb builder called on an HttpClient', async () => {
+    const r = await egress({
+      'a/Svc.kt': service(
+        ['import io.ktor.client.HttpClient', 'import io.ktor.client.request.get', 'import io.ktor.client.request.post'],
+        [
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: Kotlin source under test.
+          '  suspend fun one(id: String) = client.get("${base}things/$id") { header("a", "b") }',
+          '  suspend fun add() = client.post("https://host.example/v1/things")',
+          '  suspend fun dyn(url: String) = client.get(url)',
+        ],
+      ),
+    });
+    expect(r.edges.map((e) => e.targetDescriptor)).toEqual([
+      { protocol: 'http', http: { method: 'GET', pathTemplate: '/things/{id}' } },
+      { protocol: 'http', http: { method: 'POST', pathTemplate: '/v1/things' } },
+      { protocol: 'http' },
+    ]);
+    expect(r.edges.every((e) => e.serviceName === '')).toBe(true);
+  });
+
+  it('folds a URL built by single-expression helpers and constants into the path', async () => {
+    const r = await egress({
+      'a/Routes.kt': [
+        'package a',
+        'object Routes {',
+        '  const val VERSION = "v2"',
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: Kotlin source under test.
+        '  fun url(env: Env, path: String): String = "${env.base}api/$VERSION/$path"',
+        '  private fun owner(id: String) = "owners/$id/"',
+        '  fun things(id: String): String { return owner(id) + "things" }',
+        '  fun pick(id: String): String { val p = owner(id); return p }',
+        '}',
+      ].join('\n'),
+      'a/Svc.kt': service(
+        ['import io.ktor.client.HttpClient', 'import io.ktor.client.request.get'],
+        [
+          '  suspend fun list(env: Env, ownerId: String) = client.get(Routes.url(env, Routes.things(ownerId)))',
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: Kotlin source under test.
+          '  suspend fun own() = client.get("${base}$OWN")',
+          '  companion object { const val OWN = "own/path" }',
+          // ANTI: a helper with more than one statement is not followed.
+          '  suspend fun multi(env: Env) = client.get(Routes.pick("1"))',
+          // ANTI: a parameter named like a constant is the parameter, not the constant.
+          '  suspend fun shadow(VERSION: String) = client.get("/x/$VERSION")',
+        ],
+      ),
+    });
+    expect(r.edges.map((e) => e.targetDescriptor.http?.pathTemplate)).toEqual([
+      '/api/v2/owners/{ownerId}/things',
+      '/own/path',
+      undefined,
+      '/x/{VERSION}',
+    ]);
+  });
+
+  it('reads the URL from a named argument and never from a named host or scheme', async () => {
+    const r = await egress({
+      'a/Svc.kt': service(
+        ['import io.ktor.client.HttpClient', 'import io.ktor.client.request.get'],
+        [
+          '  suspend fun parts() = client.get(host = "api.example.test", path = "/v1/things")',
+          '  suspend fun named() = client.get(urlString = "https://host.example/v1/other")',
+          // ANTI: no URL-bearing argument at all is a dynamic endpoint, not `/api.example.test`.
+          '  suspend fun hostOnly() = client.get(host = "api.example.test")',
+        ],
+      ),
+    });
+    expect(r.edges.map((e) => e.targetDescriptor.http?.pathTemplate)).toEqual(['/v1/things', '/v1/other', undefined]);
+  });
+
+  it('ANTI: a verb that is not imported, or a receiver that is not an HttpClient, emits nothing', async () => {
+    const r = await egress({
+      'a/Svc.kt': service(
+        ['import io.ktor.client.HttpClient', 'import io.ktor.client.request.get'],
+        ['  fun drop() = client.delete("things")', '  fun read(m: Map<String, String>) = m.get("things")'],
+      ),
+    });
+    expect(r.edges).toEqual([]);
+  });
+});
+
 describe('dynamic endpoints (D-8, EC-3)', () => {
   it('emits an edge with a method and NO http block for an @Url parameter', async () => {
     const r = await egress({
