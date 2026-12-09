@@ -42,7 +42,7 @@ export type ResolvedMapping =
     };
 
 export interface ParsedRepoGraphSnapshot {
-  graphVersionId: string;
+  graphVersionId: string | null;
   commit: string | null;
   repoKey: string;
   repoHash: string;

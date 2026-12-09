@@ -64,7 +64,7 @@ function namedTargets(snapshot: ParsedRepoGraphSnapshot, path: string, name: str
 }
 
 export interface EnvelopeResolution {
-  graphVersionId: string;
+  graphVersionId: string | null;
   graphCommit: string | null;
   mappings: ResolvedMapping[];
   protectedPaths: string[];

@@ -1948,3 +1948,50 @@ describe('Neo4jRepository — node type comes from the per-kind label, never Cod
     expect(usage!.type).toBe(NodeType.Class);
   });
 });
+
+describe('Neo4jRepository — batched traversal', () => {
+  it('reads one id past the limit so truncated is observed, and scopes both endpoints', async () => {
+    const { repo, driver } = makeRepo();
+    driver.responder = () => [{ id: 'hash:a' }, { id: 'hash:b' }, { id: 'hash:c' }];
+
+    const result = await repo.expandOutboundNodeIds(['hash:s'], { edgeTypes: [EdgeType.Calls], limit: 2 }, ['hash']);
+
+    expect(result).toEqual({ nodeIds: ['hash:a', 'hash:b'], truncated: true });
+    const [{ query, params }] = driver.calls;
+    expect(query).toContain('LIMIT 3');
+    expect(query).toContain("source.id STARTS WITH 'hash'");
+    expect(query).toContain("target.id STARTS WITH 'hash'");
+    expect(query).not.toContain('$candidateIds');
+    expect(params).toEqual({ sourceIds: ['hash:s'], edgeTypes: [EdgeType.Calls] });
+  });
+
+  it('filters the target side to the candidates in the query', async () => {
+    const { repo, driver } = makeRepo();
+    driver.responder = () => [{ id: 'hash:b' }];
+
+    const result = await repo.selectReachedNodeIds(
+      ['hash:s'],
+      ['hash:b', 'hash:z'],
+      { edgeTypes: [EdgeType.Calls], limit: 10 },
+      [],
+    );
+
+    expect(result).toEqual({ nodeIds: ['hash:b'], truncated: false });
+    expect(driver.calls[0]!.query).toContain('target.id IN $candidateIds');
+    expect(driver.calls[0]!.params.candidateIds).toEqual(['hash:b', 'hash:z']);
+  });
+
+  it('answers an empty set without a query when there is nothing to expand', async () => {
+    const { repo, driver } = makeRepo();
+
+    expect(await repo.expandOutboundNodeIds([], { edgeTypes: [EdgeType.Calls], limit: 10 }, [])).toEqual({
+      nodeIds: [],
+      truncated: false,
+    });
+    expect(await repo.selectReachedNodeIds(['hash:s'], [], { edgeTypes: [EdgeType.Calls], limit: 10 }, [])).toEqual({
+      nodeIds: [],
+      truncated: false,
+    });
+    expect(driver.calls).toEqual([]);
+  });
+});

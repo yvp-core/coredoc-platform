@@ -3,6 +3,9 @@ import { GithubIntentReleaseService } from './github-intent-release.service.js';
 import { IntentErrorCode } from './contract/index.js';
 import { intentStateError } from './intent-state-errors.js';
 import { Injectable, ConflictException, HttpStatus } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { GraphBackend, resolveGraphBackend } from '../../database/graph-backend.js';
+import { PushLeaseService, type DistributedLease } from '../lease/push-lease.service.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma, type IntentHandoff } from '../../generated/prisma/client.js';
 import { WorkspaceMcpContextService } from '../../mcp/workspace-mcp-context.service.js';
@@ -33,6 +36,7 @@ const unboundedWaits = new Set([
   'awaiting_production_deploy',
   'manual_delivery',
   'snapshot_does_not_include_merge',
+  'graph_write_in_progress',
 ]);
 
 @Injectable()
@@ -44,6 +48,7 @@ export class IntentHandoffProcessor {
     private readonly anchors: IntentHandoffAnchorsService,
     private readonly releases: IntentReleaseService,
     private readonly plans: GithubIntentReleaseService,
+    private readonly leases: PushLeaseService,
   ) {}
 
   async process(workspaceId: string, id: string): Promise<void> {
@@ -120,11 +125,25 @@ export class IntentHandoffProcessor {
           data: { mappingState: 'applied', mappingReason: null },
         });
       } else if (!finished.has(row.mappingState)) {
+        let lease: DistributedLease | null = null;
         try {
-          const snapshot = await this.snapshot(row, branch, source.repo.repoKey);
-          if (!snapshot || !(await this.github.includes(source, pr.merge_commit_sha, snapshot.graphCommit))) {
+          let snapshot = await this.snapshot(row, branch, source.repo.repoKey);
+          const unversioned = snapshot?.graphVersionId === null;
+          if (unversioned) {
+            // No immutable version to read from: hold the workspace graph-write lease, which
+            // every push and resolve takes, so the graph cannot change under the mapping, and
+            // read the parsed commit again under it.
+            lease = await this.graphWriteLease(workspaceId);
+            snapshot = lease ? await this.snapshot(row, branch, source.repo.repoKey) : null;
+          }
+          if (unversioned && !lease) {
+            await this.mappingStatus(row, 'pending', 'graph_write_in_progress');
+          } else if (!snapshot || !(await this.github.includes(source, pr.merge_commit_sha, snapshot.graphCommit))) {
             await this.mappingStatus(row, 'pending', 'snapshot_does_not_include_merge');
-          } else await this.map(row, snapshot);
+          } else {
+            const held = lease;
+            await this.map(row, snapshot, held ? () => this.leases.renewGraphWrite(workspaceId, held) : undefined);
+          }
         } catch (error) {
           const reason = sourceAttentionReason(error);
           await this.mappingStatus(
@@ -132,6 +151,8 @@ export class IntentHandoffProcessor {
             reason ? 'needs_attention' : 'pending',
             reason ?? safeReason(error, 'mapping_retryable'),
           );
+        } finally {
+          if (lease) await this.leases.releaseGraphWrite(workspaceId, lease);
         }
       }
     } catch (error) {
@@ -318,21 +339,39 @@ export class IntentHandoffProcessor {
     }
   }
 
+  /** Null when a push or resolve holds the lease: the pass waits for the next one instead of blocking the worker. */
+  private async graphWriteLease(workspaceId: string): Promise<DistributedLease | null> {
+    try {
+      return await this.leases.acquireGraphWrite(workspaceId, randomUUID(), AbortSignal.timeout(5000));
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TimeoutError') return null;
+      throw error;
+    }
+  }
+
   private async snapshot(row: IntentHandoff, branch: string, repoHash: string): Promise<HandoffSnapshot | null> {
     const workspace = await this.prisma.workspace.findUniqueOrThrow({
       where: { id: row.workspaceId },
-      select: { activeGraphVersionId: true },
+      select: { activeGraphVersionId: true, graphBackend: true },
     });
-    if (!workspace.activeGraphVersionId) return null;
+    // The legacy plane has no graph versions: its snapshot is the repo's parsed commit alone.
+    const versioned = resolveGraphBackend(workspace) !== GraphBackend.Turso;
+    if (versioned && !workspace.activeGraphVersionId) return null;
     return this.context.withContextByWorkspaceId(row.workspaceId, async (ctx) => {
       const [repo] = await ctx.repository.getRepoOverview([repoHash]);
-      return repo?.gitCommitHash && ctx.versionId
+      return repo?.gitCommitHash && (ctx.versionId || !versioned)
         ? { repoKey: row.repoKey, branch, graphVersionId: ctx.versionId, graphCommit: repo.gitCommitHash }
         : null;
     });
   }
 
-  private async map(row: IntentHandoff, snapshot: HandoffSnapshot) {
+  /**
+   * `leaseHeld` fences the write on a plane without versions: it renews the graph-write lease and
+   * answers false when another writer took it since the reads began. Checked inside the
+   * transaction, whose 3 s bound is far inside the renewed lease, so nothing prepared from a graph
+   * that a push has since rewritten is committed.
+   */
+  private async map(row: IntentHandoff, snapshot: HandoffSnapshot, leaseHeld?: () => Promise<boolean>) {
     const payload = handoffPayload(row);
     const done = new Set(
       handoffResults(row)
@@ -348,6 +387,7 @@ export class IntentHandoffProcessor {
       async (tx) => {
         const current = await lockHandoff(tx, row.workspaceId, row.id, row.version);
         if (finished.has(current.mappingState)) return;
+        if (leaseHeld && !(await leaseHeld())) throw new Error('graph_write_lease_lost');
         const currentDone = handoffResults(current).filter((r) => r.outcome !== 'unresolved');
         const results = [
           ...currentDone,

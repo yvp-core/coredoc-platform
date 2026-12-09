@@ -56,7 +56,8 @@ export type SaveIntentHandoff = z.infer<typeof SaveIntentHandoffSchema>;
 export type HandoffPayload = Pick<SaveIntentHandoff, 'bindings' | 'delivers' | 'retires' | 'supersedesMappingIds'>;
 export interface HandoffSnapshot {
   repoKey: string;
-  graphVersionId: string;
+  /** Null on the legacy graph plane (on-prem Neo4j), which has no versions; the parsed commit identifies the snapshot there. */
+  graphVersionId: string | null;
   graphCommit: string;
   branch: string;
 }
