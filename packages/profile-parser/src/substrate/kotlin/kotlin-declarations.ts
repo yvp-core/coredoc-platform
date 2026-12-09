@@ -94,10 +94,21 @@ export interface KotlinFile {
  * The source as the bundled grammar can read it. The grammar predates `fun interface`
  * (Kotlin 1.4) and emits an ERROR that swallows the rest of the file, so the `fun` is blanked
  * with same-length whitespace: every offset stays exact and the declaration reads as an interface.
+ *
+ * Only a DECLARATION is rewritten — `fun interface` opening a line after nothing but modifiers and
+ * annotations — because node text (KDoc, string values) is read from this source, and the phrase
+ * in prose or a literal must survive. A raw string or comment line that itself begins that way is
+ * still rewritten; telling it apart needs the parse this exists to enable.
  */
 export function kotlinGrammarSource(source: string): string {
-  return source.replace(/\bfun(?=\s+interface\b)/g, '   ');
+  return source.replace(
+    FUN_INTERFACE_DECL,
+    (match: string, head: string) => `${head}   ${match.slice(head.length + 3)}`,
+  );
 }
+
+const FUN_INTERFACE_DECL =
+  /^([ \t]*(?:(?:@[\w.:]+(?:\([^)\n]*\))?|public|private|internal|protected|expect|actual)[ \t]+)*)fun(?=\s+interface\b)/gm;
 
 /** Parse one file's source into a `KotlinFile`. */
 export async function toKotlinFile(relPath: string, source: string): Promise<KotlinFile> {

@@ -303,6 +303,21 @@ describe('Ktor client', () => {
     ]);
   });
 
+  it('reads the URL from a named argument and never from a named host or scheme', async () => {
+    const r = await egress({
+      'a/Svc.kt': service(
+        ['import io.ktor.client.HttpClient', 'import io.ktor.client.request.get'],
+        [
+          '  suspend fun parts() = client.get(host = "api.example.test", path = "/v1/things")',
+          '  suspend fun named() = client.get(urlString = "https://host.example/v1/other")',
+          // ANTI: no URL-bearing argument at all is a dynamic endpoint, not `/api.example.test`.
+          '  suspend fun hostOnly() = client.get(host = "api.example.test")',
+        ],
+      ),
+    });
+    expect(r.edges.map((e) => e.targetDescriptor.http?.pathTemplate)).toEqual(['/v1/things', '/v1/other', undefined]);
+  });
+
   it('ANTI: a verb that is not imported, or a receiver that is not an HttpClient, emits nothing', async () => {
     const r = await egress({
       'a/Svc.kt': service(

@@ -468,7 +468,7 @@ export function extractKotlinEgress(
             env.set(name, `{${name}}`);
           }
           const scope = { facts, root: fileRoot(call.node), owner: owningDecl(facts, call.node), env, hops: 0 };
-          emit(KTOR_CLIENT_TYPE, ktorMethod, ktorPathTemplate({ index, factsByPath }, call.args[0], scope));
+          emit(KTOR_CLIENT_TYPE, ktorMethod, ktorPathTemplate({ index, factsByPath }, call.args, scope));
           continue;
         }
       }
@@ -501,6 +501,8 @@ export function extractKotlinEgress(
  */
 const KTOR_CLIENT_TYPE = 'HttpClient';
 const KTOR_REQUEST_PACKAGE = 'io.ktor.client.request';
+/** Parameter names of the verb builders that carry the URL or its path. */
+const KTOR_URL_ARGUMENTS: ReadonlySet<string> = new Set(['urlString', 'url', 'path']);
 const KTOR_VERBS: ReadonlyMap<string, HttpMethod> = new Map([
   ['get', 'GET'],
   ['post', 'POST'],
@@ -528,7 +530,15 @@ function importedKtorVerbs(facts: KotlinFileFacts): ReadonlyMap<string, HttpMeth
  * LEADING interpolation (the base URL variable) are dropped; later interpolations stay as
  * `{expr}` segments. The expression is folded by `foldUrl`; what that cannot read is dynamic.
  */
-function ktorPathTemplate(folder: UrlFolder, arg: TsNode | undefined, scope: UrlScope): string | undefined {
+function ktorPathTemplate(folder: UrlFolder, args: readonly TsNode[], scope: UrlScope): string | undefined {
+  // The URL is the first positional argument or one named as the URL. The component overload
+  // (`get(host = …, path = …)`) names its arguments, and only `path` of those is a path.
+  const label = (a: TsNode) => {
+    const kids = namedChildren(a);
+    return kids.length > 1 && kids[0].type === 'simple_identifier' ? (kids[0].text as string) : undefined;
+  };
+  const arg =
+    args.find((a) => KTOR_URL_ARGUMENTS.has(label(a) ?? '')) ?? (args[0] && !label(args[0]) ? args[0] : undefined);
   const value = arg ? (argValue(arg) ?? arg) : undefined;
   let raw = value ? foldUrl(folder, value, scope) : undefined;
   if (raw === undefined) return undefined;

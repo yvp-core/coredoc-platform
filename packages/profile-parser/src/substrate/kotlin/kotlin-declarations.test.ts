@@ -167,6 +167,21 @@ describe('functions — file level is decided by the PARENT node', () => {
     expect(f.functions.map((fn) => `${fn.kind}:${fn.name}`)).toEqual(['method:on', 'function:realTop']);
   });
 
+  it('ANTI: the words `fun interface` in a KDoc or a string are left as written', async () => {
+    const f = await facts(
+      'a/D.kt',
+      [
+        'package a',
+        'class C {',
+        '  /** A fun interface for callbacks. */',
+        '  fun label(): String = "a fun interface"',
+        '}',
+      ].join('\n'),
+    );
+    expect(f.functions[0].documentation).toBe('A fun interface for callbacks.');
+    expect(f.functions[0].sourceCode).toContain('"a fun interface"');
+  });
+
   it('ANTI: a local function and one inside a lambda emit no FunctionNode', async () => {
     const f = await facts(
       'a/L.kt',
