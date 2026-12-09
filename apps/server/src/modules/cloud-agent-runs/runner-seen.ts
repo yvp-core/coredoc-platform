@@ -1,8 +1,9 @@
-import type {
-  RunnerStartupProblem,
-  RunnerStartupProblemCode,
-  RunnerVersions,
-  SubscriptionKeyStatus,
+import {
+  MAX_MODEL_WINDOWS,
+  type RunnerStartupProblem,
+  type RunnerStartupProblemCode,
+  type RunnerVersions,
+  type SubscriptionKeyStatus,
 } from '@coredoc/core/agent-runner';
 import { redactSecrets } from '@coredoc/core/utils';
 import type { PrismaService } from '../../database/prisma.service.js';
@@ -98,6 +99,11 @@ export function mergeKeyStatuses(
     const known = stored.find((candidate) => candidate.label === key.label);
     const [newer, older] = known && time(known.checkedAt) > time(key.checkedAt) ? [known, key] : [key, known];
 
+    // By name, as with the two windows: a model the newer side has not read keeps the other's reading.
+    const models = [
+      ...new Map([...(older?.models ?? []), ...(newer.models ?? [])].map((model) => [model.name, model])).values(),
+    ].slice(0, MAX_MODEL_WINDOWS);
+
     const [reportedLimit, knownLimit] = [ahead(key), ahead(known)];
     const knownSeen = time(known?.limitSeenAt ?? known?.checkedAt);
     const reportedSeen = Math.max(time(key.checkedAt), reportedLimit ? time(exhaustedSince) : 0);
@@ -106,6 +112,7 @@ export function mergeKeyStatuses(
       ...key,
       fiveHour: newer.fiveHour ?? older?.fiveHour ?? null,
       sevenDay: newer.sevenDay ?? older?.sevenDay ?? null,
+      ...(models.length > 0 ? { models } : {}),
       checkedAt: newer.checkedAt,
       exhaustedUntil:
         reportedSeen > knownSeen

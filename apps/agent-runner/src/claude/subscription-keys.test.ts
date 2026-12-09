@@ -27,17 +27,17 @@ describe('usageLimitReached', () => {
   });
 });
 
-describe('SubscriptionKeys', () => {
-  const HOUR = 3_600_000;
-  const keys = (now: () => number) =>
-    new SubscriptionKeys(
-      [
-        { label: 'a', token: 'tok-a' },
-        { label: 'b', token: 'tok-b' },
-      ],
-      now,
-    );
+const HOUR = 3_600_000;
+const keys = (now: () => number) =>
+  new SubscriptionKeys(
+    [
+      { label: 'a', token: 'tok-a' },
+      { label: 'b', token: 'tok-b' },
+    ],
+    now,
+  );
 
+describe('SubscriptionKeys', () => {
   it('uses the first key until it is exhausted, and returns to it once its limit resets', () => {
     let now = 1_000_000;
     const pool = keys(() => now);
@@ -113,7 +113,103 @@ describe('SubscriptionKeys', () => {
   });
 });
 
+describe('a model’s own limit', () => {
+  const FABLE = 'claude-fable-5-2';
+  const OPUS = 'claude-opus-5-5';
+
+  it('sets the key aside for the refused model only, until that model’s window resets', () => {
+    let now = 1_000_000;
+    const pool = keys(() => now);
+    pool.markExhausted('a', now + 90 * HOUR, "You've hit your Fable limit · resets Dec 13, 8am (UTC).", FABLE);
+
+    expect(pool.current(FABLE)?.label).toBe('b');
+    expect(pool.current(OPUS)?.label).toBe('a');
+    expect(pool.report()[0]).toMatchObject({
+      exhaustedUntil: null,
+      models: [{ name: 'Fable', utilization: 100, resetsAt: new Date(now + 90 * HOUR).toISOString() }],
+    });
+
+    pool.markExhausted('b', null, "You've hit your Fable limit", FABLE);
+    expect(pool.current(FABLE)).toBeNull();
+    // The second gave no reset time: an hour, as for a whole key.
+    expect(pool.nextResetAt(FABLE)).toEqual(new Date(now + HOUR));
+    expect(pool.nextResetAt(OPUS)).toBeNull();
+
+    now += 91 * HOUR;
+    expect(pool.current(FABLE)?.label).toBe('a');
+  });
+
+  it('sets the whole key aside when the refusal names something other than the session’s model', () => {
+    const pool = keys(() => 1_000_000);
+    pool.markExhausted('a', null, "You've hit your Opus limit", FABLE);
+
+    expect(pool.current(FABLE)?.label).toBe('b');
+    expect(pool.current(OPUS)?.label).toBe('b');
+  });
+
+  it('reads every window of the event with its figure, and a refused one as full', () => {
+    const pool = keys(() => 1_000_000);
+    // As Claude Code 2.1.340 sends it for a Fable session.
+    const info = {
+      status: 'allowed',
+      rateLimitType: 'five_hour',
+      resetsAt: 1_796_829_000,
+      unifiedWindows: {
+        five_hour: { utilization: 0.5, resetsAt: 1_796_829_000, status: 'allowed' },
+        seven_day: { utilization: 0.53, resetsAt: 1_797_055_200, status: 'allowed' },
+        seven_day_overage_included: { resetsAt: 1_797_055_200, status: 'rejected' },
+      },
+    } as const;
+    pool.recordRateLimit('a', info, FABLE);
+
+    expect(pool.report()[0]).toMatchObject({
+      fiveHour: { utilization: 50, resetsAt: new Date(1_796_829_000_000).toISOString() },
+      sevenDay: { utilization: 53 },
+      models: [{ name: 'Fable', utilization: 100, resetsAt: new Date(1_797_055_200_000).toISOString() }],
+    });
+    expect(pool.current(FABLE)?.label).toBe('b');
+  });
+
+  it('records a session or weekly refusal in the plan’s own window', () => {
+    const pool = keys(() => 1_000_000);
+    pool.markExhausted('a', null, "You've hit your session limit");
+    pool.markExhausted('b', null, "You've reached your weekly limit");
+
+    expect(pool.report()).toMatchObject([
+      { fiveHour: { utilization: 100 }, sevenDay: null, models: [] },
+      { fiveHour: null, sevenDay: { utilization: 100 }, models: [] },
+    ]);
+  });
+
+  it('names a warning’s window by the event, else by the session’s model', () => {
+    const pool = keys(() => 1_000_000);
+    pool.recordRateLimit('a', { status: 'allowed_warning', rateLimitType: 'seven_day_opus', utilization: 0.8 });
+    pool.recordRateLimit(
+      'a',
+      { status: 'allowed_warning', rateLimitType: 'seven_day_overage_included', utilization: 0.9 },
+      'claude-fable-5-2',
+    );
+
+    expect(pool.report()[0]?.models).toEqual([
+      { name: 'Opus', utilization: 80, resetsAt: null },
+      { name: 'Fable', utilization: 90, resetsAt: null },
+    ]);
+  });
+});
+
 describe('planUsageOf', () => {
+  it('keeps each model’s window under the name the plan gives it', () => {
+    expect(
+      planUsageOf({
+        rate_limits: { model_scoped: [{ display_name: 'Fable', utilization: 63, resets_at: '2026-12-13T08:00:00Z' }] },
+      }),
+    ).toEqual({
+      fiveHour: null,
+      sevenDay: null,
+      models: [{ name: 'Fable', utilization: 63, resetsAt: '2026-12-13T08:00:00.000Z' }],
+    });
+  });
+
   it('keeps the five-hour and seven-day windows, and is null without plan limits', () => {
     expect(
       planUsageOf({

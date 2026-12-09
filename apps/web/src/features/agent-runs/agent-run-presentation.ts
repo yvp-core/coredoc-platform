@@ -220,6 +220,7 @@ export function subscriptionKeyText(key: SubscriptionKeyStatus, now: Date = new 
     state,
     usageWindowText('5 h', key.fiveHour, now),
     usageWindowText('week', key.sevenDay, now),
+    ...(key.models ?? []).map((model) => usageWindowText(model.name, model, now)),
     key.checkedAt ? `read ${formatRelativeTime(key.checkedAt, now)}` : 'not read yet',
   ].join(' · ');
 }
