@@ -14,7 +14,7 @@ import {
 import { GITHUB_ATTEMPTS, TurnFailure } from '../turn-failure.js';
 import { type Git, GitError } from './git.js';
 import { blocksPush, describeBlock, REMOTE_MOVED_REASONS, type SecretScanner } from './secret-scan.js';
-import { stageChanges } from './staging.js';
+import { isWritablePath, stageChanges } from './staging.js';
 
 export interface Clone {
   repository: AssignedRepository;
@@ -23,6 +23,8 @@ export interface Clone {
   baseBranch: string;
   /** The run branch's head on the remote at turn start; this run's own (reserved) branch. */
   remoteRunHead: string | null;
+  /** The base branch's head at clone time, when the run branch was not on the remote. A commit, not a ref the session could move. */
+  baseHead: string | null;
   /** A commit of this turn is not on the remote yet: the next publish pushes it even with a clean work tree. */
   unpushed?: boolean;
   /** The clone's git config as the runner wrote it, restored before any git after the session. */
@@ -82,12 +84,19 @@ export interface TurnGitOptions {
   reserveBranch: (repository: string) => Promise<void>;
   /** True once the server said stop or the lease was lost: nothing more is pushed. */
   stopped: () => boolean;
+  /** The workflow's `writePaths`: nothing outside them is pushed. */
+  writePaths?: string[];
   retryDelay?: RetryDelay;
 }
 
 export function cloneDirName(key: string): string {
   return key.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '_');
 }
+
+/** The server takes at most this many withheld paths of a repository. */
+const MAX_WITHHELD_PATHS = 500;
+/** Paths outside the write paths named in one finding. */
+const MAX_FINDING_PATHS = 20;
 
 export class TurnGit {
   private readonly retryDelay: RetryDelay;
@@ -127,12 +136,14 @@ export class TurnGit {
           `The branch ${branch} already exists in ${repository.key}, and this run did not create it.`,
         );
       }
+      let baseHead: string | null = null;
       if (!remoteRunHead) {
         const base = await git.run(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${baseBranch}^{commit}`], {
           cwd: dir,
           allowFailure: true,
         });
-        if (!base.stdout.trim()) {
+        baseHead = base.stdout.trim() || null;
+        if (!baseHead) {
           throw new TurnFailure(
             RunFailureCode.GithubError,
             `The base branch ${baseBranch} does not exist in ${repository.key}.`,
@@ -151,6 +162,7 @@ export class TurnGit {
         dir,
         baseBranch,
         remoteRunHead,
+        baseHead,
         configTemplate: configTemplate(fresh, repository.cloneUrl),
       });
     }
@@ -159,10 +171,12 @@ export class TurnGit {
 
   /**
    * Pushes only when no clone blocks. A blocked attempt leaves the work trees as the agent left them,
-   * with no commit, so the session can fix them and this can run again.
+   * with no commit of the runner's, so the session can fix them and this can run again. With write
+   * paths, a change outside them in what would be pushed blocks too: staging withholds such edits, so
+   * one can only come from a commit or an index entry the session made itself.
    */
   async publish(clones: Clone[], title: string | null = null): Promise<PublishOutcome> {
-    const { git, scanner } = this.options;
+    const { git, scanner, writePaths } = this.options;
     const message = join(this.options.tmp, 'commit-message.txt');
     const subject = title
       ? commitSubject(this.options.issueKey, title)
@@ -176,12 +190,12 @@ export class TurnGit {
 
     for (const clone of clones) {
       const { dir, repository } = clone;
-      const stage = await stageChanges(git, dir);
+      const stage = await stageChanges(git, dir, writePaths);
       const before = await git.output(['rev-parse', 'HEAD'], dir);
       const report: RepositoryReport = {
         key: repository.key,
         pushedHead: clone.remoteRunHead,
-        withheldPaths: stage.withheld,
+        withheldPaths: stage.withheld.slice(0, MAX_WITHHELD_PATHS),
         workflowDiff: stage.workflowPaths.length ? await this.workflowDiff(clone, stage.workflowPaths, message) : null,
         binaryPaths: [],
       };
@@ -196,6 +210,22 @@ export class TurnGit {
         }
         await git.run(['commit', '--quiet', '--no-verify', '--file', message], { cwd: dir });
         clone.unpushed = true;
+      }
+      if (writePaths) {
+        // Also with nothing to push now: a commit left here would go out with the next one.
+        const changed = await git.run(
+          ['diff', '--name-only', '-z', '--no-renames', (clone.remoteRunHead ?? clone.baseHead)!, 'HEAD'],
+          { cwd: dir },
+        );
+        const outside = changed.stdout.split('\0').filter((path) => path && !isWritablePath(path, writePaths));
+        if (outside.length > 0) {
+          const more = outside.length - MAX_FINDING_PATHS;
+          const named = `${outside.slice(0, MAX_FINDING_PATHS).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+          findings.push(
+            `${repository.key}: this workflow may only change ${writePaths.join(', ')}, but a commit or staged change of yours in the clone changes ${named}. Undo that commit (keep its allowed changes in the work tree) and never commit or stage yourself.`,
+          );
+          continue;
+        }
       }
       // Also a commit that an earlier publish of this turn made and could not push.
       if (!clone.unpushed) continue;

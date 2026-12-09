@@ -11,6 +11,7 @@ import {
   resolveManifest,
   type TurnAssignment,
   TurnKind,
+  workflowShape,
 } from '@coredoc/core/agent-runner';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeExecutor, type QueryFn } from './claude/claude-executor.js';
@@ -589,6 +590,211 @@ describe('implement turns in the runner loop', () => {
       github.add('example-org', 'billing-api');
       return { bare, repo: repository(bare, github, 'billing-api') };
     }
+  });
+
+  describe('a workflow with write paths', () => {
+    const SKILL = 'coredoc-workflows:implement';
+    const put = async (clone: string, path: string, content: string) => {
+      await mkdir(join(clone, path, '..'), { recursive: true });
+      await writeFile(join(clone, path), content);
+    };
+
+    async function limited(writePaths: string[], overrides: Partial<AssignedRepository> = {}) {
+      const bare = await bareRemote(root, 'orders-api', {
+        'src/orders.ts': 'export const orders = [];\n',
+        'docs/old.md': 'old\n',
+      });
+      github.add('example-org', 'orders-api');
+      const manifest = resolveManifest(
+        JSON.stringify({
+          version: 2,
+          workflows: {
+            e2e: {
+              title: 'End-to-end tests',
+              repositories: 'write',
+              delivery: 'pull-request',
+              plugins: [{ path: plugin.path }],
+              phases: [
+                { id: 'scope', gate: 'acceptance', entrySkill: 'coredoc-workflows:scope' },
+                { id: 'implement', gate: 'none', entrySkill: SKILL },
+              ],
+              writePaths,
+            },
+          },
+        }),
+        plugin.path,
+      );
+      const turn = implementAssignment([repository(bare, github, 'orders-api', overrides)], {
+        workflow: workflowShape(manifest.workflows[0]!),
+      });
+      const run = (steps: SessionStep[]) => runTurn(turn, steps, 60_000, undefined, manifest);
+      return { bare, run };
+    }
+
+    it('pushes only changes under them and withholds every other new, changed or deleted path', async () => {
+      const { bare, run } = await limited(['e2e/', 'fixtures', '.github']);
+      const { done } = run([
+        {
+          skills: [SKILL],
+          act: async (cwd) => {
+            const clone = join(cwd, 'orders-api');
+            await put(clone, 'e2e/orders.spec.ts', 'test("orders", () => {});\n');
+            // A file named exactly as an entry is that entry; a longer name beside one is not under it.
+            await put(clone, 'fixtures', 'orders\n');
+            await put(clone, 'e2e-other/x.ts', 'export {};\n');
+            await put(clone, 'src/new.ts', 'export {};\n');
+            await put(clone, 'src/orders.ts', 'export const orders = [1];\n');
+            await rm(join(clone, 'docs/old.md'));
+            await put(clone, '.github/CODEOWNERS', '* @example-org/qa\n');
+            await put(clone, '.github/workflows/ci.yml', 'name: ci\non: push\n');
+          },
+          submit: RESULT,
+        },
+      ]);
+      await expect(done).resolves.toBe('completed');
+
+      expect(remoteFiles(bare, BRANCH)).toEqual([
+        '.github/CODEOWNERS',
+        'README.md',
+        'docs/old.md',
+        'e2e/orders.spec.ts',
+        'fixtures',
+        'src/orders.ts',
+      ]);
+      expect(git(bare, 'show', `${BRANCH}:src/orders.ts`)).toBe('export const orders = [];');
+      const [report] = api.completions[0]!.body.repositories!;
+      expect(report!.withheldPaths).toEqual([
+        '.github/workflows/ci.yml',
+        'docs/old.md',
+        'e2e-other/x.ts',
+        'src/new.ts',
+        'src/orders.ts',
+      ]);
+      expect(report!.workflowDiff).toMatchObject({ paths: ['.github/workflows/ci.yml'] });
+    });
+
+    const commitInSession = async (cwd: string, files: Record<string, string>) => {
+      const clone = join(cwd, 'orders-api');
+      for (const [path, content] of Object.entries(files)) await put(clone, path, content);
+      git(clone, 'add', '-A');
+      git(clone, 'commit', '--quiet', '-m', 'the session committed this itself');
+    };
+    const outside = {
+      'e2e/orders.spec.ts': 'test("orders", () => {});\n',
+      'src/orders.ts': 'export const orders = [1];\n',
+    };
+
+    it('a commit the session made with a change outside them blocks the push until it is undone', async () => {
+      const { bare, run } = await limited(['e2e']);
+      const { done, seen } = run([
+        { skills: [SKILL], act: (cwd) => commitInSession(cwd, outside), submit: RESULT },
+        {
+          act: async (cwd) => {
+            expect(remoteHead(bare, BRANCH)).toBeNull();
+            const clone = join(cwd, 'orders-api');
+            // Left as the session left it: its commit and its files.
+            expect(git(clone, 'log', '-1', '--format=%s')).toBe('the session committed this itself');
+            git(clone, 'reset', '--quiet', '--mixed', 'HEAD~1');
+          },
+        },
+      ]);
+      await expect(done).resolves.toBe('completed');
+
+      expect(seen).toHaveLength(2);
+      expect(seen[1]!.prompt).toContain('orders-api: this workflow may only change e2e, but');
+      expect(seen[1]!.prompt).toContain('changes src/orders.ts.');
+      expect(git(bare, 'rev-list', '--count', `main..${BRANCH}`)).toBe('1');
+      expect(git(bare, 'diff', '--name-only', 'main', BRANCH)).toBe('e2e/orders.spec.ts');
+      expect(api.completions[0]!.body.repositories![0]!.withheldPaths).toEqual(['src/orders.ts']);
+    });
+
+    it('such a commit left in place fails the run and pushes nothing, also when the turn changed more', async () => {
+      const { bare, run } = await limited(['e2e']);
+      const { done } = run([
+        {
+          skills: [SKILL],
+          act: async (cwd) => {
+            await commitInSession(cwd, outside);
+            await put(join(cwd, 'orders-api'), 'e2e/more.spec.ts', 'test("more", () => {});\n');
+          },
+          submit: RESULT,
+        },
+        {},
+      ]);
+      await expect(done).resolves.toBe('completed');
+
+      expect(remoteHead(bare, BRANCH)).toBeNull();
+      expect(api.reservations).toEqual([]);
+      const { outcome } = api.completions[0]!.body;
+      expect(outcome).toMatchObject({ kind: 'failed', code: RunFailureCode.SecretScanBlocked });
+      expect(JSON.stringify(outcome)).toContain('changes src/orders.ts.');
+    });
+
+    it('a path the session staged itself is not pushed with the turn’s commit', async () => {
+      const { bare, run } = await limited(['e2e']);
+      const { done } = run([
+        {
+          skills: [SKILL],
+          act: async (cwd) => {
+            const clone = join(cwd, 'orders-api');
+            await put(clone, 'e2e/orders.spec.ts', 'test("orders", () => {});\n');
+            await put(clone, 'src/new.ts', 'export {};\n');
+            git(clone, 'add', 'src/new.ts');
+          },
+          submit: RESULT,
+        },
+        {},
+      ]);
+      await expect(done).resolves.toBe('completed');
+      expect(git(bare, 'diff', '--name-only', 'main', BRANCH)).toBe('e2e/orders.spec.ts');
+    });
+
+    it('a commit the session made inside them goes out with the turn’s commit, as without write paths', async () => {
+      const { bare, run } = await limited(['e2e']);
+      const { done } = run([
+        {
+          skills: [SKILL],
+          act: async (cwd) => {
+            await commitInSession(cwd, { 'e2e/orders.spec.ts': 'test("orders", () => {});\n' });
+            await put(join(cwd, 'orders-api'), 'e2e/more.spec.ts', 'test("more", () => {});\n');
+          },
+          submit: RESULT,
+        },
+      ]);
+      await expect(done).resolves.toBe('completed');
+      expect(git(bare, 'rev-list', '--count', `main..${BRANCH}`)).toBe('2');
+    });
+
+    it('such a commit with nothing else changed is not pushed, as without write paths', async () => {
+      const { bare, run } = await limited(['e2e']);
+      const { done, seen } = run([
+        {
+          skills: [SKILL],
+          act: (cwd) => commitInSession(cwd, { 'e2e/orders.spec.ts': 'test("orders", () => {});\n' }),
+          submit: RESULT,
+        },
+      ]);
+      await expect(done).resolves.toBe('completed');
+      expect(seen).toHaveLength(1);
+      expect(remoteHead(bare, BRANCH)).toBeNull();
+      expect(api.completions[0]!.body.outcome).toEqual({ kind: 'ended' });
+    });
+
+    it('a continued run is not blocked by what its run branch already holds outside them', async () => {
+      const { bare, run } = await limited(['e2e'], { branchCreated: true });
+      await pushAsPerson(bare, BRANCH, 'outside.ts', 'export {};\n');
+      const { done, seen } = run([
+        {
+          skills: [SKILL],
+          act: (cwd) => put(join(cwd, 'orders-api'), 'e2e/a.spec.ts', 'test("a", () => {});\n'),
+          submit: RESULT,
+        },
+      ]);
+      await expect(done).resolves.toBe('completed');
+      expect(seen).toHaveLength(1);
+      expect(remoteFiles(bare, BRANCH)).toEqual(expect.arrayContaining(['e2e/a.spec.ts', 'outside.ts']));
+      expect(git(bare, 'rev-list', '--count', `main..${BRANCH}`)).toBe('2');
+    });
   });
 
   describe('the secret scan', () => {

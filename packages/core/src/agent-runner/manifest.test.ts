@@ -229,6 +229,41 @@ describe('resolveManifest', () => {
     );
   });
 
+  it('keeps `writePaths` without their trailing slash, for the runner only', () => {
+    const writing = { ...review, repositories: 'write', writePaths: ['e2e/', 'docs/qa', '.github'] };
+    const [workflow] = resolveManifest(v2({ x: writing }), DEFAULT_PLUGIN).workflows;
+    expect(workflow!.writePaths).toEqual(['e2e', 'docs/qa', '.github']);
+    expect(workflowShape(workflow!)).not.toHaveProperty('writePaths');
+  });
+
+  it.each([
+    ['absolute', '/e2e'],
+    ['leaving the repository', 'e2e/../src'],
+    ['the repository itself', '.'],
+    ['empty', ''],
+    ['only a slash', '/'],
+    ['with an empty part', 'e2e//specs'],
+    ['with a backslash', 'e2e\\specs'],
+    ['with a NUL', 'e2e\0'],
+    ['over 200 characters', 'e'.repeat(201)],
+  ])('refuses a write path that is %s', (_kind, path) => {
+    const writing = { ...review, repositories: 'write', writePaths: ['e2e', path] };
+    expect(() => resolveManifest(v2({ x: writing }), DEFAULT_PLUGIN)).toThrow('The runner manifest is invalid');
+  });
+
+  it('refuses `writePaths` that are empty, more than 16, or on a workflow without repositories', () => {
+    const writing = { ...review, repositories: 'write' };
+    const many = Array.from({ length: 17 }, (_, index) => `e2e/${index}`);
+    for (const writePaths of [[], many]) {
+      expect(() => resolveManifest(v2({ x: { ...writing, writePaths } }), DEFAULT_PLUGIN)).toThrow(
+        'The runner manifest is invalid',
+      );
+    }
+    expect(() => resolveManifest(v2({ x: { ...review, writePaths: ['e2e'] } }), DEFAULT_PLUGIN)).toThrow(
+      'x: writePaths needs repositories "write"',
+    );
+  });
+
   it('refuses `issue: false` without an input, with intent write, and any other value of `issue`', () => {
     expect(() => resolveManifest(v2({ x: { ...review, issue: false } }), DEFAULT_PLUGIN)).toThrow(
       'x: a workflow that needs no issue must take an input',
