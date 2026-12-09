@@ -45,6 +45,7 @@ import { RunConversation } from '@/features/agent-runs/RunConversation';
 import { askForRunNotifications } from '@/features/agent-runs/RunNotifications';
 import { ArtifactCards, ChangeCard, StageRail } from '@/features/agent-runs/RunRail';
 import type { AgentRun, AgentRunDetail } from '@/features/agent-runs/types';
+import { useStickToBottom } from '@/features/agent-runs/use-stick-to-bottom';
 import { hasAdminAccess } from '@/lib/roles';
 
 import { findWorkspace } from './workspace';
@@ -347,6 +348,9 @@ function RunPage({
     shownStatus.current = run.status;
   }, [run.status, refetch]);
 
+  // The workspace shell's <main> is what scrolls.
+  const page = useStickToBottom<HTMLDivElement>(true, (node) => node.closest('main'));
+
   const now = new Date();
   const events = timeline.data ?? [];
   const turns = activity.data?.turns ?? [];
@@ -391,7 +395,7 @@ function RunPage({
           </>
         }
       />
-      <div className="grid items-start gap-5 md:grid-cols-[260px_minmax(0,1fr)]">
+      <div ref={page} className="grid items-start gap-5 md:grid-cols-[260px_minmax(0,1fr)]">
         <aside className="flex flex-col gap-3 md:sticky md:top-3">
           <StageRail
             stages={stages}
