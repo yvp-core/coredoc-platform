@@ -414,6 +414,27 @@ describe('IntentHandoffProcessor — mapping on a graph plane without versions',
   };
   const repo = { repoKey: 'hash', productionBranch: 'main', intentReleaseTrigger: 'merge' };
 
+  it('commits nothing when another writer took the lease while the mapping was read', async () => {
+    const prisma = mockPrisma({ intentEnabled: true, intentReleaseTrigger: 'merge' });
+    const applyPrepared = vi.fn().mockResolvedValue([]);
+    const update = vi.fn();
+    Object.assign(prisma, {
+      $transaction: (work: (tx: unknown) => unknown) =>
+        work({ $queryRaw: vi.fn(), intentHandoff: { findFirst: async () => row, update } }),
+    });
+    const { processor } = build(prisma);
+    Object.assign(processor, { anchors: { prepare: async () => [], applyPrepared } });
+    const snapshot = { repoKey: 'api', branch: 'main', graphVersionId: null, graphCommit: 'd'.repeat(40) };
+
+    const map = (processor as unknown as { map: (...args: unknown[]) => Promise<void> }).map.bind(processor);
+    await expect(map(row, snapshot, async () => false)).rejects.toThrow('graph_write_lease_lost');
+    expect(applyPrepared).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+
+    await map(row, snapshot, async () => true);
+    expect(applyPrepared).toHaveBeenCalled();
+  });
+
   async function run(workspace: { graphBackend: string; activeGraphVersionId: string | null }, leaseBusy = false) {
     const prisma = mockPrisma({ intentEnabled: true, intentReleaseTrigger: 'merge', ...workspace } as never);
     prisma.intentHandoff.findFirst.mockResolvedValue(row);
@@ -438,12 +459,11 @@ describe('IntentHandoffProcessor — mapping on a graph plane without versions',
 
   it('maps against the parsed commit, under the graph-write lease, when the legacy plane has no graph version', async () => {
     const { map, leases } = await run({ graphBackend: 'turso', activeGraphVersionId: null });
-    expect(map).toHaveBeenCalledWith(row, {
-      repoKey: 'api',
-      branch: 'main',
-      graphVersionId: null,
-      graphCommit: 'd'.repeat(40),
-    });
+    expect(map).toHaveBeenCalledWith(
+      row,
+      { repoKey: 'api', branch: 'main', graphVersionId: null, graphCommit: 'd'.repeat(40) },
+      expect.any(Function),
+    );
     const acquired = (leases.acquireGraphWrite as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]!;
     const released = (leases.releaseGraphWrite as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]!;
     expect(acquired).toBeLessThan(map.mock.invocationCallOrder[0]!);

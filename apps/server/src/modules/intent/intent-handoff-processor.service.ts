@@ -140,7 +140,10 @@ export class IntentHandoffProcessor {
             await this.mappingStatus(row, 'pending', 'graph_write_in_progress');
           } else if (!snapshot || !(await this.github.includes(source, pr.merge_commit_sha, snapshot.graphCommit))) {
             await this.mappingStatus(row, 'pending', 'snapshot_does_not_include_merge');
-          } else await this.map(row, snapshot);
+          } else {
+            const held = lease;
+            await this.map(row, snapshot, held ? () => this.leases.renewGraphWrite(workspaceId, held) : undefined);
+          }
         } catch (error) {
           const reason = sourceAttentionReason(error);
           await this.mappingStatus(
@@ -362,7 +365,13 @@ export class IntentHandoffProcessor {
     });
   }
 
-  private async map(row: IntentHandoff, snapshot: HandoffSnapshot) {
+  /**
+   * `leaseHeld` fences the write on a plane without versions: it renews the graph-write lease and
+   * answers false when another writer took it since the reads began. Checked inside the
+   * transaction, whose 3 s bound is far inside the renewed lease, so nothing prepared from a graph
+   * that a push has since rewritten is committed.
+   */
+  private async map(row: IntentHandoff, snapshot: HandoffSnapshot, leaseHeld?: () => Promise<boolean>) {
     const payload = handoffPayload(row);
     const done = new Set(
       handoffResults(row)
@@ -378,6 +387,7 @@ export class IntentHandoffProcessor {
       async (tx) => {
         const current = await lockHandoff(tx, row.workspaceId, row.id, row.version);
         if (finished.has(current.mappingState)) return;
+        if (leaseHeld && !(await leaseHeld())) throw new Error('graph_write_lease_lost');
         const currentDone = handoffResults(current).filter((r) => r.outcome !== 'unresolved');
         const results = [
           ...currentDone,
