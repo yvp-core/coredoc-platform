@@ -90,9 +90,18 @@ export interface KotlinFile {
   root: TsNode;
 }
 
+/**
+ * The source as the bundled grammar can read it. The grammar predates `fun interface`
+ * (Kotlin 1.4) and emits an ERROR that swallows the rest of the file, so the `fun` is blanked
+ * with same-length whitespace: every offset stays exact and the declaration reads as an interface.
+ */
+export function kotlinGrammarSource(source: string): string {
+  return source.replace(/\bfun(?=\s+interface\b)/g, '   ');
+}
+
 /** Parse one file's source into a `KotlinFile`. */
 export async function toKotlinFile(relPath: string, source: string): Promise<KotlinFile> {
-  return { relPath, source, root: await parseSource('kotlin', source) };
+  return { relPath, source, root: await parseSource('kotlin', kotlinGrammarSource(source)) };
 }
 
 /** A type declaration in the FQCN index. */

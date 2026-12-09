@@ -128,6 +128,7 @@ describe('mini-android fixture — packages, files and declarations', () => {
       'Watcher',
       'Idle',
       'ThingView',
+      'Callback',
       'Repo',
       'RepoImpl',
       'RepoAlt',
@@ -150,6 +151,7 @@ describe('mini-android fixture — packages, files and declarations', () => {
     expect(repo.classes.map((c) => c.name)).not.toContain('Companion');
     expect(repo.classes.some((c) => c.name.endsWith('Kt'))).toBe(false);
     expect(repo.interfaces.map((i) => [i.name, i.id])).toEqual([
+      ['Callback', idGen.interfaceId(`${DATA}/Callback.kt`, 'Callback')],
       ['Repo', idGen.interfaceId(`${DATA}/Contracts.kt`, 'Repo')],
       ['Clock', idGen.interfaceId(`${DATA}/Contracts.kt`, 'Clock')],
       ['OtherApi', idGen.interfaceId(`${DATA}/OtherApi.kt`, 'OtherApi')],
@@ -162,17 +164,15 @@ describe('mini-android fixture — packages, files and declarations', () => {
     );
   });
 
-  it('names an extension function by its receiver, collapses an overload pair and keeps the fun-interface file honest', () => {
+  it('names an extension function by its receiver, collapses an overload pair and reads a fun interface whole', () => {
     expect(repo.functions.find((f) => f.name === 'ThingRow.describe')?.id).toBe(
       idGen.functionId(`${DATA}/ThingRepo.kt`, 'ThingRow.describe'),
     );
     // ANTI (AC-3, overloads): two `format` declarations, ONE node — the first in source order.
     expect(repo.functions.filter((f) => f.name === 'format')).toHaveLength(1);
-    // ANTI (AC-3 j): the `fun interface` file emits its other declaration and NOT the member.
+    // (AC-3 j): the `fun interface` member is a METHOD of the interface, beside the file's function.
     const callbackFns = repo.functions.filter((f) => f.fileId === idGen.fileId(`${DATA}/Callback.kt`));
-    expect(callbackFns.map((f) => f.name)).toEqual(['noop']);
-    // ANTI (AC-3 p): a function inside a lambda is not a FunctionNode.
-    expect(repo.functions.map((f) => f.name)).not.toContain('onDone');
+    expect(callbackFns.map((f) => `${f.kind}:${f.name}`)).toEqual(['method:onDone', 'function:noop']);
   });
 });
 
@@ -358,13 +358,12 @@ describe('mini-android fixture — the assembled ParsedRepo', () => {
     });
   });
 
-  it('reports honest counters, including the one file this grammar cannot parse', () => {
+  it('reports honest counters', () => {
     expect(repo.stats.kotlin).toEqual({
       filesParsed: 17,
-      // `Callback.kt`: the bundled grammar does not accept `fun interface`, so its tree carries
-      // an ERROR node. Everything OUTSIDE that subtree survives (`noop` is emitted above), and
-      // the counter is the honest record of it rather than a silent zero.
-      filesWithSyntaxErrors: 1,
+      // `Callback.kt` holds a `fun interface`, which the bundled grammar only reads through
+      // `kotlinGrammarSource`: a non-zero count here means that rewrite stopped applying.
+      filesWithSyntaxErrors: 0,
       // One SITE per source CALL, not one per `call_expression` and not one per OFFSET. The
       // grammar gives `f(a) { … }` an outer and an inner node at the same offset — one call,
       // counted once — but it also nests `a.b().c()` at one offset, where each hop is its own

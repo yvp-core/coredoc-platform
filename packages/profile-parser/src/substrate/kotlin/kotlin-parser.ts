@@ -28,7 +28,12 @@ import { type SourceFileScope, applySourceFileScope } from '../source-file-scope
 import { resolveKotlinCalls } from './kotlin-callgraph.js';
 import { extractKotlinComponents } from './kotlin-components.js';
 import { extractKotlinDbOps } from './kotlin-dbops.js';
-import { type KotlinFile, type KotlinFileFacts, extractKotlinFileFacts } from './kotlin-declarations.js';
+import {
+  type KotlinFile,
+  type KotlinFileFacts,
+  extractKotlinFileFacts,
+  kotlinGrammarSource,
+} from './kotlin-declarations.js';
 import { extractKotlinEgress } from './kotlin-egress.js';
 import { extractKotlinEntities } from './kotlin-entities.js';
 import { extractKotlinEntrypoints, resolveAndroidBases } from './kotlin-entrypoints.js';
@@ -150,6 +155,7 @@ export const kotlinSubstrate: Substrate<KotlinProfile, KotlinFile> = {
   language: 'kotlin',
   parserVersion: '1.1.1-kotlin',
   grammar: 'kotlin',
+  grammarSource: kotlinGrammarSource,
   scope: (profile, root) =>
     discoverKotlinFileScope(root, profile.substrate.include ?? [], profile.substrate.exclude ?? []),
 
