@@ -21,24 +21,25 @@ function escapeAgentMarkdown(text: string): string {
   return text.replace(/\\/g, '\\\\').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/!\[/g, '\\![');
 }
 
-function neutraliseIssueKeys(text: string, ownIssueKey: string): string {
+function neutraliseIssueKeys(text: string, ownIssueKey: string | null): string {
   return text.replace(ISSUE_KEY, (key, project: string, number: string) =>
     key === ownIssueKey ? key : `${project}${NON_BREAKING_HYPHEN}${number}`,
   );
 }
 
 /** Every agent-written part of a title or body goes through this; the server's own template does not. */
-export function sanitiseAgentText(text: string, ownIssueKey: string): string {
+export function sanitiseAgentText(text: string, ownIssueKey: string | null): string {
   return neutraliseIssueKeys(escapeAgentMarkdown(text), ownIssueKey);
 }
 
 /** Backticks would end the code span and line breaks the paragraph, so both are replaced. */
-function codePath(path: string, ownIssueKey: string): string {
+function codePath(path: string, ownIssueKey: string | null): string {
   return `\`${neutraliseIssueKeys(path.replace(/[`\r\n]/g, ' '), ownIssueKey)}\``;
 }
 
 export interface PullRequestBodyInput {
-  issueKey: string;
+  issueKey: string | null;
+  /** Never blank when there is no issue key: it is then the whole title. */
   specTitle: string;
   repository: string;
   summary: string | null;
@@ -113,7 +114,7 @@ export function assemblePullRequest(input: PullRequestBodyInput): { title: strin
   }
   if (truncated) main += TRUNCATION_NOTE;
   return {
-    title: bareTitle ? `${input.issueKey}: ${bareTitle}` : input.issueKey,
+    title: input.issueKey === null ? bareTitle : bareTitle ? `${input.issueKey}: ${bareTitle}` : input.issueKey,
     body: `${main}\n\n${footer}`,
   };
 }

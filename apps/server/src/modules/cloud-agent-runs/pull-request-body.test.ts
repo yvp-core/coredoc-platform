@@ -93,6 +93,15 @@ describe('assemblePullRequest', () => {
     expect(assemblePullRequest(input({ specTitle })).title).toBe(title);
   });
 
+  it('without an issue key, titles the pull request with the title alone and treats every key in it as foreign', () => {
+    const { title, body } = assemblePullRequest(
+      input({ issueKey: null, specTitle: ' PROJ-12: Order exports ', summary: 'As OPS-7 asked.' }),
+    );
+    expect(title).toBe(`PROJ${NB}12: Order exports`);
+    expect(body).toContain(`As OPS${NB}7 asked.`);
+    expect(`${title}\n${body}`).not.toContain('null');
+  });
+
   it('carries the summary, the merge order and the run link; no spec text', () => {
     const { body } = assemblePullRequest(input());
     expect(body).toContain('Adds the CSV export endpoint.');

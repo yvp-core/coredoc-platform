@@ -400,11 +400,19 @@ export function implementPrompt(
         ]),
     'Never write the specification into a repository. Never commit, push or open pull requests: the runner commits and pushes after your turn.',
     `If the change needs a repository that is not listed here, ask for it with ${REQUEST_REPO_TOOL} instead of working around it.`,
-    `End with ${SUBMIT_RESULT_TOOL}, listing any repository you could not build or test in the runner and why. When you stop short of the specification, submit status partial or blocked with every unmet acceptance criterion.`,
+    `End with ${SUBMIT_RESULT_TOOL}, listing any repository you could not build or test in the runner and why. When you stop short of ${acceptedSpec ? 'the specification' : 'what was asked'}, submit status partial or blocked with every unmet acceptance criterion.`,
   ];
+  // A run without an issue has no PRD, whatever its workflow takes.
+  const source = run.issueKey !== null && takesPrd(turn) ? 'PRD' : 'input';
   return [
-    `Implement ${runSubject(turn)} from its accepted specification: ${specPath}. Re-read it whenever you need it; it sits outside every repository and is never pushed.`,
-    `The PRD it was written from is ${prdPath}: the specification is the accepted contract, the PRD the source of its acceptance criteria and examples.`,
+    ...(acceptedSpec
+      ? [
+          `Implement ${runSubject(turn)} from its accepted specification: ${specPath}. Re-read it whenever you need it; it sits outside every repository and is never pushed.`,
+          `The ${source} it was written from is ${prdPath}: the specification is the accepted contract, the ${source} the source of its acceptance criteria and examples.`,
+        ]
+      : [
+          `Implement ${runSubject(turn)}. ${taskSource(turn, prdPath, SUBMIT_RESULT_TOOL)} No specification was accepted for this run.`,
+        ]),
     methodOwnedBySkill
       ? `Approval record: ${approval}`
       : `Approval record (this is the user approval the implement route asks for): ${approval}`,
@@ -422,6 +430,7 @@ export function implementPrompt(
           ...withheld.map((clone) => `- ${clone.key}: ${clone.withheldPaths.join(', ')}`),
         ]
       : []),
+    ...inputBlock(turn, prdPath),
     ...notesBlock(turn),
   ].join('\n');
 }
@@ -470,16 +479,18 @@ export function scopePrompt(
   }
   const seeds = run.seeds.length ? run.seeds.join(', ') : 'none';
   const propose = `Call ${PROPOSE_SCOPE_TOOL} with the scope; the content of ${specPath} is proposed as its specification. Every seed repository and every base-branch candidate repository is either included or listed in droppedSeeds with a reason. Give a repository's baseBranch when the work must build on a branch other than its default (an unmerged dependency), and say why in its reason; the run's notes come first, then the candidates below.`;
-  const steps = methodOwnedBySkill
-    ? [`1. Write the specification to ${specPath}.`, `2. ${propose}`]
-    : [
-        `1. Read accepted intent sourced at the issue for repository hints: call the Coredoc MCP tool get_intent_context with the source ref jira:${run.issueKey}, and jira:<KEY> for each child issue the PRD lists.`,
-        `2. Run the coredoc-workflows spec route in PRD-input mode (--intent spec, work item ${run.issueKey}) with the PRD file as its input. Verify the PRD's claims against the Coredoc MCP and mark the ones you cannot verify as [unverified]. Do not interview anyone: list product gaps as candidates for the PRD. Write the specification to ${specPath}.`,
-        `3. ${propose}`,
-        "4. After the proposal is recorded, finish the plugin's spec stage and close its workflow run with outcome success: people review the scope in Coredoc, not in this session. Then end your turn.",
-      ];
+  // The spec route's PRD-input mode reads intent at the issue and takes the PRD: a run with neither gets the plain steps.
+  const steps =
+    methodOwnedBySkill || run.issueKey === null || !takesPrd(turn)
+      ? [`1. Write the specification to ${specPath}.`, `2. ${propose}`]
+      : [
+          `1. Read accepted intent sourced at the issue for repository hints: call the Coredoc MCP tool get_intent_context with the source ref jira:${run.issueKey}, and jira:<KEY> for each child issue the PRD lists.`,
+          `2. Run the coredoc-workflows spec route in PRD-input mode (--intent spec, work item ${run.issueKey}) with the PRD file as its input. Verify the PRD's claims against the Coredoc MCP and mark the ones you cannot verify as [unverified]. Do not interview anyone: list product gaps as candidates for the PRD. Write the specification to ${specPath}.`,
+          `3. ${propose}`,
+          "4. After the proposal is recorded, finish the plugin's spec stage and close its workflow run with outcome success: people review the scope in Coredoc, not in this session. Then end your turn.",
+        ];
   return [
-    `Scope ${runSubject(turn)}. The PRD is the task source: ${prdPath}.`,
+    `Scope ${runSubject(turn)}. ${taskSource(turn, prdPath, PROPOSE_SCOPE_TOOL)}`,
     ...accepted,
     `Repositories named up front (starting points, not the answer): ${seeds}.`,
     '',
@@ -489,6 +500,7 @@ export function scopePrompt(
     'The specification is shown in Coredoc and is never committed: the implement phase is forbidden to write it into a repository, so no scope item or acceptance criterion may ask for that.',
     ...candidatesBlock(candidates),
     ...changeDocumentsBlock(turn, prdPath),
+    ...inputBlock(turn, prdPath),
     ...notesBlock(turn),
   ].join('\n');
 }

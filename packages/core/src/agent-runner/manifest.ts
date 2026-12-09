@@ -266,9 +266,6 @@ function workflowProblems(id: string, workflow: z.infer<typeof WorkflowSchema>):
   if (workflow.issue === false && workflow.tools.intent.includes(ToolAccess.Write)) {
     problems.push(`${id}: a workflow that needs no issue cannot grant intent "write"`);
   }
-  if (workflow.input && workflow.repositories !== RepositoryMode.None) {
-    problems.push(`${id}: a workflow that takes an input cannot use repositories yet`);
-  }
   for (const family of ['jira', 'google'] as const) {
     if (workflow.tools[family].length > 0 && family in workflow.mcpServers) {
       problems.push(`${id}: mcpServers.${family} cannot be named while tools.${family} is granted`);

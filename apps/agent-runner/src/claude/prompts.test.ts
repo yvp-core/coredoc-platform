@@ -348,6 +348,78 @@ describe('prompts of a run started from an input', () => {
     });
   });
 
+  describe('of a workflow with repositories', () => {
+    const patch = { ...workflow, repositories: RepositoryMode.Write, delivery: DeliveryKind.PullRequest };
+    const onePhase = { ...patch, phases: [{ id: 'draft', gate: PhaseGate.None }] };
+    const inputLine = '- Source link (link): https://example.com/a';
+    const accepted = implementTurn().acceptedSpec;
+
+    it('scopes from the input, with the issue to attach and no step that needs an issue or a PRD', () => {
+      const prompt = scopePrompt({ ...inputTurn(), workflow: patch }, INPUT, SPEC_SCOPE);
+      expect(prompt).toContain(
+        `Scope this run. It has no Jira issue yet: its task source is the input it was started with, ${INPUT}.`,
+      );
+      expect(prompt).toContain('attach it with mcp__agent_run__attach_issue');
+      expect(prompt).toContain(`\n1. Write the specification to ${SPEC_SCOPE}.\n2. Call mcp__agent_run__propose_scope`);
+      expect(prompt).toContain(inputLine);
+      expect(prompt).not.toMatch(/null|PRD|get_intent_context/);
+
+      const noIssue = scopePrompt({ ...inputTurn(), workflow: { ...patch, issue: false } }, INPUT, SPEC_SCOPE);
+      expect(noIssue).toContain(
+        `Scope this run. The input this run was started with is the task source: ${INPUT}. Give the run a short title with mcp__agent_run__set_run_title.`,
+      );
+      expect(noIssue).not.toMatch(/null|PRD|attach/);
+    });
+
+    it('scopes a run that has its issue as any run of an issue, with the input in view', () => {
+      const prompt = scopePrompt({ ...inputTurn('PROJ-7'), workflow: patch }, PRD, SPEC_SCOPE);
+      const plain = scopePrompt(assignment({ run: { ...assignment().run, issueKey: 'PROJ-7' } }), PRD, SPEC_SCOPE);
+      expect(
+        prompt.startsWith(
+          plain.replace(
+            /^Repositories named up front.*$/m,
+            'Repositories named up front (starting points, not the answer): none.',
+          ),
+        ),
+      ).toBe(true);
+      expect(prompt.endsWith(inputLine)).toBe(true);
+    });
+
+    it.each([
+      ['an issue to attach', undefined, true],
+      ['no issue needed', false as const, false],
+    ])('implements in one phase from the input, with %s, and names the tools the preamble offers', (_name, issue, attaches) => {
+      const turn = { ...inputTurn(), workflow: { ...onePhase, ...(issue === false ? { issue } : {}) } };
+      const prompt = implementPrompt(turn, SPEC, INPUT, []);
+      const preamble = runPreamble(turn);
+      expect(prompt).toMatch(/^Implement this run\. .* No specification was accepted for this run\.$/m);
+      expect(prompt).toContain(INPUT);
+      expect(prompt).toContain('mcp__agent_run__set_run_title');
+      expect(prompt).toContain('When you stop short of what was asked');
+      expect(prompt).toContain(inputLine);
+      expect(prompt).not.toMatch(/null|accepted specification|PRD (it|is)/);
+      expect(preamble).toContain('- mcp__agent_run__set_run_title:');
+      expect(preamble).toContain('- mcp__agent_run__request_repo:');
+      for (const text of [prompt, preamble]) expect(text.includes('mcp__agent_run__attach_issue')).toBe(attaches);
+      if (attaches) expect(prompt).toContain('mcp__agent_run__submit_result is refused until an issue is attached');
+    });
+
+    it('implements an accepted scope from its specification, naming the input it was written from', () => {
+      const turn = {
+        ...inputTurn(null, 'record'),
+        workflow: { ...patch, issue: false as const },
+        acceptedSpec: accepted,
+      };
+      const prompt = implementPrompt(turn, SPEC, INPUT, clones);
+      expect(prompt).toContain(`Implement this run from its accepted specification: ${SPEC}.`);
+      expect(prompt).toContain(
+        `The input it was written from is ${INPUT}: the specification is the accepted contract, the input the source of its acceptance criteria and examples.`,
+      );
+      expect(prompt).toContain(inputLine);
+      for (const text of [prompt, runPreamble(turn)]) expect(text).not.toMatch(/attach_issue|set_run_title/);
+    });
+  });
+
   it('keeps each input value on its own line, whatever it holds', () => {
     const base = inputTurn();
     const turn = assignment({
