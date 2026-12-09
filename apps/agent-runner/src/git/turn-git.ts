@@ -172,8 +172,8 @@ export class TurnGit {
   /**
    * Pushes only when no clone blocks. A blocked attempt leaves the work trees as the agent left them,
    * with no commit of the runner's, so the session can fix them and this can run again. With write
-   * paths, a change outside them in what would be pushed blocks too: staging withholds such edits, so
-   * one can only come from a commit or an index entry the session made itself.
+   * paths, a change outside them in any commit that would be pushed blocks too: staging withholds such
+   * edits, so one can only come from a commit or an index entry the session made itself.
    */
   async publish(clones: Clone[], title: string | null = null): Promise<PublishOutcome> {
     const { git, scanner, writePaths } = this.options;
@@ -213,16 +213,19 @@ export class TurnGit {
       }
       if (writePaths) {
         // Also with nothing to push now: a commit left here would go out with the next one.
-        const changed = await git.run(
-          ['diff', '--name-only', '-z', '--no-renames', (clone.remoteRunHead ?? clone.baseHead)!, 'HEAD'],
+        const start = (clone.remoteRunHead ?? clone.baseHead)!;
+        // Every commit that would go out, not the end state: a file added and removed again stays in the history.
+        const touched = await git.run(
+          ['log', '--name-only', '-m', '--root', '--no-renames', '--format=', '-z', `${start}..HEAD`],
           { cwd: dir },
         );
-        const outside = changed.stdout.split('\0').filter((path) => path && !isWritablePath(path, writePaths));
+        const paths = new Set(touched.stdout.split('\0').map((path) => path.replace(/^\n+/, '')));
+        const outside = [...paths].filter((path) => path && !isWritablePath(path, writePaths)).sort();
         if (outside.length > 0) {
           const more = outside.length - MAX_FINDING_PATHS;
           const named = `${outside.slice(0, MAX_FINDING_PATHS).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
           findings.push(
-            `${repository.key}: this workflow may only change ${writePaths.join(', ')}, but a commit or staged change of yours in the clone changes ${named}. Undo that commit (keep its allowed changes in the work tree) and never commit or stage yourself.`,
+            `${repository.key}: this workflow may only change ${writePaths.join(', ')}, but a commit or staged change of yours in the clone changes ${named}. Removing or restoring that in a new commit is not enough, because the commits would still be pushed: undo the commits themselves (reset to ${start.slice(0, 12)}, keeping the allowed changes in the work tree), and never commit or stage yourself.`,
           );
           continue;
         }

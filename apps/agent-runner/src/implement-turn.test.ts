@@ -730,6 +730,31 @@ describe('implement turns in the runner loop', () => {
       expect(JSON.stringify(outcome)).toContain('changes src/orders.ts.');
     });
 
+    it('a file outside them that the session committed and then removed in a second commit still blocks', async () => {
+      const { bare, run } = await limited(['e2e']);
+      const { done, seen } = run([
+        {
+          skills: [SKILL],
+          act: async (cwd) => {
+            await commitInSession(cwd, { 'e2e/orders.spec.ts': 'test("orders", () => {});\n', 'src/leak.ts': 'x\n' });
+            await rm(join(cwd, 'orders-api', 'src/leak.ts'));
+            await commitInSession(cwd, {});
+            // Something of the turn's own to push, so the session's commits would go out with it.
+            await put(join(cwd, 'orders-api'), 'e2e/more.spec.ts', 'test("more", () => {});\n');
+          },
+          submit: RESULT,
+        },
+        {},
+      ]);
+      await expect(done).resolves.toBe('completed');
+
+      expect(seen[1]!.prompt).toContain(
+        'changes src/leak.ts. Removing or restoring that in a new commit is not enough',
+      );
+      expect(remoteHead(bare, BRANCH)).toBeNull();
+      expect(api.completions[0]!.body.outcome).toMatchObject({ kind: 'failed' });
+    });
+
     it('a path the session staged itself is not pushed with the turn’s commit', async () => {
       const { bare, run } = await limited(['e2e']);
       const { done } = run([
