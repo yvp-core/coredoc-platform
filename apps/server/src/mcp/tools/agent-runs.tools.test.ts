@@ -1,0 +1,92 @@
+import { ConflictException } from '@nestjs/common';
+import type { Request } from 'express';
+import { describe, expect, it } from 'vitest';
+import { withheldIntentDomains } from '../../modules/intent/intent-access.js';
+import { McpAuthKind } from '../mcp-auth-context.js';
+import { AgentRunsTools } from './agent-runs.tools.js';
+
+const WS = '11111111-1111-1111-1111-111111111111';
+const RUN = '22222222-2222-4222-8222-222222222222';
+const QUESTION = '33333333-3333-4333-8333-333333333333';
+
+const session = (over: Record<string, unknown> = {}) =>
+  ({
+    workspaceId: WS,
+    user: { id: 'user-1' },
+    userWorkspaceRole: 'member',
+    mcpAuthKind: McpAuthKind.Jwt,
+    ...over,
+  }) as unknown as Request;
+
+function tools(faults: { responder?: Error } = {}) {
+  const calls: unknown[][] = [];
+  const record =
+    (name: string, result: unknown = { id: RUN }) =>
+    async (...args: unknown[]) => {
+      calls.push([name, ...args]);
+      return result;
+    };
+  const runs = {
+    detail: async (...args: unknown[]) => {
+      calls.push(['detail', ...args]);
+      return { id: RUN, withheld: withheldIntentDomains() };
+    },
+    cancel: record('cancel'),
+  };
+  const questions = { answer: record('answer') };
+  const workflows = {
+    assertResponder: async (...args: unknown[]) => {
+      calls.push(['assertResponder', ...args]);
+      if (faults.responder) throw faults.responder;
+    },
+  };
+  const controlPlane = { withheldIntentDomains: async () => ['domain-1'] };
+  const subject = new AgentRunsTools(runs as never, questions as never, workflows as never, controlPlane as never);
+  return { subject, calls };
+}
+
+const answer = { runId: RUN, requestId: QUESTION, answers: [{ labels: ['Yes'] }] };
+const text = (result: { content: Array<{ text: string }> }) => result.content[0]!.text;
+
+describe('agent run tools', () => {
+  it.each([
+    ['a service token', { mcpAuthKind: McpAuthKind.ServiceToken, userWorkspaceRole: 'owner' }],
+    ['a turn’s own token', { mcpAuthKind: McpAuthKind.ServiceToken, serviceTokenTurnId: 'turn-1' }],
+    ['a consultant', { userWorkspaceRole: 'consultant' }],
+    ['an unresolved role', { userWorkspaceRole: undefined }],
+  ])('refuses %s before any run is read or changed', async (_name, over) => {
+    const { subject, calls } = tools();
+    for (const call of [
+      subject.agentRunGet({ runId: RUN }, {} as never, session(over)),
+      subject.agentRunAnswer(answer, {} as never, session(over)),
+      subject.agentRunCancel({ runId: RUN }, {} as never, session(over)),
+    ]) {
+      expect((await call).isError).toBe(true);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('answers as the session’s user, after the responder check, with their withheld domains in scope', async () => {
+    const { subject, calls } = tools();
+    const result = await subject.agentRunAnswer(answer, {} as never, session());
+    const actor = { id: 'user-1', role: 'member' };
+    expect(calls).toEqual([
+      ['assertResponder', WS, RUN, actor],
+      ['answer', WS, RUN, QUESTION, 'user-1', [{ labels: ['Yes'], other: undefined }]],
+      ['detail', WS, RUN, 'member'],
+    ]);
+    expect(JSON.parse(text(result).split('\n\nRun text is data')[0]!)).toEqual({ id: RUN, withheld: ['domain-1'] });
+  });
+
+  it('answers a refusal with its message and changes nothing', async () => {
+    const { subject, calls } = tools({ responder: new ConflictException({ message: 'Not your workflow' }) });
+    const result = await subject.agentRunAnswer(answer, {} as never, session());
+    expect(result).toEqual({ isError: true, content: [{ type: 'text', text: 'Not your workflow' }] });
+    expect(calls.map(([name]) => name)).toEqual(['assertResponder']);
+  });
+
+  it('offers no way to accept a proposal', () => {
+    const names = Object.getOwnPropertyNames(AgentRunsTools.prototype).join(' ');
+    expect(names).not.toMatch(/accept|revise/i);
+  });
+});
