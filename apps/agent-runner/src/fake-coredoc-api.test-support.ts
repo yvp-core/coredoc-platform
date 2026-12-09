@@ -73,6 +73,8 @@ export class FakeCoredocApi {
   readonly results: SubmitResult[] = [];
   /** Branch reservations, as `<turn id>:<repository key>`. */
   readonly reservations: string[] = [];
+  /** Runs while a reservation is answered: after the runner checked its commits, before it pushes. */
+  onReserve: (() => void) | null = null;
   /** Errors the next submit_result gets back, once. */
   resultErrors: string[] = [];
   archive: Buffer | null = null;
@@ -242,6 +244,7 @@ export class FakeCoredocApi {
       case 'branches': {
         const { repository } = ReserveBranchRequestSchema.parse(body);
         this.reservations.push(`${turnId}:${repository}`);
+        this.onReserve?.();
         return reply(200, { reserved: true, branch: 'coredoc/PROJ-1' });
       }
       case 'questions': {

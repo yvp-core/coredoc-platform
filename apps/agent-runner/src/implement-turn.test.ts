@@ -784,6 +784,28 @@ describe('implement turns in the runner loop', () => {
       expect(remoteHead(bare, BRANCH)).toBeNull();
     });
 
+    it('a commit made after the check, before the push, is not pushed', async () => {
+      const { bare, run } = await limited(['e2e']);
+      const { done } = run([
+        {
+          skills: [SKILL],
+          act: async (cwd) => {
+            await put(join(cwd, 'orders-api'), 'e2e/orders.spec.ts', 'test("orders", () => {});\n');
+            // What a process the session left running could do during a save.
+            api.onReserve = () => {
+              api.onReserve = null;
+              git(join(cwd, 'orders-api'), 'mv', 'src/orders.ts', 'src/late.ts');
+              git(join(cwd, 'orders-api'), 'commit', '--quiet', '-m', 'late');
+            };
+          },
+          submit: RESULT,
+        },
+        {},
+      ]);
+      await expect(done).resolves.toBe('completed');
+      expect(git(bare, 'diff', '--name-only', 'main', BRANCH)).toBe('e2e/orders.spec.ts');
+    });
+
     it('a path the session staged itself is not pushed with the turn’s commit', async () => {
       const { bare, run } = await limited(['e2e']);
       const { done } = run([

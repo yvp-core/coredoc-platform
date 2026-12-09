@@ -186,7 +186,14 @@ export class TurnGit {
     for (const clone of clones) await this.restoreGitDir(clone);
     const env = git.env();
     const findings: string[] = [];
-    const entries: Array<{ clone: Clone; report: RepositoryReport; before: string; committed: boolean }> = [];
+    const entries: Array<{
+      clone: Clone;
+      report: RepositoryReport;
+      before: string;
+      /** The commit that was checked, and the only one pushed: HEAD may move while a mid-turn save runs. */
+      head: string;
+      committed: boolean;
+    }> = [];
 
     for (const clone of clones) {
       const { dir, repository } = clone;
@@ -199,7 +206,7 @@ export class TurnGit {
         workflowDiff: stage.workflowPaths.length ? await this.workflowDiff(clone, stage.workflowPaths, message) : null,
         binaryPaths: [],
       };
-      const entry = { clone, report, before, committed: false };
+      const entry = { clone, report, before, head: before, committed: false };
       entries.push(entry);
       if (stage.staged) {
         const staged = await scanner.commit(dir, message, env);
@@ -211,13 +218,14 @@ export class TurnGit {
         await git.run(['commit', '--quiet', '--no-verify', '--file', message], { cwd: dir });
         clone.unpushed = true;
       }
+      entry.head = await git.output(['rev-parse', 'HEAD'], dir);
       if (writePaths) {
         // Also with nothing to push now: a commit left here would go out with the next one.
         const start = (clone.remoteRunHead ?? clone.baseHead)!;
         // Every commit that would go out, not the end state: a file added and removed again stays in the history.
         // Replace refs and grafts change what git shows here, not what a push sends, so neither is read.
         const env = { GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null' };
-        const commits = (await git.run(['rev-list', `${start}..HEAD`], { cwd: dir, env })).stdout.split('\n');
+        const commits = (await git.run(['rev-list', `${start}..${entry.head}`], { cwd: dir, env })).stdout.split('\n');
         const paths = new Set<string>();
         for (const commit of commits.filter(Boolean)) {
           // Only paths, NUL-separated: a name may hold any other character.
@@ -268,13 +276,13 @@ export class TurnGit {
         clone.repository.branchCreated = true;
       }
       try {
-        await this.push(clone);
+        await this.push(clone, entry.head);
       } catch (error) {
         if (error instanceof TurnFailure) return { kind: 'failed', failure: error, reports };
         throw error;
       }
       clone.unpushed = false;
-      entry.report.pushedHead = await git.output(['rev-parse', 'HEAD'], clone.dir);
+      entry.report.pushedHead = entry.head;
       // A later publish of this turn that finds nothing new still reports this head.
       clone.remoteRunHead = entry.report.pushedHead;
     }
@@ -312,11 +320,11 @@ export class TurnGit {
   }
 
   /** Fast-forward only, to the assigned clone URL itself; a rejection means someone else pushed to the run branch. */
-  private async push(clone: Clone): Promise<void> {
+  private async push(clone: Clone, head: string): Promise<void> {
     const { git, branch } = this.options;
     const url = clone.repository.cloneUrl;
     await this.network(`push ${clone.repository.key}`, async () => {
-      const result = await git.run(['push', '--porcelain', '--no-verify', url, `HEAD:refs/heads/${branch}`], {
+      const result = await git.run(['push', '--porcelain', '--no-verify', url, `${head}:refs/heads/${branch}`], {
         cwd: clone.dir,
         authUrl: url,
         allowFailure: true,
