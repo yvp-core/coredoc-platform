@@ -119,6 +119,17 @@ describe('prompts when the entry skill owns the method', () => {
     expect(prompt).toMatch(/^4\. End with mcp__agent_run__submit_result/m);
     expect(prompt).not.toMatch(/^5\./m);
   });
+
+  it('names a workflow’s write paths, and them as a reason for withheld edits, only when it has any', () => {
+    const limited = implementPrompt(implementTurn(), SPEC, PRD, clones, true, ['e2e', 'docs/qa']);
+    expect(limited).toMatch(
+      /^3\. In each repository only changes under these paths are committed and pushed: e2e, docs\/qa\. Every other change is left out of the push/m,
+    );
+    expect(limited).toContain("large or nested-repository files, or paths outside this workflow's write paths);");
+    const free = implementPrompt(implementTurn(), SPEC, PRD, clones, true);
+    expect(free).not.toMatch(/write paths|these paths/);
+    expect(free).toContain('(workflow files, credential-like, large or nested-repository files); do not rely');
+  });
 });
 
 describe('a question about the draft', () => {

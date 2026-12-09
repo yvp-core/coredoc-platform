@@ -107,6 +107,15 @@ export type WorkflowMcpServers = z.infer<typeof mcpServers>;
  */
 const mcpTools = z.record(z.string(), z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/)).max(200)).optional();
 
+/** A file or directory of a repository, relative to its root; kept without a trailing slash. */
+const writePath = z
+  .string()
+  .max(200)
+  .transform((path) => path.replace(/\/$/, ''))
+  .refine((path) => !/[\\\0]/.test(path) && path.split('/').every((part) => part && part !== '.' && part !== '..'), {
+    error: 'must be a relative path inside the repository, with "/" between its parts and no "." or ".." part',
+  });
+
 const V1PhaseSchema = z.strictObject({
   model: model.optional(),
   effort: effort.optional(),
@@ -150,6 +159,7 @@ const WorkflowSchema = z.strictObject({
   prd: z.literal(false).optional(),
   issue: z.literal(false).optional(),
   browser: z.literal(true).optional(),
+  writePaths: z.array(writePath).min(1).max(16).optional(),
 });
 
 const ManifestV2Schema = z.strictObject({
@@ -189,6 +199,8 @@ export interface ResolvedWorkflow {
   issue?: false;
   /** `true`: the image this manifest ships in has a headless browser the agent may use. */
   browser?: true;
+  /** The only paths the runner pushes changes under, in every repository of a run; not advertised to the server. */
+  writePaths?: string[];
 }
 
 export interface ResolvedManifest {
@@ -273,6 +285,9 @@ function workflowProblems(id: string, workflow: z.infer<typeof WorkflowSchema>):
   }
   if (workflow.delivery === DeliveryKind.PullRequest && workflow.repositories !== RepositoryMode.Write) {
     problems.push(`${id}: delivery "pull-request" needs repositories "write"`);
+  }
+  if (workflow.writePaths && workflow.repositories !== RepositoryMode.Write) {
+    problems.push(`${id}: writePaths needs repositories "write"`);
   }
   return problems;
 }

@@ -365,6 +365,7 @@ export function implementPrompt(
   prdPath: string,
   clones: PromptClone[],
   methodOwnedBySkill = false,
+  writePaths?: string[],
 ): string {
   const { run, acceptedSpec } = turn;
   const approval = acceptedSpec
@@ -399,6 +400,11 @@ export function implementPrompt(
           "Register every clone with the plugin's repository tracking, run the coredoc-workflows implement route with the approval record above, and run review per repository.",
         ]),
     'Never write the specification into a repository. Never commit, push or open pull requests: the runner commits and pushes after your turn.',
+    ...(writePaths
+      ? [
+          `In each repository only changes under these paths are committed and pushed: ${writePaths.join(', ')}. Every other change is left out of the push, so name in your result what you could not change because of it.`,
+        ]
+      : []),
     `If the change needs a repository that is not listed here, ask for it with ${REQUEST_REPO_TOOL} instead of working around it.`,
     `End with ${SUBMIT_RESULT_TOOL}, listing any repository you could not build or test in the runner and why. When you stop short of ${acceptedSpec ? 'the specification' : 'what was asked'}, submit status partial or blocked with every unmet acceptance criterion.`,
   ];
@@ -426,7 +432,7 @@ export function implementPrompt(
     ...(withheld.length
       ? [
           '',
-          'The previous turn withheld these edits from the push (workflow files, credential-like, large or nested-repository files); do not rely on them being pushed:',
+          `The previous turn withheld these edits from the push (workflow files, credential-like, large or nested-repository files${writePaths ? ", or paths outside this workflow's write paths" : ''}); do not rely on them being pushed:`,
           ...withheld.map((clone) => `- ${clone.key}: ${clone.withheldPaths.join(', ')}`),
         ]
       : []),
