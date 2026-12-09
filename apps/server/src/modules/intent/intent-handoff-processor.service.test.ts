@@ -379,3 +379,73 @@ describe('IntentHandoffProcessor — per-item ordering and bounded retries (BR-6
     expect(after).not.toHaveProperty('mappingState');
   });
 });
+
+describe('IntentHandoffProcessor — mapping on a graph plane without versions', () => {
+  const row = {
+    id: 'h_1',
+    workspaceId: 'ws_1',
+    repoKey: 'api',
+    version: 1,
+    headSha: 'a'.repeat(40),
+    prNumber: 7,
+    mappingState: 'pending',
+    deliveryState: 'recorded',
+    payload: {
+      bindings: [{ itemId: 'br-1', files: ['a.ts'], symbols: [], replaceNodeIds: [] }],
+      delivers: [],
+      retires: [],
+      supersedesMappingIds: [],
+    },
+    results: [],
+  };
+  const pull = {
+    merged: true,
+    state: 'closed',
+    head: { sha: row.headSha },
+    base: { ref: 'main', repo: { default_branch: 'main' } },
+    merge_commit_sha: 'c'.repeat(40),
+    merged_at: '2026-09-14T12:00:00Z',
+  };
+  const repo = { repoKey: 'hash', productionBranch: 'main', intentReleaseTrigger: 'merge' };
+
+  async function run(workspace: { graphBackend: string; activeGraphVersionId: string | null }) {
+    const prisma = mockPrisma({ intentEnabled: true, intentReleaseTrigger: 'merge', ...workspace } as never);
+    prisma.intentHandoff.findFirst.mockResolvedValue(row);
+    const { processor, github } = build(prisma);
+    (github.pull as ReturnType<typeof vi.fn>).mockResolvedValue({ pull, repo });
+    (github.includes as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+    const withContextByWorkspaceId = vi.fn((_id: string, callback: (ctx: unknown) => unknown) =>
+      callback({
+        versionId: null,
+        repository: { getRepoOverview: async () => [{ gitCommitHash: 'd'.repeat(40) }] },
+      }),
+    );
+    Object.assign(processor, { context: { withContextByWorkspaceId } });
+    const map = vi.spyOn(processor as never, 'map').mockResolvedValue(undefined as never);
+    await processor.process('ws_1', 'h_1');
+    return { map, prisma, withContextByWorkspaceId };
+  }
+
+  it('maps against the parsed commit when the legacy plane has no graph version', async () => {
+    const { map } = await run({ graphBackend: 'turso', activeGraphVersionId: null });
+    expect(map).toHaveBeenCalledWith(row, {
+      repoKey: 'api',
+      branch: 'main',
+      graphVersionId: null,
+      graphCommit: 'd'.repeat(40),
+    });
+  });
+
+  it('keeps waiting when a versioned plane has no active version yet', async () => {
+    const { map, prisma, withContextByWorkspaceId } = await run({
+      graphBackend: 'file_snapshot',
+      activeGraphVersionId: null,
+    });
+    expect(map).not.toHaveBeenCalled();
+    expect(withContextByWorkspaceId).not.toHaveBeenCalled();
+    const writes = prisma.intentHandoff.updateMany.mock.calls.map(([arg]) => arg.data);
+    expect(writes).toContainEqual(
+      expect.objectContaining({ mappingState: 'pending', mappingReason: 'snapshot_does_not_include_merge' }),
+    );
+  });
+});

@@ -3,6 +3,7 @@ import { GithubIntentReleaseService } from './github-intent-release.service.js';
 import { IntentErrorCode } from './contract/index.js';
 import { intentStateError } from './intent-state-errors.js';
 import { Injectable, ConflictException, HttpStatus } from '@nestjs/common';
+import { GraphBackend, resolveGraphBackend } from '../../database/graph-backend.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma, type IntentHandoff } from '../../generated/prisma/client.js';
 import { WorkspaceMcpContextService } from '../../mcp/workspace-mcp-context.service.js';
@@ -321,12 +322,14 @@ export class IntentHandoffProcessor {
   private async snapshot(row: IntentHandoff, branch: string, repoHash: string): Promise<HandoffSnapshot | null> {
     const workspace = await this.prisma.workspace.findUniqueOrThrow({
       where: { id: row.workspaceId },
-      select: { activeGraphVersionId: true },
+      select: { activeGraphVersionId: true, graphBackend: true },
     });
-    if (!workspace.activeGraphVersionId) return null;
+    // The legacy plane has no graph versions: its snapshot is the repo's parsed commit alone.
+    const versioned = resolveGraphBackend(workspace) !== GraphBackend.Turso;
+    if (versioned && !workspace.activeGraphVersionId) return null;
     return this.context.withContextByWorkspaceId(row.workspaceId, async (ctx) => {
       const [repo] = await ctx.repository.getRepoOverview([repoHash]);
-      return repo?.gitCommitHash && ctx.versionId
+      return repo?.gitCommitHash && (ctx.versionId || !versioned)
         ? { repoKey: row.repoKey, branch, graphVersionId: ctx.versionId, graphCommit: repo.gitCommitHash }
         : null;
     });

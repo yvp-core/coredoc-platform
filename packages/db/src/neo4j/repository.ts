@@ -24,6 +24,7 @@ import {
   ENTRYPOINT_LIST_LIMIT,
   NEIGHBOR_LIMIT,
   NODE_PAGE_LIMIT,
+  SUBGRAPH_EXPANSION_LIMIT,
   SUBGRAPH_NODE_CAP,
   SYMBOL_SEARCH_LIMIT,
   deadCodeUsageEdges,
@@ -46,6 +47,8 @@ import {
 } from '../node-row.js';
 import type {
   IGraphRepository,
+  BatchExpandParams,
+  BatchNodeIdsResult,
   GraphNode,
   GraphEdge,
   CodeElement,
@@ -3296,6 +3299,57 @@ export class Neo4jRepository implements IGraphRepository {
       tx.run<{ callerId: string; calleeId: string }>(query, { calleeIds }),
     );
     return rows.map((row) => ({ callerId: row.callerId, calleeId: row.calleeId }));
+  }
+
+  /**
+   * Set-at-a-time outbound expansion (`IGraphBatchTraversalRepository`): one
+   * query for a whole frontier, both endpoints repo-scoped. `LIMIT limit + 1`
+   * makes `truncated` an observation; ordering by id keeps a cut page stable.
+   */
+  async expandOutboundNodeIds(
+    sourceIds: readonly string[],
+    params: BatchExpandParams,
+    repoHashes: string[],
+  ): Promise<BatchNodeIdsResult> {
+    return this.batchTargets(sourceIds, null, params, repoHashes);
+  }
+
+  /** Which of `candidateIds` the source set reaches in one hop; the target side is filtered in the query. */
+  async selectReachedNodeIds(
+    sourceIds: readonly string[],
+    candidateIds: readonly string[],
+    params: BatchExpandParams,
+    repoHashes: string[],
+  ): Promise<BatchNodeIdsResult> {
+    if (candidateIds.length === 0) return { nodeIds: [], truncated: false };
+    return this.batchTargets(sourceIds, candidateIds, params, repoHashes);
+  }
+
+  private async batchTargets(
+    sourceIds: readonly string[],
+    candidateIds: readonly string[] | null,
+    params: BatchExpandParams,
+    repoHashes: string[],
+  ): Promise<BatchNodeIdsResult> {
+    const edgeTypes = [...new Set<string>(params.edgeTypes)];
+    if (sourceIds.length === 0 || edgeTypes.length === 0) return { nodeIds: [], truncated: false };
+    const limit = clampLimit(params.limit, SUBGRAPH_EXPANSION_LIMIT.max, SUBGRAPH_EXPANSION_LIMIT.fallback);
+    // The repository node's id IS the repo hash, so the prefix form without ':' admits it too.
+    const query = `
+      MATCH (source:CodeNode)-[r]->(target:CodeNode)
+      WHERE source.id IN $sourceIds AND type(r) IN $edgeTypes
+        ${candidateIds ? 'AND target.id IN $candidateIds' : ''}
+        AND ${buildRepoFilter('source', repoHashes, true)} AND ${buildRepoFilter('target', repoHashes, true)}
+      RETURN DISTINCT target.id AS id ORDER BY id LIMIT ${limit + 1}
+    `;
+    const rows = await this.driver.withReadTransaction(async (tx) =>
+      tx.run<{ id: string }>(query, {
+        sourceIds: [...sourceIds],
+        edgeTypes,
+        ...(candidateIds ? { candidateIds: [...candidateIds] } : {}),
+      }),
+    );
+    return { nodeIds: rows.slice(0, limit).map((row) => row.id), truncated: rows.length > limit };
   }
 
   /**
