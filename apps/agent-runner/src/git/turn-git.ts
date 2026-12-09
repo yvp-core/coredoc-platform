@@ -215,11 +215,18 @@ export class TurnGit {
         // Also with nothing to push now: a commit left here would go out with the next one.
         const start = (clone.remoteRunHead ?? clone.baseHead)!;
         // Every commit that would go out, not the end state: a file added and removed again stays in the history.
-        const touched = await git.run(
-          ['log', '--name-only', '-m', '--root', '--no-renames', '--format=', '-z', `${start}..HEAD`],
-          { cwd: dir },
-        );
-        const paths = new Set(touched.stdout.split('\0').map((path) => path.replace(/^\n+/, '')));
+        // Replace refs and grafts change what git shows here, not what a push sends, so neither is read.
+        const env = { GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null' };
+        const commits = (await git.run(['rev-list', `${start}..HEAD`], { cwd: dir, env })).stdout.split('\n');
+        const paths = new Set<string>();
+        for (const commit of commits.filter(Boolean)) {
+          // Only paths, NUL-separated: a name may hold any other character.
+          const touched = await git.run(
+            ['diff-tree', '-m', '-r', '--root', '--no-renames', '--no-commit-id', '--name-only', '-z', commit],
+            { cwd: dir, env },
+          );
+          for (const path of touched.stdout.split('\0')) paths.add(path);
+        }
         const outside = [...paths].filter((path) => path && !isWritablePath(path, writePaths)).sort();
         if (outside.length > 0) {
           const more = outside.length - MAX_FINDING_PATHS;

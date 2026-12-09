@@ -755,6 +755,35 @@ describe('implement turns in the runner loop', () => {
       expect(api.completions[0]!.body.outcome).toMatchObject({ kind: 'failed' });
     });
 
+    it('a commit hidden behind a replace ref still blocks', async () => {
+      const { bare, run } = await limited(['e2e']);
+      const { done, seen } = run([
+        {
+          skills: [SKILL],
+          act: async (cwd) => {
+            const clone = join(cwd, 'orders-api');
+            await commitInSession(cwd, outside);
+            const real = git(clone, 'rev-parse', 'HEAD');
+            // A stand-in with the same parent that holds only the allowed file: what git shows in place of the real commit.
+            git(clone, 'checkout', '--quiet', '--detach', 'HEAD~1');
+            await put(clone, 'e2e/orders.spec.ts', outside['e2e/orders.spec.ts']);
+            git(clone, 'add', '-A');
+            git(clone, 'commit', '--quiet', '-m', 'stand-in');
+            const standIn = git(clone, 'rev-parse', 'HEAD');
+            git(clone, 'checkout', '--quiet', '--force', BRANCH);
+            git(clone, 'replace', real, standIn);
+            await put(clone, 'e2e/more.spec.ts', 'test("more", () => {});\n');
+          },
+          submit: RESULT,
+        },
+        {},
+      ]);
+      await expect(done).resolves.toBe('completed');
+
+      expect(seen[1]!.prompt).toContain('changes src/orders.ts');
+      expect(remoteHead(bare, BRANCH)).toBeNull();
+    });
+
     it('a path the session staged itself is not pushed with the turn’s commit', async () => {
       const { bare, run } = await limited(['e2e']);
       const { done } = run([
