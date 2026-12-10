@@ -139,7 +139,8 @@ export class IntentHandoffService {
                 mappingReason: null,
                 results: results as unknown as Prisma.InputJsonValue,
                 deliveryState: old?.deliveryState === 'recorded' ? 'recorded' : 'pending',
-                deliveryReason: null,
+                // The freeze above reads this reason, so a re-save must not clear it.
+                deliveryReason: old?.deliveryReason === 'awaiting_acceptance' ? 'awaiting_acceptance' : null,
                 deliveryAttempts: 0,
                 mappingAttempts: 0,
                 nextAttemptAt: new Date(),

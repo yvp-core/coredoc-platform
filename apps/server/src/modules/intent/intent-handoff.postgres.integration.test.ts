@@ -546,8 +546,9 @@ describe.skipIf(!URL)('hosted handoff server flow (PostgreSQL + graph)', () => {
     expect(waiting.nextAttemptAt!.getTime()).toBeGreaterThan(Date.now() + 30 * 60_000);
     // What is read back saves again as it is, and the recorded declaration stays frozen.
     expect(handoffView(waiting).delivers).toEqual(input.delivers);
+    await store.save(workspaceId, actor, { ...input, expectedVersion: 1, idempotencyKey: randomUUID() });
     await expect(
-      store.save(workspaceId, actor, { ...input, expectedVersion: 1, idempotencyKey: randomUUID(), delivers: [] }),
+      store.save(workspaceId, actor, { ...input, expectedVersion: 2, idempotencyKey: randomUUID(), delivers: [] }),
     ).rejects.toThrow('recorded_delivery_immutable');
 
     await accept(late, 1);
