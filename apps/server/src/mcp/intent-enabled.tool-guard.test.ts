@@ -111,7 +111,8 @@ function mcpSurface(guard: IntentEnabledToolGuard, request: Record<string, unkno
     getTools: () => tools,
     findTool: (_moduleId: string, name: string) => tools.find((tool) => tool.metadata.name === name),
   };
-  const moduleRef = { get: () => guard };
+  // The stateless service-token guards are built as Nest would; only the intent guard is the one under test.
+  const moduleRef = { get: (cls: new () => unknown) => (cls === IntentEnabledToolGuard ? guard : new cls()) };
   const handler = new McpToolsHandler(
     moduleRef as never,
     registry as never,
@@ -142,13 +143,17 @@ function mcpSurface(guard: IntentEnabledToolGuard, request: Record<string, unkno
 }
 
 /** The trusted context `McpRewriteMiddleware` attaches. */
-function trusted(role: WorkspaceMemberRole, authKind: McpAuthKind = McpAuthKind.Jwt): Record<string, unknown> {
+function trusted(
+  role: WorkspaceMemberRole,
+  authKind: McpAuthKind = McpAuthKind.Jwt,
+  serviceTokenPermissions: string[] = ['intent:read', 'intent:propose'],
+): Record<string, unknown> {
   return {
     workspaceId: 'ws_1',
     user: { id: 'user_1', email: 'user@example.com' },
     userWorkspaceRole: role,
     mcpAuthKind: authKind,
-    ...(authKind === McpAuthKind.ServiceToken ? { serviceTokenPermissions: ['intent:read', 'intent:propose'] } : {}),
+    ...(authKind === McpAuthKind.ServiceToken ? { serviceTokenPermissions } : {}),
   };
 }
 
@@ -187,10 +192,23 @@ describe('intent MCP tools under INTENT_ROLES — tools/list and tools/call thro
     await expect(surface.call('intent_read')).rejects.toMatchObject({ code: ErrorCode.InvalidRequest });
   });
 
-  it('lists the tools for a service token minted by an in-list admin', async () => {
+  const USER_SESSION_ONLY = ['intent_review', 'intent_tree', 'intent_source_update'];
+
+  it('lists an intent-agent token minted by an in-list admin every tool but the user-session ones', async () => {
     const guard = new IntentEnabledToolGuard(mockPrisma({ intentEnabled: true }), PRODUCT_FIRST);
     const surface = mcpSurface(guard, trusted(WorkspaceMemberRole.Admin, McpAuthKind.ServiceToken));
-    expect(await surface.list()).toEqual(surface.names);
+    expect(await surface.list()).toEqual(surface.names.filter((name) => !USER_SESSION_ONLY.includes(name)));
+  });
+
+  it('hides intent_propose and the user-session tools from a read-only token and refuses their calls', async () => {
+    const guard = new IntentEnabledToolGuard(mockPrisma({ intentEnabled: true }), PRODUCT_FIRST);
+    const surface = mcpSurface(guard, trusted(WorkspaceMemberRole.Admin, McpAuthKind.ServiceToken, ['intent:read']));
+    const hidden = ['intent_propose', ...USER_SESSION_ONLY];
+
+    expect(await surface.list()).toEqual(surface.names.filter((name) => !hidden.includes(name)));
+    for (const name of hidden) {
+      await expect(surface.call(name)).rejects.toMatchObject({ code: ErrorCode.InvalidRequest });
+    }
   });
 
   it("keeps today's listing for a plain member when INTENT_ROLES is unset", async () => {
