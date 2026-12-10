@@ -544,7 +544,8 @@ describe.skipIf(!URL)('hosted handoff server flow (PostgreSQL + graph)', () => {
     const waiting = await read(input.id);
     expect(waiting).toMatchObject({ deliveryState: 'pending', deliveryReason: 'awaiting_acceptance' });
     expect(waiting.nextAttemptAt!.getTime()).toBeGreaterThan(Date.now() + 30 * 60_000);
-    // What is read back saves again as it is, and the recorded declaration stays frozen.
+    // What is read back saves again as it is. The re-save clears the waiting reason, as a
+    // transient worker error would; what is in the ledger stays frozen all the same.
     expect(handoffView(waiting).delivers).toEqual(input.delivers);
     await store.save(workspaceId, actor, { ...input, expectedVersion: 1, idempotencyKey: randomUUID() });
     await expect(
@@ -559,6 +560,29 @@ describe.skipIf(!URL)('hosted handoff server flow (PostgreSQL + graph)', () => {
     // A later tick records nothing more.
     await processor.process(workspaceId, input.id);
     expect(await included()).toHaveLength(2);
+  });
+
+  it('re-plans from the ledger when another worker recorded part of its plan first', async () => {
+    const [first, second, third] = [await item('candidate'), await item('candidate'), await item('candidate')];
+    const { input } = await save(first, {
+      bindings: [],
+      delivers: [first, second, third].map((itemId) => ({ itemId, version: 1 })),
+    });
+    await processor.process(workspaceId, input.id);
+    await accept(first, 1);
+    // This run plans [first]; before it records, a second acceptance wakes another run,
+    // which records [first, second] under the same key.
+    const plan = vi.spyOn(processor as never, 'dueNow');
+    plan.mockImplementationOnce(async function (this: unknown, ...args: never[]) {
+      plan.mockRestore();
+      const stale = await (processor as never as { dueNow: (...a: never[]) => Promise<unknown> }).dueNow(...args);
+      await accept(second, 1);
+      await processor.process(workspaceId, input.id);
+      return stale;
+    } as never);
+    await processor.process(workspaceId, input.id);
+    expect(await included()).toEqual([[first, second]]);
+    expect(await read(input.id)).toMatchObject({ deliveryState: 'pending', deliveryReason: 'awaiting_acceptance' });
   });
 
   it('leaves a candidate whose text changed before acceptance for a person to decide', async () => {

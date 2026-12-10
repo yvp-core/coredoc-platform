@@ -12,7 +12,7 @@ import { WorkspaceMcpContextService } from '../../mcp/workspace-mcp-context.serv
 import { IntentHandoffAnchorsService } from './intent-handoff-anchors.service.js';
 import { IntentHandoffGithubService } from './intent-handoff-github.service.js';
 import { handoffEnvelope, type IntentDeployment, type HandoffSnapshot } from './intent-handoff.operations.js';
-import { handoffPayload, handoffResults, lockHandoff } from './intent-handoff.service.js';
+import { handoffPayload, handoffResults, lockHandoff, recordedByMerge } from './intent-handoff.service.js';
 import { IntentReleaseService, releaseContentHash, resolveIntentReleaseTrigger } from './intent-release.service.js';
 import type { IntentActor } from './intent-idempotency.js';
 import { ReleaseActorKind, type ReleaseEvent } from './intent-release.fold.js';
@@ -443,7 +443,8 @@ export class IntentHandoffProcessor {
     override: 'manual' | 'merge' | 'deploy' | null,
     merge: string,
     mergedAt: string,
-  ) {
+    replanned = false,
+  ): Promise<void> {
     const payload = handoffPayload(row);
     const workspace = await this.prisma.workspace.findUniqueOrThrow({
       where: { id: row.workspaceId },
@@ -501,6 +502,12 @@ export class IntentHandoffProcessor {
         { id: row.id, version: row.version, waiting: due.waiting },
       );
     } catch (error) {
+      // Another worker, woken by a review, recorded part of this plan first. The ledger now
+      // says what is left, so plan once more from it instead of asking a person.
+      const code = (error as { publicError?: { code?: unknown } } | null)?.publicError?.code;
+      const lostRace =
+        code === IntentErrorCode.IdempotencyRequestConflict || code === IntentErrorCode.ReleaseRefRecorded;
+      if (lostRace && !replanned) return this.deliver(row, override, merge, mergedAt, true);
       await this.deliveryFailure(row, error);
     }
   }
@@ -513,15 +520,8 @@ export class IntentHandoffProcessor {
    */
   private async dueNow(row: IntentHandoff, merge: string) {
     const payload = handoffPayload(row);
-    const own = (
-      await this.prisma.intentReleaseEvent.findMany({
-        where: { workspaceId: row.workspaceId, kind: 'release', deliveredRef: merge },
-        select: { data: true },
-      })
-    )
-      .map((event) => event.data as ReleaseEvent['data'])
-      .filter((data) => data.pr?.repoKey === row.repoKey && data.pr.number === row.prNumber);
-    const done = new Set(own.flatMap((data) => [...(data.included ?? []), ...(data.retired ?? [])]));
+    const own = await recordedByMerge(this.prisma, { ...row, mergeCommit: merge });
+    const done = new Set(own.flat());
     const named = await this.prisma.intentItem.findMany({
       where: {
         workspaceId: row.workspaceId,

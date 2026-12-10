@@ -35,6 +35,22 @@ export function handoffView(row: IntentHandoff) {
     updatedAt: row.updatedAt.toISOString(),
   };
 }
+/** The item ids each release event of this handoff's PR at its merge commit carried, oldest first. */
+export async function recordedByMerge(
+  db: Pick<IntentTransaction, 'intentReleaseEvent'>,
+  row: Pick<IntentHandoff, 'workspaceId' | 'repoKey' | 'prNumber' | 'mergeCommit'>,
+): Promise<string[][]> {
+  if (!row.mergeCommit || !row.prNumber) return [];
+  const events = await db.intentReleaseEvent.findMany({
+    where: { workspaceId: row.workspaceId, kind: 'release', deliveredRef: row.mergeCommit },
+    orderBy: { seq: 'asc' },
+    select: { data: true },
+  });
+  return events
+    .map((event) => event.data as { pr?: { repoKey: string; number: number }; included?: string[]; retired?: string[] })
+    .filter((data) => data.pr?.repoKey === row.repoKey && data.pr.number === row.prNumber)
+    .map((data) => [...(data.included ?? []), ...(data.retired ?? [])]);
+}
 export async function lockHandoff(tx: IntentTransaction, workspaceId: string, id: string, version: number) {
   await tx.$queryRaw`SELECT id FROM intent_handoffs WHERE workspace_id = ${workspaceId}::uuid AND id = ${id}::uuid FOR UPDATE`;
   const current = await tx.intentHandoff.findFirst({ where: { workspaceId, id } });
@@ -89,16 +105,20 @@ export class IntentHandoffService {
           retires: input.retires,
           supersedesMappingIds: input.supersedesMappingIds,
         };
-        // A row that waits for an acceptance may already have recorded its accepted items.
-        if (old?.deliveryState === 'recorded' || old?.deliveryReason === 'awaiting_acceptance') {
-          const previous = handoffPayload(old);
-          const refs = (delivers: HandoffPayload['delivers']) =>
-            delivers.map(({ itemId, version }) => ({ itemId, version }));
+        if (old) {
           // Only the delivery declaration is frozen; a later push may move headSha and bindings.
-          if (
-            canonicalJson([refs(previous.delivers), previous.retires]) !==
-            canonicalJson([refs(payload.delivers), payload.retires])
-          )
+          // A recorded row freezes all of it. Any other row freezes what its merge has already
+          // put in the ledger, read from the ledger itself: the row's state and reason move.
+          const inLedger = old.deliveryState === 'recorded' ? null : new Set((await recordedByMerge(tx, old)).flat());
+          const frozen = (p: HandoffPayload) =>
+            canonicalJson(
+              [p.delivers, p.retires].map((refs) =>
+                refs
+                  .filter((ref) => !inLedger || inLedger.has(ref.itemId))
+                  .map(({ itemId, version }) => ({ itemId, version })),
+              ),
+            );
+          if (frozen(handoffPayload(old)) !== frozen(payload))
             throw new ConflictException('recorded_delivery_immutable');
         }
         for (const id of input.supersedesMappingIds) {
@@ -139,8 +159,7 @@ export class IntentHandoffService {
                 mappingReason: null,
                 results: results as unknown as Prisma.InputJsonValue,
                 deliveryState: old?.deliveryState === 'recorded' ? 'recorded' : 'pending',
-                // The freeze above reads this reason, so a re-save must not clear it.
-                deliveryReason: old?.deliveryReason === 'awaiting_acceptance' ? 'awaiting_acceptance' : null,
+                deliveryReason: null,
                 deliveryAttempts: 0,
                 mappingAttempts: 0,
                 nextAttemptAt: new Date(),
