@@ -96,14 +96,12 @@ describe('TokensController — intent-agent scope needs a user session', () => {
     controller = new TokensController(svc as unknown as TokensService);
   });
 
-  it('refuses a service token minting intent-agent, closing the wildcard delegation path', async () => {
+  it.each([
+    TokenScope.IntentAgent,
+    TokenScope.ReadOnly,
+  ])('refuses a service token minting %s, closing the wildcard delegation path', async (scope) => {
     await expect(
-      controller.createToken(
-        'ws_1',
-        { name: 'agent', scope: TokenScope.IntentAgent } as CreateTokenInput,
-        user,
-        wildcardServiceToken,
-      ),
+      controller.createToken('ws_1', { name: 'agent', scope } as CreateTokenInput, user, wildcardServiceToken),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(svc.createToken).not.toHaveBeenCalled();
   });

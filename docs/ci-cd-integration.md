@@ -311,6 +311,7 @@ an admin **from a user session** — a service token cannot mint one:
 |-------|-------------|-----|
 | `ci` (default) | `parser:read`, `parser:write`, `result:read`, `result:write`, `repo:push`, `intent:release`, `intent:bindings` | One CI/CD token for graph publishing, bindings and deployment releases |
 | `intent-agent` | `intent:read`, `intent:propose` | Hosted MCP credential for agents |
+| `read-only` | `intent:read` | Hosted MCP credential that reads the graph and intent and proposes nothing |
 
 Existing standard CI tokens gain `intent:release` and `intent:bindings` through migration
 `20260912233000_ci_token_intent_permissions`. Their secret values, hashes and expiry stay unchanged;

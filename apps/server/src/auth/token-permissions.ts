@@ -81,6 +81,13 @@ export const INTENT_AGENT_TOKEN_PERMISSIONS: TokenPermission[] = [
 ];
 
 /**
+ * Read-only hosted MCP credential: intent reads only. The MCP graph tools ask a
+ * service token for no permission, so this is the whole read surface without
+ * the right to propose.
+ */
+export const READ_ONLY_TOKEN_PERMISSIONS: TokenPermission[] = [TokenPermission.IntentRead];
+
+/**
  * Permissions granted to a telemetry ingest token.
  *
  * Narrow by design: only `telemetry:write`, so a leaked telemetry token can push

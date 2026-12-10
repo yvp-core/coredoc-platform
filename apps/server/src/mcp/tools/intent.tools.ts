@@ -81,6 +81,7 @@ import { TokenPermission } from '../../auth/token-permissions.js';
 import type { WorkspaceMemberRole } from '../../modules/members/dto/workspace-role.enum.js';
 import { MetricsService } from '../../modules/metrics/metrics.service.js';
 import { IntentEnabledToolGuard } from '../intent-enabled.tool-guard.js';
+import { IntentProposeToolGuard, UserSessionToolGuard } from '../service-token.tool-guards.js';
 import {
   AddIntentAnchorSchema,
   ArchiveIntentDimensionSchema,
@@ -963,7 +964,7 @@ export class IntentTools {
     });
   }
 
-  @ToolGuards([IntentEnabledToolGuard])
+  @ToolGuards([IntentEnabledToolGuard, IntentProposeToolGuard])
   @Tool({
     name: 'intent_propose',
     annotations: toolAnnotations('intent_propose'),
@@ -985,7 +986,7 @@ export class IntentTools {
     });
   }
 
-  @ToolGuards([IntentEnabledToolGuard])
+  @ToolGuards([IntentEnabledToolGuard, UserSessionToolGuard])
   @Tool({
     name: 'intent_review',
     annotations: toolAnnotations('intent_review'),
@@ -1005,7 +1006,7 @@ export class IntentTools {
     });
   }
 
-  @ToolGuards([IntentEnabledToolGuard])
+  @ToolGuards([IntentEnabledToolGuard, UserSessionToolGuard])
   @Tool({
     name: 'intent_tree',
     annotations: toolAnnotations('intent_tree'),
@@ -1076,7 +1077,7 @@ export class IntentTools {
     });
   }
 
-  @ToolGuards([IntentEnabledToolGuard])
+  @ToolGuards([IntentEnabledToolGuard, UserSessionToolGuard])
   @Tool({
     name: 'intent_source_update',
     annotations: toolAnnotations('intent_source_update'),
