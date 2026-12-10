@@ -10,6 +10,7 @@ import {
 } from './intent-idempotency.js';
 import type { HandoffPayload, SaveIntentHandoff } from './intent-handoff.operations.js';
 import type { IntentHandoffItemResult } from './intent-handoff-anchors.service.js';
+import { releaseContentHash, resolveIntentReleaseTrigger } from './intent-release.service.js';
 
 export function handoffPayload(row: Pick<IntentHandoff, 'payload'>): HandoffPayload {
   return row.payload as unknown as HandoffPayload;
@@ -25,12 +26,30 @@ export function handoffView(row: IntentHandoff) {
     headSha: row.headSha,
     prNumber: row.prNumber,
     ...handoffPayload(row),
+    // The candidate hash is the server's own note; what is read back must save again as it is.
+    delivers: handoffPayload(row).delivers.map(({ itemId, version }) => ({ itemId, version })),
     mapping: { state: row.mappingState, reason: row.mappingReason, results: row.results },
     delivery: { state: row.deliveryState, reason: row.deliveryReason },
     mergeCommit: row.mergeCommit,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+/** The item ids each release event of this handoff's PR at its merge commit carried, oldest first. */
+export async function recordedByMerge(
+  db: Pick<IntentTransaction, 'intentReleaseEvent'>,
+  row: Pick<IntentHandoff, 'workspaceId' | 'repoKey' | 'prNumber' | 'mergeCommit'>,
+): Promise<string[][]> {
+  if (!row.mergeCommit || !row.prNumber) return [];
+  const events = await db.intentReleaseEvent.findMany({
+    where: { workspaceId: row.workspaceId, kind: 'release', deliveredRef: row.mergeCommit },
+    orderBy: { seq: 'asc' },
+    select: { data: true },
+  });
+  return events
+    .map((event) => event.data as { pr?: { repoKey: string; number: number }; included?: string[]; retired?: string[] })
+    .filter((data) => data.pr?.repoKey === row.repoKey && data.pr.number === row.prNumber)
+    .map((data) => [...(data.included ?? []), ...(data.retired ?? [])]);
 }
 export async function lockHandoff(tx: IntentTransaction, workspaceId: string, id: string, version: number) {
   await tx.$queryRaw`SELECT id FROM intent_handoffs WHERE workspace_id = ${workspaceId}::uuid AND id = ${id}::uuid FOR UPDATE`;
@@ -69,18 +88,47 @@ export class IntentHandoffService {
           });
           if (samePr) throw new ConflictException('pr_already_has_handoff');
         }
+        const declared = await tx.intentItem.findMany({
+          where: { workspaceId, id: { in: input.delivers.map((ref) => ref.itemId) }, authority: 'candidate' },
+        });
+        // Deploy-triggered delivery records the whole declaration in one CI call and has no pass
+        // that could deliver the rest after an acceptance, so a candidate is refused here, early.
+        if (declared.some((item) => input.delivers.some((ref) => ref.itemId === item.id))) {
+          const workspace = await tx.workspace.findUnique({
+            where: { id: workspaceId },
+            select: { intentReleaseTrigger: true },
+          });
+          if (resolveIntentReleaseTrigger(repo.intentReleaseTrigger, workspace?.intentReleaseTrigger) === 'deploy')
+            throw new ConflictException('candidate_delivery_needs_merge_trigger');
+        }
+        const before = old ? handoffPayload(old).delivers : [];
         const payload: HandoffPayload = {
           bindings: input.bindings,
-          delivers: input.delivers,
+          delivers: input.delivers.map((ref) => {
+            const candidate = declared.find((item) => item.id === ref.itemId && item.version === ref.version);
+            // A re-save after the acceptance keeps what the first save read of the candidate.
+            const candidateContentHash = candidate
+              ? releaseContentHash(candidate)
+              : before.find((b) => b.itemId === ref.itemId && b.version === ref.version)?.candidateContentHash;
+            return candidateContentHash ? { ...ref, candidateContentHash } : ref;
+          }),
           retires: input.retires,
           supersedesMappingIds: input.supersedesMappingIds,
         };
-        if (old?.deliveryState === 'recorded') {
-          const previous = handoffPayload(old);
+        if (old) {
           // Only the delivery declaration is frozen; a later push may move headSha and bindings.
-          if (
-            canonicalJson([previous.delivers, previous.retires]) !== canonicalJson([payload.delivers, payload.retires])
-          )
+          // A recorded row freezes all of it. Any other row freezes what its merge has already
+          // put in the ledger, read from the ledger itself: the row's state and reason move.
+          const inLedger = old.deliveryState === 'recorded' ? null : new Set((await recordedByMerge(tx, old)).flat());
+          const frozen = (p: HandoffPayload) =>
+            canonicalJson(
+              [p.delivers, p.retires].map((refs) =>
+                refs
+                  .filter((ref) => !inLedger || inLedger.has(ref.itemId))
+                  .map(({ itemId, version }) => ({ itemId, version })),
+              ),
+            );
+          if (frozen(handoffPayload(old)) !== frozen(payload))
             throw new ConflictException('recorded_delivery_immutable');
         }
         for (const id of input.supersedesMappingIds) {

@@ -1089,6 +1089,25 @@ describe('intent_handoff hosted session boundary', () => {
     expect(answer.status).toBe('permission_denied');
     expect(m.handoffs.save).not.toHaveBeenCalled();
   });
+  it('lets the token of an agent-run turn save, for the member who started the run', async () => {
+    const m = mocks();
+    configured(m);
+    const turn = { ...tokenReq(['intent:propose']), serviceTokenTurnId: 'turn-1' } as unknown as Request;
+    await build(m).intentHandoff({ action: 'save', request: draft }, {} as Context, turn);
+    expect(m.handoffs.save).toHaveBeenCalledWith(
+      WORKSPACE_ID,
+      { id: 'token_creator', role: 'service_token' },
+      expect.objectContaining({ id: draft.id }),
+    );
+  });
+  it('refuses a turn token that may not propose', async () => {
+    const m = mocks();
+    configured(m);
+    const turn = { ...tokenReq(['intent:read']), serviceTokenTurnId: 'turn-1' } as unknown as Request;
+    const answer = read(await build(m).intentHandoff({ action: 'save', request: draft }, {} as Context, turn));
+    expect(answer.status).toBe('permission_denied');
+    expect(m.handoffs.save).not.toHaveBeenCalled();
+  });
   it('uses trusted workspace for reads and refuses an injected workspace argument', async () => {
     const m = mocks();
     configured(m);

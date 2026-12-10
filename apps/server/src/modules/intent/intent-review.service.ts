@@ -106,7 +106,7 @@ export class IntentReviewService {
     const sourceKind = reviewSourceKind(input.authorizingSource);
     assertDistinctSubjects(input.decisions);
 
-    return runIntentMutation(
+    const result = await runIntentMutation(
       this.prisma,
       {
         workspaceId,
@@ -136,6 +136,17 @@ export class IntentReviewService {
         return { response: { decisions }, audits: [] };
       },
     );
+    // A merged PR may be waiting for exactly these decisions to record its delivery. Woken after
+    // the commit, with no item lock held: a release locks the handoff first and its items second.
+    // A failed wake-up must not fail a review that is already committed; the hourly pass of a
+    // waiting handoff picks it up.
+    await this.prisma.intentHandoff
+      .updateMany({
+        where: { workspaceId, deliveryState: 'pending', deliveryReason: 'awaiting_acceptance' },
+        data: { nextAttemptAt: new Date() },
+      })
+      .catch(() => undefined);
+    return result;
   }
 
   /**

@@ -298,6 +298,11 @@ describe('IntentHandoffProcessor — per-item ordering and bounded retries (BR-6
     const disjoint = { ...declaring('h_x', 1, 'item-x'), mergedAt: earlier };
     const shared = { ...declaring('h_z', 2, 'item-y'), mergedAt: earlier };
     const findMany = vi.fn().mockResolvedValue([disjoint]);
+    // No shared item is a candidate, and neither PR has recorded anything yet.
+    Object.assign(prisma, {
+      intentItem: { findMany: vi.fn().mockResolvedValue([]) },
+      intentReleaseEvent: { findMany: vi.fn().mockResolvedValue([]) },
+    });
     (prisma.intentHandoff as Record<string, unknown>).findMany = findMany;
     const { processor } = build(prisma);
     const hasEarlierMerge = (
