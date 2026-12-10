@@ -405,7 +405,7 @@ function RunPage({
           />
           <ArtifactCards run={run} specs={proposals} activity={activity.data} onOpen={setDrawer} />
           <ChangeCard slug={slug} run={run} />
-          {run.workflow.repositories === 'none' && <RunConsultants wsId={wsId} run={run} canManage={canManage} />}
+          {run.workflow.repositories === 'none' && <RunConsultants wsId={wsId} run={run} />}
           <RunDetails run={run} />
         </aside>
         <div className="flex min-w-0 flex-col gap-3">

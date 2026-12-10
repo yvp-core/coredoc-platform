@@ -1253,15 +1253,20 @@ describe('agent runs routes', () => {
       expect(await within(block).findByLabelText('Consultant to assign')).toBeInTheDocument();
     });
 
-    it('a member sees the assigned consultants without the controls', async () => {
-      detail = { ...detail, consultants: [{ userId: 'c1', email: 'first@example.test' }] };
+    it('a member who is not an admin gets the controls, and is told when the workflow’s rule refuses them', async () => {
+      assignRefusal = {
+        status: 403,
+        code: 'WORKFLOW_NOT_ALLOWED',
+        message: 'Your workspace access does not allow answering or approving runs of workflow "default"',
+      };
       mount(`/w/acme/agent-runs/${RUN_ID}`);
       const block = await screen.findByRole('region', { name: 'Consultants' });
+      const picker = within(block).getByLabelText('Consultant to assign');
+      await within(picker).findByRole('option', { name: 'first@example.test' });
+      fireEvent.change(picker, { target: { value: 'c1' } });
+      fireEvent.click(within(block).getByRole('button', { name: 'Assign' }));
 
-      expect(block).toHaveTextContent('first@example.test');
-      expect(within(block).queryByRole('button')).toBeNull();
-      expect(within(block).queryByLabelText('Consultant to assign')).toBeNull();
-      expect(requested).not.toContain('/api/v1/workspaces/ws1/members');
+      expect(await within(block).findByRole('alert')).toHaveTextContent('does not allow answering or approving');
     });
 
     it('shows no consultants block on a run that works on repositories', async () => {

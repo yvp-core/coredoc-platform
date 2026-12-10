@@ -10,14 +10,14 @@ import { Select } from '@/components/ui/select';
 import type { AgentRunDetail, RunConsultant } from './types';
 
 /**
- * Who of the workspace's consultants sees the run: only those assigned to it. Admins and owners
- * assign and remove them; everyone else reads the list.
+ * Who of the workspace's consultants sees the run: only those assigned to it. The workflow's
+ * responders assign and remove them; the server refuses anyone else, as it does an answer.
  */
-export function RunConsultants({ wsId, run, canManage }: { wsId: string; run: AgentRunDetail; canManage: boolean }) {
+export function RunConsultants({ wsId, run }: { wsId: string; run: AgentRunDetail }) {
   const queryClient = useQueryClient();
   const pickerId = useId();
   const [chosen, setChosen] = useState('');
-  const members = useQuery({ ...membersQueryOptions(wsId), enabled: canManage });
+  const members = useQuery(membersQueryOptions(wsId));
   const detailKey = ['ws', wsId, 'agent-runs', run.id] as const;
   // A detail poll already under way would bring back the list as it was before the change.
   const onMutate = () => queryClient.cancelQueries({ queryKey: detailKey, exact: true });
@@ -51,30 +51,28 @@ export function RunConsultants({ wsId, run, canManage }: { wsId: string; run: Ag
           {run.consultants.map((consultant) => (
             <li key={consultant.userId} className="flex items-center justify-between gap-2 text-[13px] text-ink-2">
               <span className="min-w-0 truncate">{consultant.email}</span>
-              {canManage && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={busy}
-                  aria-label={`Remove ${consultant.email}`}
-                  onClick={() => unassign.mutate({ wsId, runId: run.id, userId: consultant.userId })}
-                >
-                  Remove
-                </Button>
-              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                aria-label={`Remove ${consultant.email}`}
+                onClick={() => unassign.mutate({ wsId, runId: run.id, userId: consultant.userId })}
+              >
+                Remove
+              </Button>
             </li>
           ))}
         </ul>
       )}
-      {canManage && members.isError ? (
+      {members.isError ? (
         <p role="alert" className="text-[12.5px] text-danger-text">
           The workspace's consultants could not be loaded.{' '}
           <button type="button" className="underline underline-offset-2" onClick={() => void members.refetch()}>
             Retry
           </button>
         </p>
-      ) : canManage ? (
+      ) : (
         <form
           className="flex items-center gap-2"
           onSubmit={(event) => {
@@ -103,7 +101,7 @@ export function RunConsultants({ wsId, run, canManage }: { wsId: string; run: Ag
             {assign.isPending ? 'Assigning…' : 'Assign'}
           </Button>
         </form>
-      ) : null}
+      )}
       {error && (
         <p role="alert" className="text-[12.5px] text-danger-text">
           {error instanceof ApiError ? error.message : 'The change was not saved.'}

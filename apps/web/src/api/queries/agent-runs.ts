@@ -208,7 +208,7 @@ export function renameAgentRun(params: {
   });
 }
 
-/** Assigns a consultant to a run that works on no repository; assigning twice changes nothing. Admins and owners only. */
+/** Assigns a consultant to a run that works on no repository; assigning twice changes nothing. The workflow's responders only. */
 export function assignRunConsultant(params: {
   wsId: string;
   runId: string;
