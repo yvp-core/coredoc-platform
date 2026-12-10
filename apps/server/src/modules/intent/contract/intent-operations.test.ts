@@ -121,6 +121,38 @@ describe('propose', () => {
     expect(error.path).toEqual(['items', '0', 'statement']);
   });
 
+  it("refuses an id of the item's own sources in the stored text, and nothing that only looks like one", () => {
+    const sources = [{ kind: 'issue', ref: 'https://tracker.example.com/browse/SHOP-412', localId: 'US-3' }];
+    for (const [field, text] of [
+      ['title', 'Refund window (US-3)'],
+      ['statement', 'Per SHOP-77 a refund is accepted for 30 days.'],
+      ['rationale', 'Decided in US3.2.'],
+    ]) {
+      const error = violation(() =>
+        parseContract(ProposeIntentItemsSchema, proposeRequest([proposal({ sources, [field]: text })])),
+      );
+      expect(error.path).toEqual(['items', '0', field]);
+    }
+    expect(() =>
+      parseContract(
+        ProposeIntentItemsSchema,
+        proposeRequest([proposal({ sources, statement: 'Dates follow ISO-8601; breaks follow NR-17.' })]),
+      ),
+    ).not.toThrow();
+    // A one-letter row id and a spec file named after a standard ban nothing.
+    expect(() =>
+      parseContract(
+        ProposeIntentItemsSchema,
+        proposeRequest([
+          proposal({
+            sources: [{ kind: 'spec', ref: 'docs/UTF-8.md', localId: 'P1' }],
+            statement: 'P2 incidents are answered within 4 hours, in UTF-8.',
+          }),
+        ]),
+      ),
+    ).not.toThrow();
+  });
+
   it('validates an optional payload against its kind and reports the path inside the request', () => {
     const error = violation(() =>
       parseContract(
