@@ -357,15 +357,23 @@ export const ProposedIntentItemSchema = z
  * item's own sources (US-3, PROD-123) in the stored text ties the rule to one review round, and
  * instructions not to write it there did not hold, so the write is refused.
  * Only prefixes the item's own sources carry are looked for: "NR-17" or "ISO-8601" in a rule stay legal.
+ * A one-letter row id (P1) gives no prefix, or "P2 incidents" and "A4 paper" would be refused; an issue
+ * key is read only from an issue source, so a spec file named after a standard does not ban the standard.
  */
 function reviewIdsInText(
-  value: { title: string; statement: string; rationale?: string; sources: { ref: string; localId: string }[] },
+  value: {
+    title: string;
+    statement: string;
+    rationale?: string;
+    sources: { kind: string; ref: string; localId: string }[];
+  },
   context: z.RefinementCtx,
 ): void {
   const prefixes = new Set<string>();
   for (const source of value.sources) {
-    const local = /^([A-Z]{1,10})-?\d/.exec(source.localId);
+    const local = /^([A-Z]{2,10})-?\d/.exec(source.localId);
     if (local?.[1]) prefixes.add(local[1]);
+    if (source.kind !== 'issue') continue;
     for (const key of source.ref.matchAll(/\b([A-Z]{2,10})-\d+\b/g)) if (key[1]) prefixes.add(key[1]);
   }
   if (prefixes.size === 0) return;

@@ -139,6 +139,18 @@ describe('propose', () => {
         proposeRequest([proposal({ sources, statement: 'Dates follow ISO-8601; breaks follow NR-17.' })]),
       ),
     ).not.toThrow();
+    // A one-letter row id and a spec file named after a standard ban nothing.
+    expect(() =>
+      parseContract(
+        ProposeIntentItemsSchema,
+        proposeRequest([
+          proposal({
+            sources: [{ kind: 'spec', ref: 'docs/UTF-8.md', localId: 'P1' }],
+            statement: 'P2 incidents are answered within 4 hours, in UTF-8.',
+          }),
+        ]),
+      ),
+    ).not.toThrow();
   });
 
   it('validates an optional payload against its kind and reports the path inside the request', () => {
