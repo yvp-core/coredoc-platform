@@ -18,11 +18,11 @@ const ADMIN_ROLES = new Set(['admin', 'owner']);
 /**
  * Who may act on a workflow's runs: a minimum role, exactly the named members, or the product
  * members (admins and the owner too). `workflowAccess` holds who may start, re-run or continue;
- * `workflowResponders` who of the team may answer questions, hand one to a consultant, and accept or
- * send back proposals.
+ * `workflowResponders` who of the team may answer questions, assign a consultant to a run, hand one
+ * question to them, and accept or send back proposals.
  *
- * `workflowResponders` does not reach a consultant: a manager assigns a consultant to one run, a
- * responder hands them one question, and that is the whole of what they may answer.
+ * `workflowResponders` does not reach a consultant: a responder assigns a consultant to one run and
+ * hands them one question, and that is the whole of what they may answer.
  */
 export const WorkflowAccessSchema = z.record(
   z.string().regex(WORKFLOW_ID_PATTERN),
