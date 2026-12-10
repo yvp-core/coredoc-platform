@@ -562,6 +562,14 @@ describe.skipIf(!URL)('hosted handoff server flow (PostgreSQL + graph)', () => {
     expect(await included()).toHaveLength(2);
   });
 
+  it('refuses a candidate in delivers where delivery is recorded at deploy', async () => {
+    await prisma.workspace.update({ where: { id: workspaceId }, data: { intentReleaseTrigger: 'deploy' } });
+    const late = await item('candidate');
+    await expect(save(late, { bindings: [], delivers: [{ itemId: late, version: 1 }] })).rejects.toThrow(
+      'candidate_delivery_needs_merge_trigger',
+    );
+  });
+
   it('re-plans from the ledger when another worker recorded part of its plan first', async () => {
     const [first, second, third] = [await item('candidate'), await item('candidate'), await item('candidate')];
     const { input } = await save(first, {

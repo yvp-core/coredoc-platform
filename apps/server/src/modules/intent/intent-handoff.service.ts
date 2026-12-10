@@ -10,7 +10,7 @@ import {
 } from './intent-idempotency.js';
 import type { HandoffPayload, SaveIntentHandoff } from './intent-handoff.operations.js';
 import type { IntentHandoffItemResult } from './intent-handoff-anchors.service.js';
-import { releaseContentHash } from './intent-release.service.js';
+import { releaseContentHash, resolveIntentReleaseTrigger } from './intent-release.service.js';
 
 export function handoffPayload(row: Pick<IntentHandoff, 'payload'>): HandoffPayload {
   return row.payload as unknown as HandoffPayload;
@@ -91,6 +91,16 @@ export class IntentHandoffService {
         const declared = await tx.intentItem.findMany({
           where: { workspaceId, id: { in: input.delivers.map((ref) => ref.itemId) }, authority: 'candidate' },
         });
+        // Deploy-triggered delivery records the whole declaration in one CI call and has no pass
+        // that could deliver the rest after an acceptance, so a candidate is refused here, early.
+        if (declared.some((item) => input.delivers.some((ref) => ref.itemId === item.id))) {
+          const workspace = await tx.workspace.findUnique({
+            where: { id: workspaceId },
+            select: { intentReleaseTrigger: true },
+          });
+          if (resolveIntentReleaseTrigger(repo.intentReleaseTrigger, workspace?.intentReleaseTrigger) === 'deploy')
+            throw new ConflictException('candidate_delivery_needs_merge_trigger');
+        }
         const before = old ? handoffPayload(old).delivers : [];
         const payload: HandoffPayload = {
           bindings: input.bindings,
