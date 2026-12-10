@@ -562,6 +562,28 @@ describe.skipIf(!URL)('hosted handoff server flow (PostgreSQL + graph)', () => {
     expect(await included()).toHaveLength(2);
   });
 
+  it('records a shared late item in merge order: the earlier PR that waited for it goes first', async () => {
+    const late = await item('candidate');
+    const delivers = [{ itemId: late, version: 1 }];
+    const older = await save(late, { prNumber: 1, bindings: [], delivers });
+    const newer = await save(late, { prNumber: 2, bindings: [], delivers });
+    source.pulls = {
+      1: { merged_at: new Date(Date.now() - 120_000).toISOString(), merge_commit_sha: 'd'.repeat(40) },
+      2: { merged_at: new Date(Date.now() - 60_000).toISOString(), merge_commit_sha: 'e'.repeat(40) },
+    };
+    await processor.process(workspaceId, older.input.id);
+    await processor.process(workspaceId, newer.input.id);
+    await accept(late, 1);
+    await processor.process(workspaceId, newer.input.id);
+    expect(await included()).toEqual([]);
+    expect((await read(newer.input.id)).deliveryReason).toBe('awaiting_earlier_merge');
+    await processor.process(workspaceId, older.input.id);
+    await processor.process(workspaceId, newer.input.id);
+    expect(await included()).toEqual([[late], [late]]);
+    expect((await read(older.input.id)).deliveryState).toBe('recorded');
+    expect((await read(newer.input.id)).deliveryState).toBe('recorded');
+  });
+
   it('refuses a candidate in delivers where delivery is recorded at deploy', async () => {
     await prisma.workspace.update({ where: { id: workspaceId }, data: { intentReleaseTrigger: 'deploy' } });
     const late = await item('candidate');
@@ -598,6 +620,10 @@ describe.skipIf(!URL)('hosted handoff server flow (PostgreSQL + graph)', () => {
     const { input } = await save(late, { bindings: [], delivers: [{ itemId: late, version: 1 }] });
     await processor.process(workspaceId, input.id);
     expect(await read(input.id)).toMatchObject({ deliveryState: 'pending', deliveryReason: 'awaiting_acceptance' });
+    // Provider errors scattered over a long wait do not add up to needs_attention.
+    await prisma.intentHandoff.update({ where: { id: input.id }, data: { deliveryAttempts: 11 } });
+    await processor.process(workspaceId, input.id);
+    expect(await read(input.id)).toMatchObject({ deliveryState: 'pending', deliveryAttempts: 0 });
 
     await prisma.intentItem.update({
       where: { workspaceId_id: { workspaceId, id: late } },

@@ -168,7 +168,11 @@ export class IntentHandoffProcessor {
         latest.mergedAt !== null && state === 'pending' && !unboundedWaits.has(reason ?? '');
       const deliveryRetry = retrying(latest.deliveryState, latest.deliveryReason);
       const mappingRetry = retrying(latest.mappingState, latest.mappingReason);
-      const deliveryAttempts = latest.deliveryAttempts + (deliveryRetry ? 1 : 0);
+      // The bound is for consecutive retries after a merge. A wait for an acceptance has no time
+      // limit, so a pass that ends waiting starts the count again: scattered provider errors
+      // over days must not add up to needs_attention.
+      const deliveryAttempts =
+        latest.deliveryReason === 'awaiting_acceptance' ? 0 : latest.deliveryAttempts + (deliveryRetry ? 1 : 0);
       const mappingAttempts = latest.mappingAttempts + (mappingRetry ? 1 : 0);
       const deliveryState =
         deliveryRetry && deliveryAttempts >= MAX_POST_MERGE_ATTEMPTS ? 'needs_attention' : latest.deliveryState;
@@ -560,18 +564,34 @@ export class IntentHandoffProcessor {
         id: { not: row.id },
         prNumber: { not: null },
         deliveryState: 'pending',
-        // A row that only waits for an acceptance has recorded what it could and blocks nobody.
-        OR: [{ deliveryReason: null }, { deliveryReason: { not: 'awaiting_acceptance' } }],
       },
-      select: { id: true, payload: true, mergedAt: true, prObservedAt: true },
+      select: { id: true, payload: true, mergedAt: true, prObservedAt: true, prNumber: true, mergeCommit: true },
     });
     // Ordering is per item (BR-6): only a PR that shares one of this row's items can
     // make this delivery late. Disjoint PRs of the repository proceed independently.
     const own = new Set(declaredItems(row));
-    const blockers = others.filter((other) => {
-      if (!declaredItems(other).some((itemId) => own.has(itemId))) return false;
-      return other.mergedAt ? other.mergedAt < mergedAt : !other.prObservedAt || other.prObservedAt < mergedAt;
-    });
+    const shared = (other: (typeof others)[number]) => declaredItems(other).filter((itemId) => own.has(itemId));
+    // A PR owes the ledger nothing for an item it has already recorded, nor for one that is
+    // still a candidate: it waits for that acceptance itself, and blocks once it is given.
+    const candidates = new Set(
+      (
+        await this.prisma.intentItem.findMany({
+          where: { workspaceId: row.workspaceId, id: { in: others.flatMap(shared) }, authority: 'candidate' },
+          select: { id: true },
+        })
+      ).map((item) => item.id),
+    );
+    const blockers: typeof others = [];
+    for (const other of others) {
+      const open = shared(other).filter((itemId) => !candidates.has(itemId));
+      if (!open.length) continue;
+      const done = new Set(
+        (await recordedByMerge(this.prisma, { ...other, workspaceId: row.workspaceId, repoKey: row.repoKey })).flat(),
+      );
+      if (open.every((itemId) => done.has(itemId))) continue;
+      if (other.mergedAt ? other.mergedAt < mergedAt : !other.prObservedAt || other.prObservedAt < mergedAt)
+        blockers.push(other);
+    }
     if (!blockers.length) return false;
     await this.prisma.intentHandoff.updateMany({
       // Pending attempts already have a due time (or an active worker claim).
