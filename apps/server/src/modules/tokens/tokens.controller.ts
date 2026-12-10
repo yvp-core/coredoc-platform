@@ -24,7 +24,7 @@ import {
 import { WorkspaceRole } from '../../auth/decorators/workspace-role.decorator.js';
 import { RequirePermission } from '../../auth/decorators/require-permission.decorator.js';
 import { CurrentUser, type AuthUser } from '../../auth/decorators/current-user.decorator.js';
-import { isWildcardExemptPermission } from '../../auth/token-permissions.js';
+import { isWildcardExemptPermission, READ_ONLY_TOKEN_PERMISSIONS } from '../../auth/token-permissions.js';
 import { TokensService } from './tokens.service.js';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 import { dtoFieldMessages } from '../../common/pipes/dto-field-messages.js';
@@ -36,11 +36,16 @@ function isServiceTokenRequest(request: Request): boolean {
 }
 
 const INTENT_AGENT_USER_SESSION_RULE =
-  'Minting or revealing a CI, intent-agent or agent-runner token requires a user session, not a service token: ' +
+  'Minting or revealing a CI, intent-agent, read-only or agent-runner token requires a user session, not a service token: ' +
   'these scopes are granted only by a human admin, and a service token must not obtain them by delegation';
 
 /** The scopes whose permissions a service token must never obtain by delegation. */
-const USER_SESSION_ONLY_SCOPES: TokenScope[] = [TokenScope.Ci, TokenScope.IntentAgent, TokenScope.AgentRunner];
+const USER_SESSION_ONLY_SCOPES: TokenScope[] = [
+  TokenScope.Ci,
+  TokenScope.IntentAgent,
+  TokenScope.ReadOnly,
+  TokenScope.AgentRunner,
+];
 
 /** Curated per scope — a request never supplies a permission array. */
 const SCOPE_PERMISSIONS: Record<Exclude<TokenScope, TokenScope.Telemetry>, TokenPermission[]> = {
@@ -48,6 +53,7 @@ const SCOPE_PERMISSIONS: Record<Exclude<TokenScope, TokenScope.Telemetry>, Token
   // Read + propose and nothing else: authority changes have no permission to
   // grant (see TokenPermission.IntentPropose).
   [TokenScope.IntentAgent]: INTENT_AGENT_TOKEN_PERMISSIONS,
+  [TokenScope.ReadOnly]: READ_ONLY_TOKEN_PERMISSIONS,
   [TokenScope.AgentRunner]: AGENT_RUNNER_TOKEN_PERMISSIONS,
 };
 

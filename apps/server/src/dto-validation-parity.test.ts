@@ -231,7 +231,7 @@ const TABLE: Case[] = [
     {
       statusCode: 400,
       message:
-        'name should not be empty; scope must be one of the following values: ci, intent-agent, telemetry, agent-runner',
+        'name should not be empty; scope must be one of the following values: ci, intent-agent, read-only, telemetry, agent-runner',
     },
   ],
   [

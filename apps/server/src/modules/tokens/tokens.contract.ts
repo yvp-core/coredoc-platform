@@ -17,6 +17,8 @@ export enum TokenScope {
   Ci = 'ci',
   /** Hosted MCP intent credential — INTENT_AGENT_TOKEN_PERMISSIONS (read + propose only). */
   IntentAgent = 'intent-agent',
+  /** Hosted MCP read credential — READ_ONLY_TOKEN_PERMISSIONS (graph and intent reads, no proposals). */
+  ReadOnly = 'read-only',
   /** Refused here; minted only by the member-only telemetry-token endpoint. */
   Telemetry = 'telemetry',
   /** Cloud agent runner credential — AGENT_RUNNER_TOKEN_PERMISSIONS, the runner API only. */
