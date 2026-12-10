@@ -22,7 +22,7 @@ import { PrismaClient } from '../../generated/prisma/client.js';
 import type { PrismaService } from '../../database/prisma.service.js';
 import type { WorkspaceMcpContextService } from '../../mcp/workspace-mcp-context.service.js';
 import { graphRepoHashOf } from '../repos/repo-intent-identity.js';
-import { IntentHandoffService } from './intent-handoff.service.js';
+import { handoffView, IntentHandoffService } from './intent-handoff.service.js';
 import { IntentHandoffProcessor } from './intent-handoff-processor.service.js';
 import { IntentHandoffAnchorsService } from './intent-handoff-anchors.service.js';
 import type { IntentHandoffGithubService } from './intent-handoff-github.service.js';
@@ -541,14 +541,17 @@ describe.skipIf(!URL)('hosted handoff server flow (PostgreSQL + graph)', () => {
     });
     await processor.process(workspaceId, input.id);
     expect(await included()).toEqual([[ready]]);
-    expect(await read(input.id)).toMatchObject({
-      deliveryState: 'pending',
-      deliveryReason: 'awaiting_acceptance',
-      nextAttemptAt: null,
-    });
+    const waiting = await read(input.id);
+    expect(waiting).toMatchObject({ deliveryState: 'pending', deliveryReason: 'awaiting_acceptance' });
+    expect(waiting.nextAttemptAt!.getTime()).toBeGreaterThan(Date.now() + 30 * 60_000);
+    // What is read back saves again as it is, and the recorded declaration stays frozen.
+    expect(handoffView(waiting).delivers).toEqual(input.delivers);
+    await expect(
+      store.save(workspaceId, actor, { ...input, expectedVersion: 1, idempotencyKey: randomUUID(), delivers: [] }),
+    ).rejects.toThrow('recorded_delivery_immutable');
 
     await accept(late, 1);
-    expect((await read(input.id)).nextAttemptAt).not.toBeNull();
+    expect((await read(input.id)).nextAttemptAt!.getTime()).toBeLessThanOrEqual(Date.now());
     await processor.process(workspaceId, input.id);
     expect(await included()).toEqual([[ready], [late]]);
     expect(await read(input.id)).toMatchObject({ deliveryState: 'recorded', deliveryReason: null });

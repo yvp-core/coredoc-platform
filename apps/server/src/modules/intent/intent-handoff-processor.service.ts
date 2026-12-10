@@ -20,6 +20,7 @@ import { ReleaseActorKind, type ReleaseEvent } from './intent-release.fold.js';
 const actor = { id: 'system:intent-handoff', role: 'system' };
 /** The record response (fresh or replayed); only the fields this file reads are typed. */
 type RecordedRelease = { event: { seq: number } } & Record<string, unknown>;
+const unpolled = ['awaiting_production_deploy', 'manual_delivery', 'awaiting_acceptance'];
 const retryAt = () => new Date(Date.now() + 5 * 60_000);
 const finished = new Set(['applied', 'recorded', 'discarded', 'superseded']);
 /**
@@ -180,12 +181,13 @@ export class IntentHandoffProcessor {
           mappingAttempts,
           nextAttemptAt:
             mappingState === 'pending' ||
-            (deliveryState === 'pending' &&
-              !['awaiting_production_deploy', 'manual_delivery', 'awaiting_acceptance'].includes(
-                latest.deliveryReason ?? '',
-              ))
+            (deliveryState === 'pending' && !unpolled.includes(latest.deliveryReason ?? ''))
               ? retryAt()
-              : null,
+              : deliveryState === 'pending' && latest.deliveryReason === 'awaiting_acceptance'
+                ? // The review that decides the item wakes the row at once; this hourly pass only
+                  // catches an acceptance that raced a run of this worker.
+                  new Date(Date.now() + 60 * 60_000)
+                : null,
         },
       });
       // An exhausted half moves to attention only while it is still pending: a CI
@@ -464,9 +466,9 @@ export class IntentHandoffProcessor {
     }
     const due = await this.dueNow(row, merge);
     // Items named while they were candidates are delivered when a person accepts them; until
-    // then the row waits without polling, and the review that decides them wakes it.
+    // then the row waits, and the review that decides them wakes it.
     const settled = due.waiting
-      ? { deliveryState: 'pending', deliveryReason: 'awaiting_acceptance', nextAttemptAt: null }
+      ? { deliveryState: 'pending', deliveryReason: 'awaiting_acceptance' }
       : { deliveryState: 'recorded', deliveryReason: null };
     if (!due.delivers.length && !due.retires.length) {
       await this.prisma.intentHandoff.updateMany({
@@ -496,12 +498,8 @@ export class IntentHandoffProcessor {
           pr: { repoKey: row.repoKey, number: row.prNumber! },
         },
         ReleaseActorKind.Connector,
-        { id: row.id, version: row.version },
+        { id: row.id, version: row.version, waiting: due.waiting },
       );
-      await this.prisma.intentHandoff.updateMany({
-        where: { id: row.id, version: row.version },
-        data: settled,
-      });
     } catch (error) {
       await this.deliveryFailure(row, error);
     }

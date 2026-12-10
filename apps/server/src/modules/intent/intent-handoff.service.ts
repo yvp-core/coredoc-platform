@@ -26,6 +26,8 @@ export function handoffView(row: IntentHandoff) {
     headSha: row.headSha,
     prNumber: row.prNumber,
     ...handoffPayload(row),
+    // The candidate hash is the server's own note; what is read back must save again as it is.
+    delivers: handoffPayload(row).delivers.map(({ itemId, version }) => ({ itemId, version })),
     mapping: { state: row.mappingState, reason: row.mappingReason, results: row.results },
     delivery: { state: row.deliveryState, reason: row.deliveryReason },
     mergeCommit: row.mergeCommit,
@@ -73,16 +75,22 @@ export class IntentHandoffService {
         const declared = await tx.intentItem.findMany({
           where: { workspaceId, id: { in: input.delivers.map((ref) => ref.itemId) }, authority: 'candidate' },
         });
+        const before = old ? handoffPayload(old).delivers : [];
         const payload: HandoffPayload = {
           bindings: input.bindings,
           delivers: input.delivers.map((ref) => {
             const candidate = declared.find((item) => item.id === ref.itemId && item.version === ref.version);
-            return candidate ? { ...ref, candidateContentHash: releaseContentHash(candidate) } : ref;
+            // A re-save after the acceptance keeps what the first save read of the candidate.
+            const candidateContentHash = candidate
+              ? releaseContentHash(candidate)
+              : before.find((b) => b.itemId === ref.itemId && b.version === ref.version)?.candidateContentHash;
+            return candidateContentHash ? { ...ref, candidateContentHash } : ref;
           }),
           retires: input.retires,
           supersedesMappingIds: input.supersedesMappingIds,
         };
-        if (old?.deliveryState === 'recorded') {
+        // A row that waits for an acceptance may already have recorded its accepted items.
+        if (old?.deliveryState === 'recorded' || old?.deliveryReason === 'awaiting_acceptance') {
           const previous = handoffPayload(old);
           const refs = (delivers: HandoffPayload['delivers']) =>
             delivers.map(({ itemId, version }) => ({ itemId, version }));

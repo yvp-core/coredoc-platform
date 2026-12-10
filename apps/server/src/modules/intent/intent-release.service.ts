@@ -363,8 +363,13 @@ export class IntentReleaseService {
     actor: IntentActor,
     input: ReleaseCommand,
     actorKind: ReleaseActorKind = ReleaseActorKind.Maintainer,
-    handoff?: { id: string; version: number },
+    handoff?: { id: string; version: number; waiting?: boolean },
   ) {
+    // Written with the event, in one transaction: a handoff that still waits for an acceptance
+    // must never be left `recorded` by a crash between the two writes.
+    const settled = handoff?.waiting
+      ? { deliveryState: 'pending', deliveryReason: 'awaiting_acceptance' }
+      : { deliveryState: 'recorded', deliveryReason: null };
     const automatic = isAutomaticRecord(input);
     const key = automatic ? automaticIdempotencyKey(input) : input.idempotencyKey;
     const reason = defaultReleaseReason(input);
@@ -385,7 +390,7 @@ export class IntentReleaseService {
               await lockHandoff(tx, workspaceId, handoff.id, handoff.version);
               await tx.intentHandoff.update({
                 where: { id: handoff.id },
-                data: { deliveryState: 'recorded', deliveryReason: null },
+                data: settled,
               });
             }
           : undefined,
@@ -408,7 +413,7 @@ export class IntentReleaseService {
           if (handoff)
             await tx.intentHandoff.update({
               where: { id: handoff.id },
-              data: { deliveryState: 'recorded', deliveryReason: null },
+              data: settled,
             });
           return { response: replay.response, audits: [] };
         }
@@ -429,7 +434,7 @@ export class IntentReleaseService {
           if (handoff)
             await tx.intentHandoff.update({
               where: { id: handoff.id },
-              data: { deliveryState: 'recorded', deliveryReason: null },
+              data: settled,
             });
           return { response: legacy.response, audits: [] };
         }
@@ -506,7 +511,7 @@ export class IntentReleaseService {
         if (handoff)
           await tx.intentHandoff.update({
             where: { id: handoff.id },
-            data: { deliveryState: 'recorded', deliveryReason: null },
+            data: settled,
           });
         // The durable event is the audit; it commits alongside the common replay cache.
         return { response, audits: [] };
