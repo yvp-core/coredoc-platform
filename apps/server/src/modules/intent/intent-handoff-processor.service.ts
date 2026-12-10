@@ -13,7 +13,7 @@ import { IntentHandoffAnchorsService } from './intent-handoff-anchors.service.js
 import { IntentHandoffGithubService } from './intent-handoff-github.service.js';
 import { handoffEnvelope, type IntentDeployment, type HandoffSnapshot } from './intent-handoff.operations.js';
 import { handoffPayload, handoffResults, lockHandoff } from './intent-handoff.service.js';
-import { IntentReleaseService, resolveIntentReleaseTrigger } from './intent-release.service.js';
+import { IntentReleaseService, releaseContentHash, resolveIntentReleaseTrigger } from './intent-release.service.js';
 import type { IntentActor } from './intent-idempotency.js';
 import { ReleaseActorKind, type ReleaseEvent } from './intent-release.fold.js';
 
@@ -37,6 +37,7 @@ const unboundedWaits = new Set([
   'manual_delivery',
   'snapshot_does_not_include_merge',
   'graph_write_in_progress',
+  'awaiting_acceptance',
 ]);
 
 @Injectable()
@@ -180,7 +181,9 @@ export class IntentHandoffProcessor {
           nextAttemptAt:
             mappingState === 'pending' ||
             (deliveryState === 'pending' &&
-              !['awaiting_production_deploy', 'manual_delivery'].includes(latest.deliveryReason ?? ''))
+              !['awaiting_production_deploy', 'manual_delivery', 'awaiting_acceptance'].includes(
+                latest.deliveryReason ?? '',
+              ))
               ? retryAt()
               : null,
         },
@@ -326,7 +329,10 @@ export class IntentHandoffProcessor {
           deliveredRef: input.deliveredRef,
           deployId: input.deployId,
           deployedAt: input.deployedAt,
-          trailers: { delivers: payload.delivers, retires: payload.retires },
+          trailers: {
+            delivers: payload.delivers.map(({ itemId, version }) => ({ itemId, version })),
+            retires: payload.retires,
+          },
           pr: { repoKey: row.repoKey, number: row.prNumber! },
         },
         deployKind,
@@ -456,6 +462,19 @@ export class IntentHandoffProcessor {
       });
       return;
     }
+    const due = await this.dueNow(row, merge);
+    // Items named while they were candidates are delivered when a person accepts them; until
+    // then the row waits without polling, and the review that decides them wakes it.
+    const settled = due.waiting
+      ? { deliveryState: 'pending', deliveryReason: 'awaiting_acceptance', nextAttemptAt: null }
+      : { deliveryState: 'recorded', deliveryReason: null };
+    if (!due.delivers.length && !due.retires.length) {
+      await this.prisma.intentHandoff.updateMany({
+        where: { id: row.id, version: row.version, deliveryState: 'pending' },
+        data: settled,
+      });
+      return;
+    }
     if (await this.hasEarlierMerge(row, new Date(mergedAt))) {
       await this.prisma.intentHandoff.updateMany({
         where: { id: row.id, version: row.version, deliveryState: 'pending' },
@@ -471,9 +490,9 @@ export class IntentHandoffProcessor {
           kind: 'release',
           repoKey: row.repoKey,
           deliveredRef: merge,
-          deployId: merge,
+          deployId: due.deployId,
           deployedAt: mergedAt,
-          trailers: { delivers: payload.delivers, retires: payload.retires },
+          trailers: { delivers: due.delivers, retires: due.retires },
           pr: { repoKey: row.repoKey, number: row.prNumber! },
         },
         ReleaseActorKind.Connector,
@@ -481,11 +500,55 @@ export class IntentHandoffProcessor {
       );
       await this.prisma.intentHandoff.updateMany({
         where: { id: row.id, version: row.version },
-        data: { deliveryState: 'recorded', deliveryReason: null },
+        data: settled,
       });
     } catch (error) {
       await this.deliveryFailure(row, error);
     }
+  }
+
+  /**
+   * What this merge can record now: the declarations its earlier records did not carry, less the
+   * items that are still candidates. An item accepted since the save is named at its accepted
+   * version only when it still says what the author of the handoff read; otherwise the declared
+   * version stands and the record refuses it as stale, for a person to decide.
+   */
+  private async dueNow(row: IntentHandoff, merge: string) {
+    const payload = handoffPayload(row);
+    const own = (
+      await this.prisma.intentReleaseEvent.findMany({
+        where: { workspaceId: row.workspaceId, kind: 'release', deliveredRef: merge },
+        select: { data: true },
+      })
+    )
+      .map((event) => event.data as ReleaseEvent['data'])
+      .filter((data) => data.pr?.repoKey === row.repoKey && data.pr.number === row.prNumber);
+    const done = new Set(own.flatMap((data) => [...(data.included ?? []), ...(data.retired ?? [])]));
+    const named = await this.prisma.intentItem.findMany({
+      where: {
+        workspaceId: row.workspaceId,
+        id: { in: payload.delivers.filter((ref) => ref.candidateContentHash).map((ref) => ref.itemId) },
+      },
+    });
+    const delivers: Array<{ itemId: string; version: number }> = [];
+    let waiting = false;
+    for (const ref of payload.delivers) {
+      if (done.has(ref.itemId)) continue;
+      const item = ref.candidateContentHash ? named.find((i) => i.id === ref.itemId) : undefined;
+      if (item?.authority === 'candidate') {
+        waiting = true;
+        continue;
+      }
+      const unchanged = item?.authority === 'accepted' && releaseContentHash(item) === ref.candidateContentHash;
+      delivers.push({ itemId: ref.itemId, version: unchanged ? item.version : ref.version });
+    }
+    return {
+      delivers,
+      retires: payload.retires.filter((ref) => !done.has(ref.itemId)),
+      waiting,
+      // The first record keeps the merge as its deploy id; a later one needs its own key.
+      deployId: own.length ? `${merge}:${own.length + 1}` : merge,
+    };
   }
 
   private async hasEarlierMerge(row: IntentHandoff, mergedAt: Date): Promise<boolean> {
@@ -499,6 +562,8 @@ export class IntentHandoffProcessor {
         id: { not: row.id },
         prNumber: { not: null },
         deliveryState: 'pending',
+        // A row that only waits for an acceptance has recorded what it could and blocks nobody.
+        OR: [{ deliveryReason: null }, { deliveryReason: { not: 'awaiting_acceptance' } }],
       },
       select: { id: true, payload: true, mergedAt: true, prObservedAt: true },
     });

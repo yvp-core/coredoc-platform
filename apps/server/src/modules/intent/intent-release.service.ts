@@ -668,11 +668,15 @@ export class IntentReleaseService {
     // One deploy ref ships several PRs (BR-5): an automatic record is unique per (ref, PR);
     // a maintainer's record, which names no PR, keeps plain per-ref uniqueness and
     // also covers every later automatic record of that ref.
+    // A PR delivers an item named while it was a candidate only once that item is accepted,
+    // so the same (ref, PR) may record again for items its earlier record did not carry.
+    const carried = (e: (typeof state.events)[number]) =>
+      [...(e.data.included ?? []), ...(e.data.retired ?? [])].some((id) => touched.includes(id));
     const duplicate = state.events.some(
       (e) =>
         !state.rolledBack.has(e.seq) &&
         e.data.deliveredRef === input.deliveredRef &&
-        (!automatic || !e.data.pr || samePr(e.data.pr, automatic.pr)),
+        (!automatic || !e.data.pr || (samePr(e.data.pr, automatic.pr) && carried(e))),
     );
     if (duplicate)
       throw intentConflict(

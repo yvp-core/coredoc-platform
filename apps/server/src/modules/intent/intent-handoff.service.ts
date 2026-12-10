@@ -10,6 +10,7 @@ import {
 } from './intent-idempotency.js';
 import type { HandoffPayload, SaveIntentHandoff } from './intent-handoff.operations.js';
 import type { IntentHandoffItemResult } from './intent-handoff-anchors.service.js';
+import { releaseContentHash } from './intent-release.service.js';
 
 export function handoffPayload(row: Pick<IntentHandoff, 'payload'>): HandoffPayload {
   return row.payload as unknown as HandoffPayload;
@@ -69,17 +70,26 @@ export class IntentHandoffService {
           });
           if (samePr) throw new ConflictException('pr_already_has_handoff');
         }
+        const declared = await tx.intentItem.findMany({
+          where: { workspaceId, id: { in: input.delivers.map((ref) => ref.itemId) }, authority: 'candidate' },
+        });
         const payload: HandoffPayload = {
           bindings: input.bindings,
-          delivers: input.delivers,
+          delivers: input.delivers.map((ref) => {
+            const candidate = declared.find((item) => item.id === ref.itemId && item.version === ref.version);
+            return candidate ? { ...ref, candidateContentHash: releaseContentHash(candidate) } : ref;
+          }),
           retires: input.retires,
           supersedesMappingIds: input.supersedesMappingIds,
         };
         if (old?.deliveryState === 'recorded') {
           const previous = handoffPayload(old);
+          const refs = (delivers: HandoffPayload['delivers']) =>
+            delivers.map(({ itemId, version }) => ({ itemId, version }));
           // Only the delivery declaration is frozen; a later push may move headSha and bindings.
           if (
-            canonicalJson([previous.delivers, previous.retires]) !== canonicalJson([payload.delivers, payload.retires])
+            canonicalJson([refs(previous.delivers), previous.retires]) !==
+            canonicalJson([refs(payload.delivers), payload.retires])
           )
             throw new ConflictException('recorded_delivery_immutable');
         }

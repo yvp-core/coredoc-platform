@@ -259,6 +259,11 @@ export class IntentReviewService {
         workItem: (context.input.workItem as Prisma.InputJsonValue) ?? Prisma.DbNull,
       },
     });
+    // A merged PR may be waiting for exactly this decision to record its delivery.
+    await tx.intentHandoff.updateMany({
+      where: { workspaceId: context.workspaceId, deliveryState: 'pending', deliveryReason: 'awaiting_acceptance' },
+      data: { nextAttemptAt: new Date() },
+    });
     return version;
   }
 }

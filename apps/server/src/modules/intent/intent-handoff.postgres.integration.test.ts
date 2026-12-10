@@ -515,6 +515,64 @@ describe.skipIf(!URL)('hosted handoff server flow (PostgreSQL + graph)', () => {
     expect(await links(id)).toHaveLength(1);
   });
 
+  const accept = (itemId: string, expectedVersion: number) =>
+    reviewer.review(
+      workspaceId,
+      actor,
+      parseContract(ReviewIntentItemsSchema, {
+        idempotencyKey: randomUUID(),
+        authorizingSource: { kind: 'spec', ref: 'fixture/spec.md', localId: itemId, revision: 'v1' },
+        decisions: [{ itemId, expectedVersion, action: 'accept', reason: 'Explicit fixture approval.' }],
+      }),
+    );
+  const included = async () =>
+    (
+      await prisma.intentReleaseEvent.findMany({ where: { workspaceId, kind: 'release' }, orderBy: { seq: 'asc' } })
+    ).map((event) => (event.data as { included: string[] }).included);
+
+  it('delivers an item named as a candidate once it is accepted unchanged, after the merge', async () => {
+    const ready = await item();
+    const late = await item('candidate');
+    const { input } = await save(ready, {
+      delivers: [
+        { itemId: ready, version: 1 },
+        { itemId: late, version: 1 },
+      ],
+    });
+    await processor.process(workspaceId, input.id);
+    expect(await included()).toEqual([[ready]]);
+    expect(await read(input.id)).toMatchObject({
+      deliveryState: 'pending',
+      deliveryReason: 'awaiting_acceptance',
+      nextAttemptAt: null,
+    });
+
+    await accept(late, 1);
+    expect((await read(input.id)).nextAttemptAt).not.toBeNull();
+    await processor.process(workspaceId, input.id);
+    expect(await included()).toEqual([[ready], [late]]);
+    expect(await read(input.id)).toMatchObject({ deliveryState: 'recorded', deliveryReason: null });
+    // A later tick records nothing more.
+    await processor.process(workspaceId, input.id);
+    expect(await included()).toHaveLength(2);
+  });
+
+  it('leaves a candidate whose text changed before acceptance for a person to decide', async () => {
+    const late = await item('candidate');
+    const { input } = await save(late, { bindings: [], delivers: [{ itemId: late, version: 1 }] });
+    await processor.process(workspaceId, input.id);
+    expect(await read(input.id)).toMatchObject({ deliveryState: 'pending', deliveryReason: 'awaiting_acceptance' });
+
+    await prisma.intentItem.update({
+      where: { workspaceId_id: { workspaceId, id: late } },
+      data: { statement: 'Only owners can change authorization.', version: 2 },
+    });
+    await accept(late, 2);
+    await processor.process(workspaceId, input.id);
+    expect(await included()).toEqual([]);
+    expect((await read(input.id)).deliveryState).toBe('needs_attention');
+  });
+
   it('accepts under the real reviewer between resolve/apply; no graph ID is minted by the agent', async () => {
     const id = await item('candidate');
     const { input } = await save(id);
