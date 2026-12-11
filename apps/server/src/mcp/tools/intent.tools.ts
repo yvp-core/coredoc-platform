@@ -81,6 +81,7 @@ import { TokenPermission } from '../../auth/token-permissions.js';
 import type { WorkspaceMemberRole } from '../../modules/members/dto/workspace-role.enum.js';
 import { MetricsService } from '../../modules/metrics/metrics.service.js';
 import { IntentEnabledToolGuard } from '../intent-enabled.tool-guard.js';
+import { IntentProposeToolGuard, UserSessionToolGuard } from '../service-token.tool-guards.js';
 import {
   AddIntentAnchorSchema,
   ArchiveIntentDimensionSchema,
@@ -922,7 +923,7 @@ export class IntentTools {
     annotations: toolAnnotations('intent_handoff'),
     parameters: IntentHandoffToolSchema,
     description:
-      'Save/get/list a reviewed implementation handoff. Save requires a human workspace member session: id (UUID), expectedVersion (0 creates), idempotencyKey, repoKey, reviewed headSha (40 lowercase hex characters), optional prNumber, bindings [{itemId, files: [path], symbols: [path#Name], replaceNodeIds: []}], delivers/retires [{itemId,version}], optional supersedesMappingIds. Limits: 50 bindings, 200 mapping targets, 32 KiB mapping; at most 200 delivers and 200 retires, with unique item IDs across both lists. Save before PR creation, attach its number after opening, refresh after code changes. Does not accept intent authority or create active links before merge. Read back version/status; needs_attention requires a corrected handoff. PR prose is display only. get needs id; list accepts repoKey, limit (max50), before (UUID from nextBefore of the previous page).',
+      'Save/get/list a reviewed implementation handoff. Save requires a workspace member session or the token of an agent-run turn, never a standing service token: id (UUID), expectedVersion (0 creates), idempotencyKey, repoKey, reviewed headSha (40 lowercase hex characters), optional prNumber, bindings [{itemId, files: [path], symbols: [path#Name], replaceNodeIds: []}], delivers/retires [{itemId,version}], optional supersedesMappingIds. delivers may name a candidate at its current version where delivery is recorded at merge: it is delivered when a reviewer accepts it unchanged. A repository whose delivery is recorded at deploy refuses it. Limits: 50 bindings, 200 mapping targets, 32 KiB mapping; at most 200 delivers and 200 retires, with unique item IDs across both lists. Save before PR creation, attach its number after opening, refresh after code changes. Does not accept intent authority or create active links before merge. Read back version/status; needs_attention requires a corrected handoff. PR prose is display only. get needs id; list accepts repoKey, limit (max50), before (UUID from nextBefore of the previous page).',
   })
   async intentHandoff(args: unknown, _context: Context, request: Request) {
     return this.respond('intent_handoff', request, async () => {
@@ -932,10 +933,16 @@ export class IntentTools {
         input.action === 'save' ? TokenPermission.IntentPropose : TokenPermission.IntentRead,
       );
       if ('status' in auth) return auth.answer;
-      if (input.action === 'save' && auth.authKind !== McpAuthKind.Jwt)
-        return permissionDenied(new ForbiddenException('A human workspace session is required to author a handoff'), {
-          userSession: true,
-        });
+      // A handoff changes nothing until a person has accepted its items and merged its PR, so the
+      // token of one agent-run turn may author it for the member who started the run. A standing
+      // service token belongs to no run and stays refused.
+      const runTurn =
+        auth.authKind === McpAuthKind.ServiceToken && !!(request as AuthenticatedMcpRequest).serviceTokenTurnId;
+      if (input.action === 'save' && auth.authKind !== McpAuthKind.Jwt && !runTurn)
+        return permissionDenied(
+          new ForbiddenException('A workspace member session or an agent-run turn is required to author a handoff'),
+          { userSession: true },
+        );
 
       // Validated before not_configured — see intent_propose.
       const save = input.action === 'save' ? parseContract(SaveIntentHandoffSchema, input.request) : null;
@@ -957,7 +964,7 @@ export class IntentTools {
     });
   }
 
-  @ToolGuards([IntentEnabledToolGuard])
+  @ToolGuards([IntentEnabledToolGuard, IntentProposeToolGuard])
   @Tool({
     name: 'intent_propose',
     annotations: toolAnnotations('intent_propose'),
@@ -979,7 +986,7 @@ export class IntentTools {
     });
   }
 
-  @ToolGuards([IntentEnabledToolGuard])
+  @ToolGuards([IntentEnabledToolGuard, UserSessionToolGuard])
   @Tool({
     name: 'intent_review',
     annotations: toolAnnotations('intent_review'),
@@ -999,7 +1006,7 @@ export class IntentTools {
     });
   }
 
-  @ToolGuards([IntentEnabledToolGuard])
+  @ToolGuards([IntentEnabledToolGuard, UserSessionToolGuard])
   @Tool({
     name: 'intent_tree',
     annotations: toolAnnotations('intent_tree'),
@@ -1070,7 +1077,7 @@ export class IntentTools {
     });
   }
 
-  @ToolGuards([IntentEnabledToolGuard])
+  @ToolGuards([IntentEnabledToolGuard, UserSessionToolGuard])
   @Tool({
     name: 'intent_source_update',
     annotations: toolAnnotations('intent_source_update'),

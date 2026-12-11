@@ -23,6 +23,7 @@ import { SessionFeedbackTools } from './tools/feedback.tools.js';
 import { McpRewriteMiddleware } from './mcp-rewrite.middleware.js';
 import { McpTrustedContextGuard } from './mcp-trusted-context.guard.js';
 import { IntentEnabledToolGuard } from './intent-enabled.tool-guard.js';
+import { IntentProposeToolGuard, UserSessionToolGuard } from './service-token.tool-guards.js';
 import { McpDiscoveryController } from './mcp-discovery.controller.js';
 import { WorkspaceMcpContextService } from './workspace-mcp-context.service.js';
 import { restrictToToolset } from './mcp-toolset.js';
@@ -85,6 +86,8 @@ export const MCP_SERVER_OPTIONS: McpOptions = {
     McpTrustedContextGuard,
     McpRewriteMiddleware,
     IntentEnabledToolGuard,
+    IntentProposeToolGuard,
+    UserSessionToolGuard,
     ImpactTools,
     UnderstandingTools,
     DiscoveryTools,

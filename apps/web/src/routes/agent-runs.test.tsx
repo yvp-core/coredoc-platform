@@ -196,6 +196,10 @@ let availability: {
 };
 let runnerTokens: Record<string, unknown>[] = [];
 let listNextOffset: number | null = null;
+/** The query string of every list request, in order. */
+let listRequests: string[] = [];
+/** When true, the list answers with no runs. */
+let listEmpty = false;
 const NO_ACTIVITY = { turns: [], skills: [], tools: [] };
 let activity: Record<string, unknown> = NO_ACTIVITY;
 let workflows: ReturnType<typeof listed>[] = [];
@@ -225,6 +229,8 @@ beforeEach(() => {
   availability = { available: true, reasons: [], issueReasons: [] };
   runnerTokens = [];
   listNextOffset = null;
+  listRequests = [];
+  listEmpty = false;
   activity = NO_ACTIVITY;
   workflows = [listed()];
   workspaceRole = 'member';
@@ -390,10 +396,15 @@ beforeEach(() => {
           : new Response(JSON.stringify({ statusCode: membersStatus, message: 'Unavailable' }), {
               status: membersStatus,
             });
-      if (path === '/api/v1/workspaces/ws1/cloud-agent-runs')
+      if (path === '/api/v1/workspaces/ws1/cloud-agent-runs') {
+        listRequests.push(new URL(url, 'http://local.test').search.slice(1));
         return new Response(
-          JSON.stringify({ runs: [run({ displayTitle: listedTitle, ...listedRun })], nextOffset: listNextOffset }),
+          JSON.stringify({
+            runs: listEmpty ? [] : [run({ displayTitle: listedTitle, ...listedRun })],
+            nextOffset: listNextOffset,
+          }),
         );
+      }
       if (path === '/api/v1/workspaces/ws1/cloud-agent-runs/workflows')
         return new Response(JSON.stringify({ workflows }));
       if (path === '/api/v1/workspaces/ws1/cloud-agent-runs/settings')
@@ -471,7 +482,7 @@ describe('agent runs routes', () => {
       listed({ id: 'translations', title: 'Translations' }),
     ];
     mount('/w/acme/agent-runs');
-    const select = await screen.findByLabelText('Workflow');
+    const select = await screen.findByLabelText('Workflow', { selector: '#agent-run-workflow' });
     const refused = await within(select).findByRole('option', { name: /Jira issue to pull requests/ });
     expect(refused).toBeDisabled();
     expect(refused).toHaveTextContent('Your workspace access does not allow starting this workflow.');
@@ -582,10 +593,51 @@ describe('agent runs routes', () => {
     ).toMatch(/Start-up check failed: The bot account can administer acme\/orders.*1 min/);
   });
 
-  it('says when the run list shows only the newest runs', async () => {
+  it('keeps the list filters in the URL, asks the API with them, and starts again from the newest run', async () => {
+    const router = mount('/w/acme/agent-runs?status=failed&q=PROJ&offset=50');
+    await waitFor(() => expect(listRequests).toContain('limit=50&offset=50&status=failed&q=PROJ'));
+    expect(await screen.findByLabelText('Issue or title')).toHaveValue('PROJ');
+    expect(screen.getByRole('button', { name: 'Failed' })).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(listRequests.at(-1)).toBe('limit=50&status=done%2Cfailed&q=PROJ'));
+    expect(router.state.location.search).toEqual({ status: 'done,failed', q: 'PROJ' });
+
+    fireEvent.change(screen.getByLabelText('Issue or title'), { target: { value: 'orders' } });
+    await waitFor(() => expect(listRequests.at(-1)).toBe('limit=50&status=done%2Cfailed&q=orders'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    await waitFor(() => expect(listRequests.at(-1)).toBe('limit=50'));
+    expect(screen.getByLabelText('Issue or title')).toHaveValue('');
+  });
+
+  it('says when no run matches the filters, and clears them from there', async () => {
+    listEmpty = true;
+    mount('/w/acme/agent-runs?status=cancelled');
+    expect(await screen.findByText(/No run matches these filters/)).toBeInTheDocument();
+    listEmpty = false;
+    fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' }).at(-1)!);
+    expect(await screen.findByRole('link', { name: 'PROJ-7' })).toBeInTheDocument();
+  });
+
+  it('offers the way back to the newest runs from a page past the last run, with the filters kept', async () => {
+    listEmpty = true;
+    const router = mount('/w/acme/agent-runs?status=failed&offset=100');
+    expect(await screen.findByText(/No runs this far back/)).toBeInTheDocument();
+    expect(screen.queryByText(/No run matches these filters/)).not.toBeInTheDocument();
+    listEmpty = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the newest runs' }));
+    await waitFor(() => expect(listRequests.at(-1)).toBe('limit=50&status=failed'));
+    expect(router.state.location.search).toEqual({ status: 'failed' });
+  });
+
+  it('pages through older runs', async () => {
     listNextOffset = 50;
     mount('/w/acme/agent-runs');
-    expect(await screen.findByText(/Showing the 50 newest runs/)).toBeInTheDocument();
+    expect(await screen.findByText('Runs 1–1')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Newer' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Older' }));
+    await waitFor(() => expect(listRequests.at(-1)).toBe('limit=50&offset=50'));
   });
 
   it('reads the whole timeline of a finished run, page after page', async () => {
@@ -835,6 +887,23 @@ describe('agent runs routes', () => {
       return (group.closest('form')?.parentElement ?? group) as HTMLElement;
     };
 
+    it('pins where the run stands over the conversation and opens at the start of the open question', async () => {
+      const scrolled: string[] = [];
+      vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+        scrolled.push(this.id);
+      });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const strip = await screen.findByRole('region', { name: 'Run status' });
+      expect(within(strip).getByRole('status')).toHaveTextContent(
+        'Awaiting an answer · open questions: 2 for the team',
+      );
+      await waitFor(() => expect(scrolled[0]).toBe(`run-question-${REQUEST_ID}`));
+
+      scrolled.length = 0;
+      fireEvent.click(within(strip).getByRole('button', { name: 'Go to the open question' }));
+      expect(scrolled).toEqual([`run-question-${REQUEST_ID}`]);
+    });
+
     it('saves each question on its own and sends with the last one, after a warning', async () => {
       mount(`/w/acme/agent-runs/${RUN_ID}`);
       const card = await screen.findByRole('region', { name: 'Question from the agent' });
@@ -862,8 +931,8 @@ describe('agent runs routes', () => {
           body: { labels: ['CSV'], other: 'Parquet', final: true },
         }),
       );
-      // Answered: the record renders as before, with no form.
-      expect(await screen.findByRole('list', { name: 'Options: Colour' })).toBeInTheDocument();
+      // Answered: the record renders folded, with no form.
+      expect(await screen.findByRole('button', { name: 'Show the questions and options' })).toBeInTheDocument();
       expect(screen.queryByRole('region', { name: 'Question from the agent' })).toBeNull();
     });
 
@@ -1123,7 +1192,20 @@ describe('agent runs routes', () => {
       detail = run({ status: 'running', currentTurn: null, openQuestion: null, questions: [answered] });
       mount(`/w/acme/agent-runs/${RUN_ID}`);
 
-      const colour = await screen.findByRole('list', { name: 'Options: Colour' });
+      // Folded: each question's topic and the answer given; the text and options open on request.
+      const toggle = await screen.findByRole('button', { name: 'Show the questions and options' });
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByRole('list', { name: 'Options: Colour' })).toBeNull();
+      const conversation = screen.getByRole('region', { name: 'Conversation' });
+      expect(conversation).toHaveTextContent('ColourAnswer: Blue');
+      expect(conversation).toHaveTextContent('FormatsAnswer: CSV · Other: Parquet');
+      fireEvent.click(toggle);
+      expect(screen.getByRole('button', { name: 'Hide the questions and options' })).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      );
+
+      const colour = screen.getByRole('list', { name: 'Options: Colour' });
       expect(within(colour).getByText('Blue')).toHaveAttribute('aria-current', 'true');
       expect(within(colour).getByText('Red')).not.toHaveAttribute('aria-current');
       const formats = screen.getByRole('list', { name: 'Options: Formats' });
@@ -1142,7 +1224,8 @@ describe('agent runs routes', () => {
       detail = run({ status: 'running', currentTurn: null, openQuestion: null, questions: [answered] });
       mount(`/w/acme/agent-runs/${RUN_ID}`);
 
-      const colour = (await screen.findByRole('list', { name: 'Options: Colour' })).parentElement!;
+      fireEvent.click(await screen.findByRole('button', { name: 'Show the questions and options' }));
+      const colour = screen.getByRole('list', { name: 'Options: Colour' }).parentElement!;
       const formats = screen.getByRole('list', { name: 'Options: Formats' }).parentElement!;
       expect(within(formats).getByText('Typed answer')).toBeInTheDocument();
       expect(within(colour).queryByText('Typed answer')).toBeNull();
@@ -1190,6 +1273,37 @@ describe('agent runs routes', () => {
       ];
     });
 
+    it('counts the run’s questions asked and open for the team and the consultants, and each consultant’s answers', async () => {
+      const slot = (userId: string) => ({ labels: ['Blue'], answeredBy: { userId, email: null }, answeredAt: null });
+      const asked = openQuestion().questions;
+      detail = run({
+        workflow: NO_REPOSITORIES,
+        status: 'awaiting_answer',
+        currentTurn: null,
+        consultants: [{ userId: 'c1', email: 'first@example.test' }],
+        questions: [
+          { ...openQuestion(), requestId: 'r1', state: 'answered', slots: [slot('m1'), slot('c1')] },
+          {
+            ...openQuestion(),
+            requestId: 'r2',
+            questions: [asked[0], { ...asked[1], audience: 'consultant' }],
+            slots: [null, null],
+          },
+        ],
+      });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const table = await screen.findByRole('table', { name: 'Questions of this run by who answers them' });
+      const rows = within(table)
+        .getAllByRole('row')
+        .map((row) => [...row.querySelectorAll('th, td')].map((cell) => cell.textContent));
+      expect(rows).toEqual([
+        ['Who answers', 'Asked', 'Open', 'Answered'],
+        ['Team', '3', '1', '2'],
+        ['Consultants', '1', '1', '0'],
+        ['first@example.test', '', '', '1'],
+      ]);
+    });
+
     it('an admin assigns a consultant from the workspace’s consultants and removes one', async () => {
       workspaceRole = 'admin';
       mount(`/w/acme/agent-runs/${RUN_ID}`);
@@ -1203,7 +1317,7 @@ describe('agent runs routes', () => {
       fireEvent.click(within(block).getByRole('button', { name: 'Assign' }));
 
       await waitFor(() => expect(puts).toEqual([{ path: consultantsPath('c1'), body: undefined }]));
-      expect(await within(block).findByText('first@example.test', { selector: 'span' })).toBeInTheDocument();
+      expect(await within(block).findByText('first@example.test', { selector: 'li > span' })).toBeInTheDocument();
       // An assigned consultant is no longer offered.
       expect(within(picker).queryByRole('option', { name: 'first@example.test' })).toBeNull();
 
@@ -1253,15 +1367,20 @@ describe('agent runs routes', () => {
       expect(await within(block).findByLabelText('Consultant to assign')).toBeInTheDocument();
     });
 
-    it('a member sees the assigned consultants without the controls', async () => {
-      detail = { ...detail, consultants: [{ userId: 'c1', email: 'first@example.test' }] };
+    it('a member who is not an admin gets the controls, and is told when the workflow’s rule refuses them', async () => {
+      assignRefusal = {
+        status: 403,
+        code: 'WORKFLOW_NOT_ALLOWED',
+        message: 'Your workspace access does not allow answering or approving runs of workflow "default"',
+      };
       mount(`/w/acme/agent-runs/${RUN_ID}`);
       const block = await screen.findByRole('region', { name: 'Consultants' });
+      const picker = within(block).getByLabelText('Consultant to assign');
+      await within(picker).findByRole('option', { name: 'first@example.test' });
+      fireEvent.change(picker, { target: { value: 'c1' } });
+      fireEvent.click(within(block).getByRole('button', { name: 'Assign' }));
 
-      expect(block).toHaveTextContent('first@example.test');
-      expect(within(block).queryByRole('button')).toBeNull();
-      expect(within(block).queryByLabelText('Consultant to assign')).toBeNull();
-      expect(requested).not.toContain('/api/v1/workspaces/ws1/members');
+      expect(await within(block).findByRole('alert')).toHaveTextContent('does not allow answering or approving');
     });
 
     it('shows no consultants block on a run that works on repositories', async () => {
@@ -1373,7 +1492,7 @@ describe('agent runs routes', () => {
         withChannel('nightly-notes', ['stable', 'nightly']),
       ];
       mount('/w/acme/agent-runs');
-      const workflow = await screen.findByLabelText('Workflow');
+      const workflow = await screen.findByLabelText('Workflow', { selector: '#agent-run-workflow' });
       await within(workflow).findByRole('option', { name: /nightly-notes/ });
 
       fireEvent.change(workflow, { target: { value: 'release-notes' } });
@@ -1864,7 +1983,8 @@ describe('agent runs routes', () => {
       mount(`/w/acme/agent-runs/${RUN_ID}`);
       const conversation = await screen.findByRole('region', { name: 'Conversation' });
       expect(await within(conversation).findAllByText(/1 candidate for the PRD/)).toHaveLength(2);
-      expect(screen.getByText('Awaiting scope acceptance')).toBeInTheDocument();
+      // The status badge, and the status strip over the conversation.
+      expect(screen.getAllByText('Awaiting scope acceptance')).toHaveLength(2);
       fireEvent.click(screen.getByRole('button', { name: 'Review v2' }));
       const drawer = await screen.findByRole('dialog', { name: 'Spec' });
       expect(
@@ -1903,7 +2023,7 @@ describe('agent runs routes', () => {
       // The card's heading, and the button that opens the review.
       expect(within(conversation).getAllByText('Review v2')).toHaveLength(2);
       expect(within(conversation).getAllByText(/Before the next phase: 1/)).toHaveLength(2);
-      expect(screen.getByText('Awaiting acceptance')).toBeInTheDocument();
+      expect(screen.getAllByText('Awaiting acceptance')).toHaveLength(2);
       expect(screen.getByRole('button', { name: 'Review: v2 · Proposed' })).toBeInTheDocument();
 
       fireEvent.click(within(conversation).getByRole('button', { name: 'Review v2' }));

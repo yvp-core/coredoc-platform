@@ -42,6 +42,9 @@ const STATUS_LABELS: Record<RunStatus, string> = {
   cancelled: 'Cancelled',
 };
 
+/** Every run status, in the order a run moves through them. */
+export const RUN_STATUSES = Object.keys(STATUS_LABELS) as RunStatus[];
+
 const RUNNING_LABELS: Record<string, string> = { scope: 'Scoping', implement: 'Implementing' };
 
 /** The work was delivered with acceptance criteria unmet: stored as a failure, shown as its own outcome. */

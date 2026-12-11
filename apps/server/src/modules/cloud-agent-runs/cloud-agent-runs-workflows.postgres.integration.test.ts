@@ -1617,7 +1617,8 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       expect(await consultantRuns(SECOND_CONSULTANT)).toContain(runId);
     });
 
-    it('refuses a member and a consultant on every assignment route', async () => {
+    it('a responder of the workflow assigns and removes; a member outside the rule and a consultant are refused', async () => {
+      await saveSettings({ workflowResponders: { x: { roles: ['product'] } } }).expect(200);
       const runId = await reviewRun();
       for (const user of [MEMBER, CONSULTANT]) {
         await assignConsultant(runId, CONSULTANT.id, user).expect(403);
@@ -1625,6 +1626,11 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
         await api().get(`${runsBase()}/${runId}/consultants`).set('Authorization', human(user)).expect(403);
       }
       expect(await prisma.accessBinding.count({ where: { resourceType: 'agent_run', resourceId: runId } })).toBe(0);
+
+      await assignConsultant(runId, CONSULTANT.id, PRODUCT).expect(200);
+      expect(await consultantRuns(CONSULTANT)).toContain(runId);
+      const removed = await unassignConsultant(runId, CONSULTANT.id, PRODUCT).expect(200);
+      expect(removed.body.consultants).toEqual([]);
     });
 
     it('refuses a member whose role is not consultant, a user of no member, and a run on repositories', async () => {

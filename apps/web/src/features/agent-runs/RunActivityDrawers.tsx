@@ -16,6 +16,7 @@ import { IntentDrawer, ResultDrawer, SpecDrawer } from './RunArtifactDrawers';
 import { RunDrawer } from './RunDrawer';
 import type { ReviewDraft } from './ScopeReview';
 import type { AgentRunDetail, AgentRunQuestion } from './types';
+import { useStickToBottom } from './use-stick-to-bottom';
 
 /** A trace opened from a turn line expands only that turn. */
 export type ActivityDrawer =
@@ -148,6 +149,8 @@ function TraceDrawer({
   const activity = useQuery(agentRunActivityQueryOptions(wsId, run.id, run.status));
   const turns = traceTurns(timeline.data ?? [], activity.data?.turns ?? [], run.questions ?? []);
   const chosen = useRef<HTMLDetailsElement>(null);
+  // A drawer opened on one turn shows that turn; otherwise it follows the newest activity.
+  const body = useStickToBottom<HTMLDivElement>(!turnId);
   useEffect(() => {
     chosen.current?.scrollIntoView?.({ block: 'start' });
   }, []);
@@ -167,7 +170,7 @@ function TraceDrawer({
   ));
 
   return (
-    <RunDrawer title="Trace" actions={downloads} onClose={onClose}>
+    <RunDrawer title="Trace" actions={downloads} bodyRef={body} onClose={onClose}>
       {turns.length === 0 ? (
         <EmptyNote>No agent activity yet.</EmptyNote>
       ) : (

@@ -23,6 +23,10 @@ interface Draft {
 
 const EMPTY: Draft = { labels: [], other: '', otherChosen: false };
 
+/** The questions of one card, each its own block between hairlines. */
+const QUESTION_LIST = 'flex flex-col divide-y divide-border-soft';
+const QUESTION_BLOCK = 'py-4 first:pt-0 last:pb-0';
+
 function isAnswered(question: AskedQuestion, draft: Draft): boolean {
   if (question.multiSelect) return draft.labels.length > 0 || draft.other.trim() !== '';
   return draft.otherChosen ? draft.other.trim() !== '' : draft.labels.length === 1;
@@ -160,15 +164,18 @@ function OpenQuestion({ wsId, run, open }: { wsId: string; run: AgentRunDetail; 
             });
           }}
         >
-          {open.questions.map((question, index) => (
-            <QuestionFields
-              key={question.question}
-              question={question}
-              draft={drafts[index]!}
-              onChange={(draft) => setDrafts((current) => current.map((d, i) => (i === index ? draft : d)))}
-              freeText={!repositoryRequest}
-            />
-          ))}
+          <div className={QUESTION_LIST}>
+            {open.questions.map((question, index) => (
+              <div key={question.question} className={QUESTION_BLOCK}>
+                <QuestionFields
+                  question={question}
+                  draft={drafts[index]!}
+                  onChange={(draft) => setDrafts((current) => current.map((d, i) => (i === index ? draft : d)))}
+                  freeText={!repositoryRequest}
+                />
+              </div>
+            ))}
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" size="sm" disabled={!ready || answer.isPending}>
               {answer.isPending ? 'Sending…' : repositoryRequest ? 'Send decision' : 'Send answer'}
@@ -338,200 +345,203 @@ function ClarificationCard({
         title="The agent is waiting for an answer"
         sub={`Asked ${formatRelativeTime(open.askedAt)}, while ${phaseActivity(open.phase)}. Each answer is saved on its own; the session resumes once every question has one.`}
       />
-      <CardBody className="flex flex-col gap-5">
+      <CardBody className="flex flex-col gap-4">
         <DraftLink question={open} onOpenDraft={onOpenDraft} />
-        {open.questions.map((question, index) => {
-          const slot = slots[index];
-          const forConsultant = question.audience === 'consultant';
-          const notice = notices[index];
-          const header = (
-            <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-ink-1">
-              <Badge variant="neutral" id={headerId(index)}>
-                {question.header}
-              </Badge>
-              {canHandOver && (
-                <Badge variant={forConsultant ? 'replace' : 'info'}>{forConsultant ? 'Consultant' : 'Team'}</Badge>
-              )}
-              <IntentMarkdown inline noRemote text={question.question} />
-            </div>
-          );
-          const noticeLine = notice && (
-            <p role="alert" className="text-[13px] text-danger-text">
-              {notice}
-            </p>
-          );
-
-          if (slot && !editing[index]) {
-            return (
-              // biome-ignore lint/a11y/useSemanticElements: a labelled group of an answer and its actions, no form fields.
-              <div
-                // biome-ignore lint/suspicious/noArrayIndexKey: questions are a fixed list and their text can repeat.
-                key={index}
-                role="group"
-                aria-labelledby={headerId(index)}
-                className="flex flex-col gap-1.5"
-              >
-                {header}
-                <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-ink-1">
-                  <span>
-                    <span className="text-ink-3">Saved answer: </span>
-                    {slotLine(slot)}
-                  </span>
-                  <TypedAnswerBadge answer={slot} />
-                </p>
-                <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-4">
-                  <span>
-                    Saved
-                    {slot.answeredBy?.email ? ` by ${slot.answeredBy.email}` : ''}
-                    {slot.answeredAt ? ` ${formatRelativeTime(slot.answeredAt)}` : ''}
-                    {forConsultant ? ' · consultant question' : ''}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy}
-                    aria-label={`Change: ${question.header}`}
-                    onClick={() => {
-                      setAt(setDrafts, index, draftFromSlot(question, slot));
-                      setAt(setEditing, index, true);
-                      setAt(setNotices, index, null);
-                    }}
-                  >
-                    Change
-                  </Button>
-                </div>
-                {noticeLine}
+        <div className={QUESTION_LIST}>
+          {open.questions.map((question, index) => {
+            const slot = slots[index];
+            const forConsultant = question.audience === 'consultant';
+            const notice = notices[index];
+            const header = (
+              <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-ink-1">
+                <Badge variant="neutral" id={headerId(index)}>
+                  {question.header}
+                </Badge>
+                {canHandOver && (
+                  <Badge variant={forConsultant ? 'replace' : 'info'}>{forConsultant ? 'Consultant' : 'Team'}</Badge>
+                )}
+                <IntentMarkdown inline noRemote text={question.question} />
               </div>
             );
-          }
-
-          if (!slot && forConsultant) {
-            return (
-              // biome-ignore lint/a11y/useSemanticElements: a labelled group of an answer and its actions, no form fields.
-              <div
-                // biome-ignore lint/suspicious/noArrayIndexKey: questions are a fixed list and their text can repeat.
-                key={index}
-                role="group"
-                aria-labelledby={headerId(index)}
-                className="flex flex-col gap-1.5"
-              >
-                {header}
-                <div className="flex flex-wrap items-center gap-2 text-[13px] text-ink-3">
-                  <span>Handed to the consultant; waiting for their answer.</span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={busy}
-                    aria-label={`Take back: ${question.header}`}
-                    onClick={() =>
-                      audience.mutate({ wsId, runId: run.id, requestId: open.requestId, index, audience: null })
-                    }
-                  >
-                    Take back
-                  </Button>
-                </div>
-                {noticeLine}
-              </div>
+            const noticeLine = notice && (
+              <p role="alert" className="text-[13px] text-danger-text">
+                {notice}
+              </p>
             );
-          }
 
-          const draft = drafts[index]!;
-          const ready = isAnswered(question, draft);
-          const isLast = !slot && completesRecord(saved, index);
-          const blockedBy = isLast ? blockingChanges(open.questions, changing, index).map((q) => q.header) : [];
-          const final = isLast && blockedBy.length === 0;
-          return (
-            // The form's own fieldset is the question's group, named by its topic and text.
-            <div
-              // biome-ignore lint/suspicious/noArrayIndexKey: questions are a fixed list and their text can repeat.
-              key={index}
-            >
-              <form
-                className="flex flex-col gap-2"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (!ready || busy || blockedBy.length > 0) return;
-                  save.mutate({
-                    wsId,
-                    runId: run.id,
-                    requestId: open.requestId,
-                    index,
-                    answer: toAnswer(question, draft),
-                    final,
-                  });
-                }}
-              >
-                <QuestionFields
-                  question={question}
-                  draft={draft}
-                  onChange={(next) => setAt(setDrafts, index, next)}
-                  freeText
-                />
-                {isLast && (
-                  <p className="text-[12.5px] text-warn-text">
-                    {open.questions.length === 1
-                      ? 'Saving sends this answer to the agent. It cannot be changed afterwards.'
-                      : 'This is the last open question. Saving it sends all answers to the agent; they cannot be changed afterwards.'}
+            if (slot && !editing[index]) {
+              return (
+                // biome-ignore lint/a11y/useSemanticElements: a labelled group of an answer and its actions, no form fields.
+                <div
+                  // biome-ignore lint/suspicious/noArrayIndexKey: questions are a fixed list and their text can repeat.
+                  key={index}
+                  role="group"
+                  aria-labelledby={headerId(index)}
+                  className={`flex flex-col gap-1.5 ${QUESTION_BLOCK}`}
+                >
+                  {header}
+                  <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-ink-1">
+                    <span>
+                      <span className="text-ink-3">Saved answer: </span>
+                      {slotLine(slot)}
+                    </span>
+                    <TypedAnswerBadge answer={slot} />
                   </p>
-                )}
-                {blockedBy.length > 0 && (
-                  <p className="text-[12.5px] text-ink-3">
-                    {blockedBy.length === 1
-                      ? `Finish or cancel the change to “${blockedBy[0]}” first.`
-                      : 'Finish or cancel the changes to the other questions first.'}
-                  </p>
-                )}
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button type="submit" size="sm" disabled={!ready || busy || blockedBy.length > 0}>
-                    {save.isPending && save.variables?.index === index
-                      ? 'Saving…'
-                      : final
-                        ? 'Save and send'
-                        : 'Save answer'}
-                  </Button>
-                  {slot ? (
+                  <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-4">
+                    <span>
+                      Saved
+                      {slot.answeredBy?.email ? ` by ${slot.answeredBy.email}` : ''}
+                      {slot.answeredAt ? ` ${formatRelativeTime(slot.answeredAt)}` : ''}
+                      {forConsultant ? ' · consultant question' : ''}
+                    </span>
                     <Button
                       type="button"
                       variant="ghost"
                       size="sm"
                       disabled={busy}
-                      aria-label={`Keep saved answer: ${question.header}`}
+                      aria-label={`Change: ${question.header}`}
                       onClick={() => {
-                        setAt(setEditing, index, false);
-                        setAt(setDrafts, index, EMPTY);
+                        setAt(setDrafts, index, draftFromSlot(question, slot));
+                        setAt(setEditing, index, true);
                         setAt(setNotices, index, null);
                       }}
                     >
-                      Keep saved answer
+                      Change
                     </Button>
-                  ) : canHandOver ? (
+                  </div>
+                  {noticeLine}
+                </div>
+              );
+            }
+
+            if (!slot && forConsultant) {
+              return (
+                // biome-ignore lint/a11y/useSemanticElements: a labelled group of an answer and its actions, no form fields.
+                <div
+                  // biome-ignore lint/suspicious/noArrayIndexKey: questions are a fixed list and their text can repeat.
+                  key={index}
+                  role="group"
+                  aria-labelledby={headerId(index)}
+                  className={`flex flex-col gap-1.5 ${QUESTION_BLOCK}`}
+                >
+                  {header}
+                  <div className="flex flex-wrap items-center gap-2 text-[13px] text-ink-3">
+                    <span>Handed to the consultant; waiting for their answer.</span>
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
                       disabled={busy}
-                      aria-label={`Hand to consultant: ${question.header}`}
+                      aria-label={`Take back: ${question.header}`}
                       onClick={() =>
-                        audience.mutate({
-                          wsId,
-                          runId: run.id,
-                          requestId: open.requestId,
-                          index,
-                          audience: 'consultant',
-                        })
+                        audience.mutate({ wsId, runId: run.id, requestId: open.requestId, index, audience: null })
                       }
                     >
-                      Hand to consultant
+                      Take back
                     </Button>
-                  ) : null}
+                  </div>
+                  {noticeLine}
                 </div>
-                {noticeLine}
-              </form>
-            </div>
-          );
-        })}
+              );
+            }
+
+            const draft = drafts[index]!;
+            const ready = isAnswered(question, draft);
+            const isLast = !slot && completesRecord(saved, index);
+            const blockedBy = isLast ? blockingChanges(open.questions, changing, index).map((q) => q.header) : [];
+            const final = isLast && blockedBy.length === 0;
+            return (
+              // The form's own fieldset is the question's group, named by its topic and text.
+              <div
+                // biome-ignore lint/suspicious/noArrayIndexKey: questions are a fixed list and their text can repeat.
+                key={index}
+                className={QUESTION_BLOCK}
+              >
+                <form
+                  className="flex flex-col gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!ready || busy || blockedBy.length > 0) return;
+                    save.mutate({
+                      wsId,
+                      runId: run.id,
+                      requestId: open.requestId,
+                      index,
+                      answer: toAnswer(question, draft),
+                      final,
+                    });
+                  }}
+                >
+                  <QuestionFields
+                    question={question}
+                    draft={draft}
+                    onChange={(next) => setAt(setDrafts, index, next)}
+                    freeText
+                  />
+                  {isLast && (
+                    <p className="text-[12.5px] text-warn-text">
+                      {open.questions.length === 1
+                        ? 'Saving sends this answer to the agent. It cannot be changed afterwards.'
+                        : 'This is the last open question. Saving it sends all answers to the agent; they cannot be changed afterwards.'}
+                    </p>
+                  )}
+                  {blockedBy.length > 0 && (
+                    <p className="text-[12.5px] text-ink-3">
+                      {blockedBy.length === 1
+                        ? `Finish or cancel the change to “${blockedBy[0]}” first.`
+                        : 'Finish or cancel the changes to the other questions first.'}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button type="submit" size="sm" disabled={!ready || busy || blockedBy.length > 0}>
+                      {save.isPending && save.variables?.index === index
+                        ? 'Saving…'
+                        : final
+                          ? 'Save and send'
+                          : 'Save answer'}
+                    </Button>
+                    {slot ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        aria-label={`Keep saved answer: ${question.header}`}
+                        onClick={() => {
+                          setAt(setEditing, index, false);
+                          setAt(setDrafts, index, EMPTY);
+                          setAt(setNotices, index, null);
+                        }}
+                      >
+                        Keep saved answer
+                      </Button>
+                    ) : canHandOver ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        aria-label={`Hand to consultant: ${question.header}`}
+                        onClick={() =>
+                          audience.mutate({
+                            wsId,
+                            runId: run.id,
+                            requestId: open.requestId,
+                            index,
+                            audience: 'consultant',
+                          })
+                        }
+                      >
+                        Hand to consultant
+                      </Button>
+                    ) : null}
+                  </div>
+                  {noticeLine}
+                </form>
+              </div>
+            );
+          })}
+        </div>
       </CardBody>
     </Card>
   );
@@ -567,63 +577,96 @@ function answeredOn(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+/**
+ * Folded: each question shows its topic and the answer given; the question's full text and its
+ * options open with one control for the card.
+ */
 export function AnsweredQuestion({ question, onOpenDraft }: { question: AgentRunQuestion; onOpenDraft: OpenDraft }) {
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
   return (
     <div className="flex flex-col gap-3">
       <DraftLink question={question} onOpenDraft={onOpenDraft} />
-      {question.questions.map((asked, index) => {
-        const answer = question.answers?.[index];
-        const slot = question.slots?.[index];
-        return (
-          <div key={asked.question} className="flex flex-col gap-1.5">
-            <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-ink-1">
-              <Badge variant="neutral">{asked.header}</Badge>
-              <IntentMarkdown inline noRemote text={asked.question} />
-              <TypedAnswerBadge answer={answer} />
-            </div>
-            <ul aria-label={`Options: ${asked.header}`} className="flex flex-col gap-1 text-[13px]">
-              {asked.options.map((option) => {
-                const picked = answer?.labels.includes(option.label) ?? false;
-                return (
-                  <li
-                    key={option.label}
-                    aria-current={picked ? 'true' : undefined}
-                    className={
-                      picked
-                        ? 'rounded-md border border-brand bg-brand-wash px-2 py-1 font-medium text-brand-text'
-                        : 'rounded-md border border-border-soft px-2 py-1 text-ink-3'
-                    }
-                  >
-                    {option.label}
-                  </li>
-                );
-              })}
-              {answer?.other && (
-                <li
-                  aria-current="true"
-                  className="rounded-md border border-brand bg-brand-wash px-2 py-1 text-brand-text"
-                >
-                  <span className="font-medium">Other: </span>
-                  {answer.other}
-                </li>
+      <div id={detailsId} className={QUESTION_LIST}>
+        {question.questions.map((asked, index) => {
+          const answer = question.answers?.[index] ?? null;
+          const slot = question.slots?.[index];
+          const given = answer ? slotLine(answer) : '';
+          return (
+            <div key={asked.question} className={`flex flex-col gap-1.5 ${QUESTION_BLOCK}`}>
+              <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-ink-1">
+                <Badge variant="neutral">{asked.header}</Badge>
+                {expanded ? (
+                  <IntentMarkdown inline noRemote text={asked.question} />
+                ) : (
+                  <span className="text-[13px]">
+                    <span className="text-ink-3">Answer: </span>
+                    {given || <span className="text-ink-4">none</span>}
+                  </span>
+                )}
+                <TypedAnswerBadge answer={answer} />
+              </div>
+              {expanded && (
+                <ul aria-label={`Options: ${asked.header}`} className="flex flex-col gap-1 text-[13px]">
+                  {asked.options.map((option) => {
+                    const picked = answer?.labels.includes(option.label) ?? false;
+                    return (
+                      <li
+                        key={option.label}
+                        aria-current={picked ? 'true' : undefined}
+                        className={
+                          picked
+                            ? 'rounded-md border border-brand bg-brand-wash px-2 py-1 font-medium text-brand-text'
+                            : 'rounded-md border border-border-soft px-2 py-1 text-ink-3'
+                        }
+                      >
+                        {option.label}
+                      </li>
+                    );
+                  })}
+                  {answer?.other && (
+                    <li
+                      aria-current="true"
+                      className="rounded-md border border-brand bg-brand-wash px-2 py-1 text-brand-text"
+                    >
+                      <span className="font-medium">Other: </span>
+                      {answer.other}
+                    </li>
+                  )}
+                </ul>
               )}
-            </ul>
-            {slot?.answeredAt && (
-              <p className="text-[12.5px] text-ink-4">
-                Answered
-                {slot.answeredBy?.email ? ` by ${slot.answeredBy.email}` : ''}
-                {` on ${answeredOn(slot.answeredAt)}`}
-              </p>
-            )}
-          </div>
-        );
-      })}
-      {question.state !== 'open' && (
-        <p className="text-[12.5px] text-ink-4">
-          {RESOLUTION[question.state]}
-          {question.answeredAt ? ` ${formatRelativeTime(question.answeredAt)}` : ''}
-        </p>
-      )}
+              {slot?.answeredAt && (
+                <p className="text-[12.5px] text-ink-4">
+                  Answered
+                  {slot.answeredBy?.email ? ` by ${slot.answeredBy.email}` : ''}
+                  {` on ${answeredOn(slot.answeredAt)}`}
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        {question.state !== 'open' && (
+          <p className="text-[12.5px] text-ink-4">
+            {RESOLUTION[question.state]}
+            {question.answeredAt ? ` ${formatRelativeTime(question.answeredAt)}` : ''}
+          </p>
+        )}
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={detailsId}
+          onClick={() => setExpanded((open) => !open)}
+          className="text-[12.5px] text-blue hover:underline"
+        >
+          {expanded
+            ? 'Hide the questions and options'
+            : question.questions.length === 1
+              ? 'Show the question and options'
+              : 'Show the questions and options'}
+        </button>
+      </div>
     </div>
   );
 }

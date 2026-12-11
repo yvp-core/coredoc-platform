@@ -220,6 +220,7 @@ export class ClaudeExecutor implements TurnExecutor {
   ): Promise<TurnResult> {
     const bot = requireBot(this.options);
     const git = new Git(gitEnvironment({ hostEnv: this.options.hostEnv, home: paths.home, author: bot }), bot.token);
+    const { workflow, phase } = this.phase(turn);
     const turnGit = new TurnGit({
       git,
       scanner: new SecretScanner(this.options.scannerPluginPath),
@@ -230,6 +231,7 @@ export class ClaudeExecutor implements TurnExecutor {
       tmp: paths.tmp,
       reserveBranch: (repository) => io.reserveBranch(repository),
       stopped: () => io.signal.aborted,
+      writePaths: workflow.writePaths,
       retryDelay: this.options.retryDelay,
     });
     const clones = await turnGit.prepare(turn.repositories, paths.work);
@@ -243,7 +245,8 @@ export class ClaudeExecutor implements TurnExecutor {
       specPath,
       prdPath,
       clones.map(promptClone),
-      this.phase(turn).phase.entrySkill !== undefined,
+      phase.entrySkill !== undefined,
+      workflow.writePaths,
     );
     const prompt = withNotice(
       resume
@@ -258,6 +261,7 @@ export class ClaudeExecutor implements TurnExecutor {
       proposedVersion: null,
       submitted: false,
       resultPath: join(paths.work, RESULT_FILE),
+      startsFromInput: startsFromInput(turn),
     };
     if (turn.branchScan) control.readRepository = repositoryReader(git, turn.branchScan, paths.work);
     control.readPullFeedback = () =>

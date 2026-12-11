@@ -44,6 +44,7 @@ const TRIGGERS = [IntentReleaseTrigger.Manual, IntentReleaseTrigger.Merge, Inten
 const SCOPES: { value: TokenScope; label: string; hint: string }[] = [
   { value: 'ci', label: 'CI/CD', hint: 'Publish graphs, sync intent bindings and record deployment releases.' },
   { value: 'intent-agent', label: 'Intent agent', hint: 'Read the graph and propose intent. No authority changes.' },
+  { value: 'read-only', label: 'Read-only', hint: 'Read the graph and intent over MCP. No proposals.' },
 ];
 
 function message(error: unknown, fallback: string): string {

@@ -38,6 +38,7 @@ import {
   type ContinueRunInput,
   ContinueRunSchema,
   EventsQuerySchema,
+  type ListRunsQuery,
   ListRunsQuerySchema,
   RequestScopeChangesSchema,
   StartRunSchema,
@@ -116,9 +117,9 @@ export class CloudAgentRunsController {
   @WorkspaceRole('code')
   list(
     @Param('workspaceId') workspaceId: string,
-    @Query(new ZodValidationPipe(ListRunsQuerySchema)) query: { limit: number; offset: number },
+    @Query(new ZodValidationPipe(ListRunsQuerySchema)) query: ListRunsQuery,
   ) {
-    return this.runs.list(workspaceId, query.limit, query.offset);
+    return this.runs.list(workspaceId, query);
   }
 
   @Post()
@@ -160,26 +161,33 @@ export class CloudAgentRunsController {
     return this.consultants.consultants(workspaceId, runId);
   }
 
-  /** Only a member whose role is consultant, on a run that works on no repository. */
+  /**
+   * Only a member whose role is consultant, on a run that works on no repository. Who sees the run
+   * is a responder's call, like handing a question over.
+   */
   @Put(':runId/consultants/:userId')
-  @WorkspaceRole('admin')
-  @RequirePermission(TokenPermission.WorkspaceManage)
-  assignConsultant(
+  @WorkspaceRole('code')
+  async assignConsultant(
     @Param('workspaceId') workspaceId: string,
     @Param('runId', ParseUUIDPipe) runId: string,
     @Param('userId') userId: string,
+    @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
   ) {
+    await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
     return this.consultants.assign(workspaceId, runId, userId);
   }
 
   @Delete(':runId/consultants/:userId')
-  @WorkspaceRole('admin')
-  @RequirePermission(TokenPermission.WorkspaceManage)
-  unassignConsultant(
+  @WorkspaceRole('code')
+  async unassignConsultant(
     @Param('workspaceId') workspaceId: string,
     @Param('runId', ParseUUIDPipe) runId: string,
     @Param('userId') userId: string,
+    @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
   ) {
+    await this.workflows.assertResponder(workspaceId, runId, { id: user.id, role });
     return this.consultants.unassign(workspaceId, runId, userId);
   }
 

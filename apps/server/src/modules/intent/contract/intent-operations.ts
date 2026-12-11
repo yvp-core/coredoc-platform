@@ -345,11 +345,50 @@ export const ProposedIntentItemSchema = z
   })
   .strict()
   .superRefine((value, context) => {
+    reviewIdsInText(value, context);
     if (value.payload === undefined) return;
     for (const error of validateIntentPayload(value.kind, value.payload)) {
       context.addIssue({ code: 'custom', path: ['payload', ...error.path], message: error.message });
     }
   });
+
+/**
+ * An item names the rule, its sources name where it was decided. A row id or issue key of the
+ * item's own sources (US-3, PROD-123) in the stored text ties the rule to one review round, and
+ * instructions not to write it there did not hold, so the write is refused.
+ * Only prefixes the item's own sources carry are looked for: "NR-17" or "ISO-8601" in a rule stay legal.
+ * A one-letter row id (P1) gives no prefix, or "P2 incidents" and "A4 paper" would be refused; an issue
+ * key is read only from an issue source, so a spec file named after a standard does not ban the standard.
+ */
+function reviewIdsInText(
+  value: {
+    title: string;
+    statement: string;
+    rationale?: string;
+    sources: { kind: string; ref: string; localId: string }[];
+  },
+  context: z.RefinementCtx,
+): void {
+  const prefixes = new Set<string>();
+  for (const source of value.sources) {
+    const local = /^([A-Z]{2,10})-?\d/.exec(source.localId);
+    if (local?.[1]) prefixes.add(local[1]);
+    if (source.kind !== 'issue') continue;
+    for (const key of source.ref.matchAll(/\b([A-Z]{2,10})-\d+\b/g)) if (key[1]) prefixes.add(key[1]);
+  }
+  if (prefixes.size === 0) return;
+  const pattern = new RegExp(`\\b(?:${[...prefixes].join('|')})-?\\d+(?:\\.\\d+)*\\b`);
+  for (const field of ['title', 'statement', 'rationale'] as const) {
+    const hit = value[field]?.match(pattern)?.[0];
+    if (hit) {
+      context.addIssue({
+        code: 'custom',
+        path: [field],
+        message: `"${hit}" is an id of this item's sources; keep it in sources and state the rule without it`,
+      });
+    }
+  }
+}
 
 export const ProposeIntentItemsSchema = z
   .object({ ...mutation, items: z.array(ProposedIntentItemSchema).min(1).max(INTENT_CONTRACT_LIMITS.batch) })

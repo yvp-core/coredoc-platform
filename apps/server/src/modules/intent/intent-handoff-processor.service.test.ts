@@ -6,6 +6,7 @@ import { IntentHandoffProcessor } from './intent-handoff-processor.service.js';
 import type { IntentHandoffAnchorsService } from './intent-handoff-anchors.service.js';
 import type { IntentHandoffGithubService } from './intent-handoff-github.service.js';
 import type { IntentReleaseService } from './intent-release.service.js';
+import type { PushLeaseService } from '../lease/push-lease.service.js';
 import type { WorkspaceMcpContextService } from '../../mcp/workspace-mcp-context.service.js';
 
 function mockPrisma(workspace: { intentEnabled: boolean; intentReleaseTrigger: string } | null) {
@@ -24,6 +25,10 @@ function build(prisma: PrismaService) {
   const github = { pull: vi.fn(), source: vi.fn(), includes: vi.fn() } as unknown as IntentHandoffGithubService;
   const plans = { applyToHandoff: vi.fn() } as unknown as GithubIntentReleaseService;
   const releases = { record: vi.fn(), assertServiceTokenMayRecord: vi.fn() } as unknown as IntentReleaseService;
+  const leases = {
+    acquireGraphWrite: vi.fn().mockResolvedValue({ ownerToken: 'owner', generation: 1n }),
+    releaseGraphWrite: vi.fn(),
+  } as unknown as PushLeaseService;
   const processor = new IntentHandoffProcessor(
     prisma,
     github,
@@ -31,8 +36,9 @@ function build(prisma: PrismaService) {
     {} as IntentHandoffAnchorsService,
     releases,
     plans,
+    leases,
   );
-  return { processor, github, plans, releases };
+  return { processor, github, plans, releases, leases };
 }
 
 describe('IntentHandoffProcessor — intentEnabled gate', () => {
@@ -292,6 +298,11 @@ describe('IntentHandoffProcessor — per-item ordering and bounded retries (BR-6
     const disjoint = { ...declaring('h_x', 1, 'item-x'), mergedAt: earlier };
     const shared = { ...declaring('h_z', 2, 'item-y'), mergedAt: earlier };
     const findMany = vi.fn().mockResolvedValue([disjoint]);
+    // No shared item is a candidate, and neither PR has recorded anything yet.
+    Object.assign(prisma, {
+      intentItem: { findMany: vi.fn().mockResolvedValue([]) },
+      intentReleaseEvent: { findMany: vi.fn().mockResolvedValue([]) },
+    });
     (prisma.intentHandoff as Record<string, unknown>).findMany = findMany;
     const { processor } = build(prisma);
     const hasEarlierMerge = (
@@ -377,5 +388,113 @@ describe('IntentHandoffProcessor — per-item ordering and bounded retries (BR-6
     const after = prisma.intentHandoff.updateMany.mock.calls.at(-1)?.[0].data;
     expect(after).toMatchObject({ mappingAttempts: 99 });
     expect(after).not.toHaveProperty('mappingState');
+  });
+});
+
+describe('IntentHandoffProcessor — mapping on a graph plane without versions', () => {
+  const row = {
+    id: 'h_1',
+    workspaceId: 'ws_1',
+    repoKey: 'api',
+    version: 1,
+    headSha: 'a'.repeat(40),
+    prNumber: 7,
+    mappingState: 'pending',
+    deliveryState: 'recorded',
+    payload: {
+      bindings: [{ itemId: 'br-1', files: ['a.ts'], symbols: [], replaceNodeIds: [] }],
+      delivers: [],
+      retires: [],
+      supersedesMappingIds: [],
+    },
+    results: [],
+  };
+  const pull = {
+    merged: true,
+    state: 'closed',
+    head: { sha: row.headSha },
+    base: { ref: 'main', repo: { default_branch: 'main' } },
+    merge_commit_sha: 'c'.repeat(40),
+    merged_at: '2026-09-14T12:00:00Z',
+  };
+  const repo = { repoKey: 'hash', productionBranch: 'main', intentReleaseTrigger: 'merge' };
+
+  it('commits nothing when another writer took the lease while the mapping was read', async () => {
+    const prisma = mockPrisma({ intentEnabled: true, intentReleaseTrigger: 'merge' });
+    const applyPrepared = vi.fn().mockResolvedValue([]);
+    const update = vi.fn();
+    Object.assign(prisma, {
+      $transaction: (work: (tx: unknown) => unknown) =>
+        work({ $queryRaw: vi.fn(), intentHandoff: { findFirst: async () => row, update } }),
+    });
+    const { processor } = build(prisma);
+    Object.assign(processor, { anchors: { prepare: async () => [], applyPrepared } });
+    const snapshot = { repoKey: 'api', branch: 'main', graphVersionId: null, graphCommit: 'd'.repeat(40) };
+
+    const map = (processor as unknown as { map: (...args: unknown[]) => Promise<void> }).map.bind(processor);
+    await expect(map(row, snapshot, async () => false)).rejects.toThrow('graph_write_lease_lost');
+    expect(applyPrepared).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+
+    await map(row, snapshot, async () => true);
+    expect(applyPrepared).toHaveBeenCalled();
+  });
+
+  async function run(workspace: { graphBackend: string; activeGraphVersionId: string | null }, leaseBusy = false) {
+    const prisma = mockPrisma({ intentEnabled: true, intentReleaseTrigger: 'merge', ...workspace } as never);
+    prisma.intentHandoff.findFirst.mockResolvedValue(row);
+    const { processor, github, leases } = build(prisma);
+    if (leaseBusy)
+      (leases.acquireGraphWrite as ReturnType<typeof vi.fn>).mockRejectedValue(
+        Object.assign(new Error('timed out'), { name: 'TimeoutError' }),
+      );
+    (github.pull as ReturnType<typeof vi.fn>).mockResolvedValue({ pull, repo });
+    (github.includes as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+    const withContextByWorkspaceId = vi.fn((_id: string, callback: (ctx: unknown) => unknown) =>
+      callback({
+        versionId: null,
+        repository: { getRepoOverview: async () => [{ gitCommitHash: 'd'.repeat(40) }] },
+      }),
+    );
+    Object.assign(processor, { context: { withContextByWorkspaceId } });
+    const map = vi.spyOn(processor as never, 'map').mockResolvedValue(undefined as never);
+    await processor.process('ws_1', 'h_1');
+    return { map, prisma, withContextByWorkspaceId, leases };
+  }
+
+  it('maps against the parsed commit, under the graph-write lease, when the legacy plane has no graph version', async () => {
+    const { map, leases } = await run({ graphBackend: 'turso', activeGraphVersionId: null });
+    expect(map).toHaveBeenCalledWith(
+      row,
+      { repoKey: 'api', branch: 'main', graphVersionId: null, graphCommit: 'd'.repeat(40) },
+      expect.any(Function),
+    );
+    const acquired = (leases.acquireGraphWrite as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]!;
+    const released = (leases.releaseGraphWrite as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]!;
+    expect(acquired).toBeLessThan(map.mock.invocationCallOrder[0]!);
+    expect(released).toBeGreaterThan(map.mock.invocationCallOrder[0]!);
+  });
+
+  it('waits without mapping while a push or resolve holds the graph-write lease', async () => {
+    const { map, prisma, leases } = await run({ graphBackend: 'turso', activeGraphVersionId: null }, true);
+    expect(map).not.toHaveBeenCalled();
+    expect(leases.releaseGraphWrite).not.toHaveBeenCalled();
+    const writes = prisma.intentHandoff.updateMany.mock.calls.map(([arg]) => arg.data);
+    expect(writes).toContainEqual(
+      expect.objectContaining({ mappingState: 'pending', mappingReason: 'graph_write_in_progress' }),
+    );
+  });
+
+  it('keeps waiting when a versioned plane has no active version yet', async () => {
+    const { map, prisma, withContextByWorkspaceId } = await run({
+      graphBackend: 'file_snapshot',
+      activeGraphVersionId: null,
+    });
+    expect(map).not.toHaveBeenCalled();
+    expect(withContextByWorkspaceId).not.toHaveBeenCalled();
+    const writes = prisma.intentHandoff.updateMany.mock.calls.map(([arg]) => arg.data);
+    expect(writes).toContainEqual(
+      expect.objectContaining({ mappingState: 'pending', mappingReason: 'snapshot_does_not_include_merge' }),
+    );
   });
 });

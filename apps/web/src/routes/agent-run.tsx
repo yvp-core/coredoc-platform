@@ -24,6 +24,7 @@ import {
   conversationItems,
   isProposal,
   newestSpecVersion,
+  openQuestionItemId,
   type RunStage,
   runSpan,
   runStages,
@@ -42,9 +43,11 @@ import {
 import { type ActivityDrawer, RunActivityDrawer } from '@/features/agent-runs/RunActivityDrawers';
 import { RunConsultants } from '@/features/agent-runs/RunConsultants';
 import { RunConversation } from '@/features/agent-runs/RunConversation';
+import { RunStatusStrip } from '@/features/agent-runs/RunStatusStrip';
 import { askForRunNotifications } from '@/features/agent-runs/RunNotifications';
 import { ArtifactCards, ChangeCard, StageRail } from '@/features/agent-runs/RunRail';
 import type { AgentRun, AgentRunDetail } from '@/features/agent-runs/types';
+import { useStickToBottom } from '@/features/agent-runs/use-stick-to-bottom';
 import { hasAdminAccess } from '@/lib/roles';
 
 import { findWorkspace } from './workspace';
@@ -347,6 +350,14 @@ function RunPage({
     shownStatus.current = run.status;
   }, [run.status, refetch]);
 
+  // The workspace shell's <main> is what scrolls. A question waiting for an answer is where the page opens.
+  const openItemId = openQuestionItemId(run);
+  const page = useStickToBottom<HTMLDivElement>(
+    true,
+    (node) => node.closest('main'),
+    openItemId && `run-${openItemId}`,
+  );
+
   const now = new Date();
   const events = timeline.data ?? [];
   const turns = activity.data?.turns ?? [];
@@ -391,7 +402,7 @@ function RunPage({
           </>
         }
       />
-      <div className="grid items-start gap-5 md:grid-cols-[260px_minmax(0,1fr)]">
+      <div ref={page} className="grid items-start gap-5 md:grid-cols-[260px_minmax(0,1fr)]">
         <aside className="flex flex-col gap-3 md:sticky md:top-3">
           <StageRail
             stages={stages}
@@ -401,10 +412,11 @@ function RunPage({
           />
           <ArtifactCards run={run} specs={proposals} activity={activity.data} onOpen={setDrawer} />
           <ChangeCard slug={slug} run={run} />
-          {run.workflow.repositories === 'none' && <RunConsultants wsId={wsId} run={run} canManage={canManage} />}
+          {run.workflow.repositories === 'none' && <RunConsultants wsId={wsId} run={run} />}
           <RunDetails run={run} />
         </aside>
         <div className="flex min-w-0 flex-col gap-3">
+          <RunStatusStrip run={run} />
           <RunConversation
             wsId={wsId}
             run={run}

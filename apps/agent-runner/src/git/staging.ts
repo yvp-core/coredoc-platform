@@ -1,6 +1,7 @@
 /**
  * Gitlinks, submodule files and filter-attributed (LFS) paths are never staged; workflow files are
- * withheld because the bot's token has no Workflows permission.
+ * withheld because the bot's token has no Workflows permission, and so is every path outside a
+ * workflow's `writePaths`.
  */
 import { lstat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
@@ -36,6 +37,11 @@ export function isWorkflowPath(path: string): boolean {
   return path.startsWith('.github/workflows/');
 }
 
+/** No list allows every path; an entry allows itself and everything under it. */
+export function isWritablePath(path: string, writePaths: string[] | undefined): boolean {
+  return !writePaths || writePaths.some((entry) => path === entry || path.startsWith(`${entry}/`));
+}
+
 function looksLikeCredential(path: string): boolean {
   const name = basename(path);
   return CREDENTIAL_NAMES.some((pattern) => pattern.test(name));
@@ -63,12 +69,14 @@ async function filtered(git: Git, dir: string, paths: string[]): Promise<Set<str
   return result;
 }
 
-export async function stageChanges(git: Git, dir: string): Promise<StageResult> {
+export async function stageChanges(git: Git, dir: string, writePaths?: string[]): Promise<StageResult> {
   const withheld: string[] = [];
   const workflowPaths: string[] = [];
   const candidates: string[] = [];
   const consider = (path: string) => {
-    if (isWorkflowPath(path)) {
+    if (!isWritablePath(path, writePaths)) {
+      withheld.push(path);
+    } else if (isWorkflowPath(path)) {
       workflowPaths.push(path);
       withheld.push(path);
     } else {

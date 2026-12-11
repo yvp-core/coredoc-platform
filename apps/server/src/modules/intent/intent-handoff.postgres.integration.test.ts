@@ -22,7 +22,7 @@ import { PrismaClient } from '../../generated/prisma/client.js';
 import type { PrismaService } from '../../database/prisma.service.js';
 import type { WorkspaceMcpContextService } from '../../mcp/workspace-mcp-context.service.js';
 import { graphRepoHashOf } from '../repos/repo-intent-identity.js';
-import { IntentHandoffService } from './intent-handoff.service.js';
+import { handoffView, IntentHandoffService } from './intent-handoff.service.js';
 import { IntentHandoffProcessor } from './intent-handoff-processor.service.js';
 import { IntentHandoffAnchorsService } from './intent-handoff-anchors.service.js';
 import type { IntentHandoffGithubService } from './intent-handoff-github.service.js';
@@ -513,6 +513,126 @@ describe.skipIf(!URL)('hosted handoff server flow (PostgreSQL + graph)', () => {
     await processor.process(workspaceId, input.id);
     expect(await read(input.id)).toMatchObject({ mappingState: 'applied', deliveryState: 'needs_attention' });
     expect(await links(id)).toHaveLength(1);
+  });
+
+  const accept = (itemId: string, expectedVersion: number) =>
+    reviewer.review(
+      workspaceId,
+      actor,
+      parseContract(ReviewIntentItemsSchema, {
+        idempotencyKey: randomUUID(),
+        authorizingSource: { kind: 'spec', ref: 'fixture/spec.md', localId: itemId, revision: 'v1' },
+        decisions: [{ itemId, expectedVersion, action: 'accept', reason: 'Explicit fixture approval.' }],
+      }),
+    );
+  const included = async () =>
+    (
+      await prisma.intentReleaseEvent.findMany({ where: { workspaceId, kind: 'release' }, orderBy: { seq: 'asc' } })
+    ).map((event) => (event.data as { included: string[] }).included);
+
+  it('delivers an item named as a candidate once it is accepted unchanged, after the merge', async () => {
+    const ready = await item();
+    const late = await item('candidate');
+    const { input } = await save(ready, {
+      delivers: [
+        { itemId: ready, version: 1 },
+        { itemId: late, version: 1 },
+      ],
+    });
+    await processor.process(workspaceId, input.id);
+    expect(await included()).toEqual([[ready]]);
+    const waiting = await read(input.id);
+    expect(waiting).toMatchObject({ deliveryState: 'pending', deliveryReason: 'awaiting_acceptance' });
+    expect(waiting.nextAttemptAt!.getTime()).toBeGreaterThan(Date.now() + 30 * 60_000);
+    // What is read back saves again as it is. The re-save clears the waiting reason, as a
+    // transient worker error would; what is in the ledger stays frozen all the same.
+    expect(handoffView(waiting).delivers).toEqual(input.delivers);
+    await store.save(workspaceId, actor, { ...input, expectedVersion: 1, idempotencyKey: randomUUID() });
+    await expect(
+      store.save(workspaceId, actor, { ...input, expectedVersion: 2, idempotencyKey: randomUUID(), delivers: [] }),
+    ).rejects.toThrow('recorded_delivery_immutable');
+
+    await accept(late, 1);
+    expect((await read(input.id)).nextAttemptAt!.getTime()).toBeLessThanOrEqual(Date.now());
+    await processor.process(workspaceId, input.id);
+    expect(await included()).toEqual([[ready], [late]]);
+    expect(await read(input.id)).toMatchObject({ deliveryState: 'recorded', deliveryReason: null });
+    // A later tick records nothing more.
+    await processor.process(workspaceId, input.id);
+    expect(await included()).toHaveLength(2);
+  });
+
+  it('records a shared late item in merge order: the earlier PR that waited for it goes first', async () => {
+    const late = await item('candidate');
+    const delivers = [{ itemId: late, version: 1 }];
+    const older = await save(late, { prNumber: 1, bindings: [], delivers });
+    const newer = await save(late, { prNumber: 2, bindings: [], delivers });
+    source.pulls = {
+      1: { merged_at: new Date(Date.now() - 120_000).toISOString(), merge_commit_sha: 'd'.repeat(40) },
+      2: { merged_at: new Date(Date.now() - 60_000).toISOString(), merge_commit_sha: 'e'.repeat(40) },
+    };
+    await processor.process(workspaceId, older.input.id);
+    await processor.process(workspaceId, newer.input.id);
+    await accept(late, 1);
+    await processor.process(workspaceId, newer.input.id);
+    expect(await included()).toEqual([]);
+    expect((await read(newer.input.id)).deliveryReason).toBe('awaiting_earlier_merge');
+    await processor.process(workspaceId, older.input.id);
+    await processor.process(workspaceId, newer.input.id);
+    expect(await included()).toEqual([[late], [late]]);
+    expect((await read(older.input.id)).deliveryState).toBe('recorded');
+    expect((await read(newer.input.id)).deliveryState).toBe('recorded');
+  });
+
+  it('refuses a candidate in delivers where delivery is recorded at deploy', async () => {
+    await prisma.workspace.update({ where: { id: workspaceId }, data: { intentReleaseTrigger: 'deploy' } });
+    const late = await item('candidate');
+    await expect(save(late, { bindings: [], delivers: [{ itemId: late, version: 1 }] })).rejects.toThrow(
+      'candidate_delivery_needs_merge_trigger',
+    );
+  });
+
+  it('re-plans from the ledger when another worker recorded part of its plan first', async () => {
+    const [first, second, third] = [await item('candidate'), await item('candidate'), await item('candidate')];
+    const { input } = await save(first, {
+      bindings: [],
+      delivers: [first, second, third].map((itemId) => ({ itemId, version: 1 })),
+    });
+    await processor.process(workspaceId, input.id);
+    await accept(first, 1);
+    // This run plans [first]; before it records, a second acceptance wakes another run,
+    // which records [first, second] under the same key.
+    const plan = vi.spyOn(processor as never, 'dueNow');
+    plan.mockImplementationOnce(async function (this: unknown, ...args: never[]) {
+      plan.mockRestore();
+      const stale = await (processor as never as { dueNow: (...a: never[]) => Promise<unknown> }).dueNow(...args);
+      await accept(second, 1);
+      await processor.process(workspaceId, input.id);
+      return stale;
+    } as never);
+    await processor.process(workspaceId, input.id);
+    expect(await included()).toEqual([[first, second]]);
+    expect(await read(input.id)).toMatchObject({ deliveryState: 'pending', deliveryReason: 'awaiting_acceptance' });
+  });
+
+  it('leaves a candidate whose text changed before acceptance for a person to decide', async () => {
+    const late = await item('candidate');
+    const { input } = await save(late, { bindings: [], delivers: [{ itemId: late, version: 1 }] });
+    await processor.process(workspaceId, input.id);
+    expect(await read(input.id)).toMatchObject({ deliveryState: 'pending', deliveryReason: 'awaiting_acceptance' });
+    // Provider errors scattered over a long wait do not add up to needs_attention.
+    await prisma.intentHandoff.update({ where: { id: input.id }, data: { deliveryAttempts: 11 } });
+    await processor.process(workspaceId, input.id);
+    expect(await read(input.id)).toMatchObject({ deliveryState: 'pending', deliveryAttempts: 0 });
+
+    await prisma.intentItem.update({
+      where: { workspaceId_id: { workspaceId, id: late } },
+      data: { statement: 'Only owners can change authorization.', version: 2 },
+    });
+    await accept(late, 2);
+    await processor.process(workspaceId, input.id);
+    expect(await included()).toEqual([]);
+    expect((await read(input.id)).deliveryState).toBe('needs_attention');
   });
 
   it('accepts under the real reviewer between resolve/apply; no graph ID is minted by the agent', async () => {

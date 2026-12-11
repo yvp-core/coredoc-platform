@@ -5,12 +5,14 @@ export function RunDrawer({
   title,
   actions,
   wide,
+  bodyRef,
   onClose,
   children,
 }: {
   title: string;
   actions?: React.ReactNode;
   wide?: boolean;
+  bodyRef?: React.Ref<HTMLDivElement>;
   onClose: () => void;
   children: React.ReactNode;
 }) {
@@ -34,7 +36,10 @@ export function RunDrawer({
               <XIcon className="size-3.5" />
             </DialogPrimitive.Close>
           </header>
-          <div className="flex flex-col gap-2 overflow-auto px-4 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+16px)]">
+          <div
+            ref={bodyRef}
+            className="flex flex-col gap-2 overflow-auto px-4 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+16px)]"
+          >
             {children}
           </div>
         </DialogPrimitive.Content>

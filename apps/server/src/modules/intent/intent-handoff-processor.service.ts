@@ -3,20 +3,24 @@ import { GithubIntentReleaseService } from './github-intent-release.service.js';
 import { IntentErrorCode } from './contract/index.js';
 import { intentStateError } from './intent-state-errors.js';
 import { Injectable, ConflictException, HttpStatus } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { GraphBackend, resolveGraphBackend } from '../../database/graph-backend.js';
+import { PushLeaseService, type DistributedLease } from '../lease/push-lease.service.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma, type IntentHandoff } from '../../generated/prisma/client.js';
 import { WorkspaceMcpContextService } from '../../mcp/workspace-mcp-context.service.js';
 import { IntentHandoffAnchorsService } from './intent-handoff-anchors.service.js';
 import { IntentHandoffGithubService } from './intent-handoff-github.service.js';
 import { handoffEnvelope, type IntentDeployment, type HandoffSnapshot } from './intent-handoff.operations.js';
-import { handoffPayload, handoffResults, lockHandoff } from './intent-handoff.service.js';
-import { IntentReleaseService, resolveIntentReleaseTrigger } from './intent-release.service.js';
+import { handoffPayload, handoffResults, lockHandoff, recordedByMerge } from './intent-handoff.service.js';
+import { IntentReleaseService, releaseContentHash, resolveIntentReleaseTrigger } from './intent-release.service.js';
 import type { IntentActor } from './intent-idempotency.js';
 import { ReleaseActorKind, type ReleaseEvent } from './intent-release.fold.js';
 
 const actor = { id: 'system:intent-handoff', role: 'system' };
 /** The record response (fresh or replayed); only the fields this file reads are typed. */
 type RecordedRelease = { event: { seq: number } } & Record<string, unknown>;
+const unpolled = ['awaiting_production_deploy', 'manual_delivery', 'awaiting_acceptance'];
 const retryAt = () => new Date(Date.now() + 5 * 60_000);
 const finished = new Set(['applied', 'recorded', 'discarded', 'superseded']);
 /**
@@ -33,6 +37,8 @@ const unboundedWaits = new Set([
   'awaiting_production_deploy',
   'manual_delivery',
   'snapshot_does_not_include_merge',
+  'graph_write_in_progress',
+  'awaiting_acceptance',
 ]);
 
 @Injectable()
@@ -44,6 +50,7 @@ export class IntentHandoffProcessor {
     private readonly anchors: IntentHandoffAnchorsService,
     private readonly releases: IntentReleaseService,
     private readonly plans: GithubIntentReleaseService,
+    private readonly leases: PushLeaseService,
   ) {}
 
   async process(workspaceId: string, id: string): Promise<void> {
@@ -120,11 +127,25 @@ export class IntentHandoffProcessor {
           data: { mappingState: 'applied', mappingReason: null },
         });
       } else if (!finished.has(row.mappingState)) {
+        let lease: DistributedLease | null = null;
         try {
-          const snapshot = await this.snapshot(row, branch, source.repo.repoKey);
-          if (!snapshot || !(await this.github.includes(source, pr.merge_commit_sha, snapshot.graphCommit))) {
+          let snapshot = await this.snapshot(row, branch, source.repo.repoKey);
+          const unversioned = snapshot?.graphVersionId === null;
+          if (unversioned) {
+            // No immutable version to read from: hold the workspace graph-write lease, which
+            // every push and resolve takes, so the graph cannot change under the mapping, and
+            // read the parsed commit again under it.
+            lease = await this.graphWriteLease(workspaceId);
+            snapshot = lease ? await this.snapshot(row, branch, source.repo.repoKey) : null;
+          }
+          if (unversioned && !lease) {
+            await this.mappingStatus(row, 'pending', 'graph_write_in_progress');
+          } else if (!snapshot || !(await this.github.includes(source, pr.merge_commit_sha, snapshot.graphCommit))) {
             await this.mappingStatus(row, 'pending', 'snapshot_does_not_include_merge');
-          } else await this.map(row, snapshot);
+          } else {
+            const held = lease;
+            await this.map(row, snapshot, held ? () => this.leases.renewGraphWrite(workspaceId, held) : undefined);
+          }
         } catch (error) {
           const reason = sourceAttentionReason(error);
           await this.mappingStatus(
@@ -132,6 +153,8 @@ export class IntentHandoffProcessor {
             reason ? 'needs_attention' : 'pending',
             reason ?? safeReason(error, 'mapping_retryable'),
           );
+        } finally {
+          if (lease) await this.leases.releaseGraphWrite(workspaceId, lease);
         }
       }
     } catch (error) {
@@ -145,7 +168,11 @@ export class IntentHandoffProcessor {
         latest.mergedAt !== null && state === 'pending' && !unboundedWaits.has(reason ?? '');
       const deliveryRetry = retrying(latest.deliveryState, latest.deliveryReason);
       const mappingRetry = retrying(latest.mappingState, latest.mappingReason);
-      const deliveryAttempts = latest.deliveryAttempts + (deliveryRetry ? 1 : 0);
+      // The bound is for consecutive retries after a merge. A wait for an acceptance has no time
+      // limit, so a pass that ends waiting starts the count again: scattered provider errors
+      // over days must not add up to needs_attention.
+      const deliveryAttempts =
+        latest.deliveryReason === 'awaiting_acceptance' ? 0 : latest.deliveryAttempts + (deliveryRetry ? 1 : 0);
       const mappingAttempts = latest.mappingAttempts + (mappingRetry ? 1 : 0);
       const deliveryState =
         deliveryRetry && deliveryAttempts >= MAX_POST_MERGE_ATTEMPTS ? 'needs_attention' : latest.deliveryState;
@@ -158,10 +185,13 @@ export class IntentHandoffProcessor {
           mappingAttempts,
           nextAttemptAt:
             mappingState === 'pending' ||
-            (deliveryState === 'pending' &&
-              !['awaiting_production_deploy', 'manual_delivery'].includes(latest.deliveryReason ?? ''))
+            (deliveryState === 'pending' && !unpolled.includes(latest.deliveryReason ?? ''))
               ? retryAt()
-              : null,
+              : deliveryState === 'pending' && latest.deliveryReason === 'awaiting_acceptance'
+                ? // The review that decides the item wakes the row at once; this hourly pass only
+                  // catches an acceptance that raced a run of this worker.
+                  new Date(Date.now() + 60 * 60_000)
+                : null,
         },
       });
       // An exhausted half moves to attention only while it is still pending: a CI
@@ -305,7 +335,10 @@ export class IntentHandoffProcessor {
           deliveredRef: input.deliveredRef,
           deployId: input.deployId,
           deployedAt: input.deployedAt,
-          trailers: { delivers: payload.delivers, retires: payload.retires },
+          trailers: {
+            delivers: payload.delivers.map(({ itemId, version }) => ({ itemId, version })),
+            retires: payload.retires,
+          },
           pr: { repoKey: row.repoKey, number: row.prNumber! },
         },
         deployKind,
@@ -318,21 +351,39 @@ export class IntentHandoffProcessor {
     }
   }
 
+  /** Null when a push or resolve holds the lease: the pass waits for the next one instead of blocking the worker. */
+  private async graphWriteLease(workspaceId: string): Promise<DistributedLease | null> {
+    try {
+      return await this.leases.acquireGraphWrite(workspaceId, randomUUID(), AbortSignal.timeout(5000));
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TimeoutError') return null;
+      throw error;
+    }
+  }
+
   private async snapshot(row: IntentHandoff, branch: string, repoHash: string): Promise<HandoffSnapshot | null> {
     const workspace = await this.prisma.workspace.findUniqueOrThrow({
       where: { id: row.workspaceId },
-      select: { activeGraphVersionId: true },
+      select: { activeGraphVersionId: true, graphBackend: true },
     });
-    if (!workspace.activeGraphVersionId) return null;
+    // The legacy plane has no graph versions: its snapshot is the repo's parsed commit alone.
+    const versioned = resolveGraphBackend(workspace) !== GraphBackend.Turso;
+    if (versioned && !workspace.activeGraphVersionId) return null;
     return this.context.withContextByWorkspaceId(row.workspaceId, async (ctx) => {
       const [repo] = await ctx.repository.getRepoOverview([repoHash]);
-      return repo?.gitCommitHash && ctx.versionId
+      return repo?.gitCommitHash && (ctx.versionId || !versioned)
         ? { repoKey: row.repoKey, branch, graphVersionId: ctx.versionId, graphCommit: repo.gitCommitHash }
         : null;
     });
   }
 
-  private async map(row: IntentHandoff, snapshot: HandoffSnapshot) {
+  /**
+   * `leaseHeld` fences the write on a plane without versions: it renews the graph-write lease and
+   * answers false when another writer took it since the reads began. Checked inside the
+   * transaction, whose 3 s bound is far inside the renewed lease, so nothing prepared from a graph
+   * that a push has since rewritten is committed.
+   */
+  private async map(row: IntentHandoff, snapshot: HandoffSnapshot, leaseHeld?: () => Promise<boolean>) {
     const payload = handoffPayload(row);
     const done = new Set(
       handoffResults(row)
@@ -348,6 +399,7 @@ export class IntentHandoffProcessor {
       async (tx) => {
         const current = await lockHandoff(tx, row.workspaceId, row.id, row.version);
         if (finished.has(current.mappingState)) return;
+        if (leaseHeld && !(await leaseHeld())) throw new Error('graph_write_lease_lost');
         const currentDone = handoffResults(current).filter((r) => r.outcome !== 'unresolved');
         const results = [
           ...currentDone,
@@ -395,7 +447,8 @@ export class IntentHandoffProcessor {
     override: 'manual' | 'merge' | 'deploy' | null,
     merge: string,
     mergedAt: string,
-  ) {
+    replanned = false,
+  ): Promise<void> {
     const payload = handoffPayload(row);
     const workspace = await this.prisma.workspace.findUniqueOrThrow({
       where: { id: row.workspaceId },
@@ -416,6 +469,19 @@ export class IntentHandoffProcessor {
       });
       return;
     }
+    const due = await this.dueNow(row, merge);
+    // Items named while they were candidates are delivered when a person accepts them; until
+    // then the row waits, and the review that decides them wakes it.
+    const settled = due.waiting
+      ? { deliveryState: 'pending', deliveryReason: 'awaiting_acceptance' }
+      : { deliveryState: 'recorded', deliveryReason: null };
+    if (!due.delivers.length && !due.retires.length) {
+      await this.prisma.intentHandoff.updateMany({
+        where: { id: row.id, version: row.version, deliveryState: 'pending' },
+        data: settled,
+      });
+      return;
+    }
     if (await this.hasEarlierMerge(row, new Date(mergedAt))) {
       await this.prisma.intentHandoff.updateMany({
         where: { id: row.id, version: row.version, deliveryState: 'pending' },
@@ -431,21 +497,60 @@ export class IntentHandoffProcessor {
           kind: 'release',
           repoKey: row.repoKey,
           deliveredRef: merge,
-          deployId: merge,
+          deployId: due.deployId,
           deployedAt: mergedAt,
-          trailers: { delivers: payload.delivers, retires: payload.retires },
+          trailers: { delivers: due.delivers, retires: due.retires },
           pr: { repoKey: row.repoKey, number: row.prNumber! },
         },
         ReleaseActorKind.Connector,
-        { id: row.id, version: row.version },
+        { id: row.id, version: row.version, waiting: due.waiting },
       );
-      await this.prisma.intentHandoff.updateMany({
-        where: { id: row.id, version: row.version },
-        data: { deliveryState: 'recorded', deliveryReason: null },
-      });
     } catch (error) {
+      // Another worker, woken by a review, recorded part of this plan first. The ledger now
+      // says what is left, so plan once more from it instead of asking a person.
+      const code = (error as { publicError?: { code?: unknown } } | null)?.publicError?.code;
+      const lostRace =
+        code === IntentErrorCode.IdempotencyRequestConflict || code === IntentErrorCode.ReleaseRefRecorded;
+      if (lostRace && !replanned) return this.deliver(row, override, merge, mergedAt, true);
       await this.deliveryFailure(row, error);
     }
+  }
+
+  /**
+   * What this merge can record now: the declarations its earlier records did not carry, less the
+   * items that are still candidates. An item accepted since the save is named at its accepted
+   * version only when it still says what the author of the handoff read; otherwise the declared
+   * version stands and the record refuses it as stale, for a person to decide.
+   */
+  private async dueNow(row: IntentHandoff, merge: string) {
+    const payload = handoffPayload(row);
+    const own = await recordedByMerge(this.prisma, { ...row, mergeCommit: merge });
+    const done = new Set(own.flat());
+    const named = await this.prisma.intentItem.findMany({
+      where: {
+        workspaceId: row.workspaceId,
+        id: { in: payload.delivers.filter((ref) => ref.candidateContentHash).map((ref) => ref.itemId) },
+      },
+    });
+    const delivers: Array<{ itemId: string; version: number }> = [];
+    let waiting = false;
+    for (const ref of payload.delivers) {
+      if (done.has(ref.itemId)) continue;
+      const item = ref.candidateContentHash ? named.find((i) => i.id === ref.itemId) : undefined;
+      if (item?.authority === 'candidate') {
+        waiting = true;
+        continue;
+      }
+      const unchanged = item?.authority === 'accepted' && releaseContentHash(item) === ref.candidateContentHash;
+      delivers.push({ itemId: ref.itemId, version: unchanged ? item.version : ref.version });
+    }
+    return {
+      delivers,
+      retires: payload.retires.filter((ref) => !done.has(ref.itemId)),
+      waiting,
+      // The first record keeps the merge as its deploy id; a later one needs its own key.
+      deployId: own.length ? `${merge}:${own.length + 1}` : merge,
+    };
   }
 
   private async hasEarlierMerge(row: IntentHandoff, mergedAt: Date): Promise<boolean> {
@@ -460,15 +565,33 @@ export class IntentHandoffProcessor {
         prNumber: { not: null },
         deliveryState: 'pending',
       },
-      select: { id: true, payload: true, mergedAt: true, prObservedAt: true },
+      select: { id: true, payload: true, mergedAt: true, prObservedAt: true, prNumber: true, mergeCommit: true },
     });
     // Ordering is per item (BR-6): only a PR that shares one of this row's items can
     // make this delivery late. Disjoint PRs of the repository proceed independently.
     const own = new Set(declaredItems(row));
-    const blockers = others.filter((other) => {
-      if (!declaredItems(other).some((itemId) => own.has(itemId))) return false;
-      return other.mergedAt ? other.mergedAt < mergedAt : !other.prObservedAt || other.prObservedAt < mergedAt;
-    });
+    const shared = (other: (typeof others)[number]) => declaredItems(other).filter((itemId) => own.has(itemId));
+    // A PR owes the ledger nothing for an item it has already recorded, nor for one that is
+    // still a candidate: it waits for that acceptance itself, and blocks once it is given.
+    const candidates = new Set(
+      (
+        await this.prisma.intentItem.findMany({
+          where: { workspaceId: row.workspaceId, id: { in: others.flatMap(shared) }, authority: 'candidate' },
+          select: { id: true },
+        })
+      ).map((item) => item.id),
+    );
+    const blockers: typeof others = [];
+    for (const other of others) {
+      const open = shared(other).filter((itemId) => !candidates.has(itemId));
+      if (!open.length) continue;
+      const done = new Set(
+        (await recordedByMerge(this.prisma, { ...other, workspaceId: row.workspaceId, repoKey: row.repoKey })).flat(),
+      );
+      if (open.every((itemId) => done.has(itemId))) continue;
+      if (other.mergedAt ? other.mergedAt < mergedAt : !other.prObservedAt || other.prObservedAt < mergedAt)
+        blockers.push(other);
+    }
     if (!blockers.length) return false;
     await this.prisma.intentHandoff.updateMany({
       // Pending attempts already have a due time (or an active worker claim).

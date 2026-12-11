@@ -53,10 +53,19 @@ export const ListIntentHandoffsSchema = z
   })
   .strict();
 export type SaveIntentHandoff = z.infer<typeof SaveIntentHandoffSchema>;
-export type HandoffPayload = Pick<SaveIntentHandoff, 'bindings' | 'delivers' | 'retires' | 'supersedesMappingIds'>;
+/**
+ * `candidateContentHash` is set by the server, never by the caller, when the save names an item
+ * that is still a candidate: delivery then waits for its acceptance and goes ahead only if the
+ * accepted item still says what the author of the handoff read.
+ */
+export type HandoffDeliverRef = SaveIntentHandoff['delivers'][number] & { candidateContentHash?: string };
+export type HandoffPayload = Pick<SaveIntentHandoff, 'bindings' | 'retires' | 'supersedesMappingIds'> & {
+  delivers: HandoffDeliverRef[];
+};
 export interface HandoffSnapshot {
   repoKey: string;
-  graphVersionId: string;
+  /** Null on the legacy graph plane (on-prem Neo4j), which has no versions; the parsed commit identifies the snapshot there. */
+  graphVersionId: string | null;
   graphCommit: string;
   branch: string;
 }
