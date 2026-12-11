@@ -89,7 +89,7 @@ export class AgentRunsTools {
   agentRunList(args: unknown, _context: Context, request: Request) {
     const { limit, offset, waiting } = ListSchema.parse(args);
     return this.respond(request, ({ workspaceId, actor }) =>
-      waiting ? this.runs.waitingOn(workspaceId, actor, limit, offset) : this.runs.list(workspaceId, limit, offset),
+      waiting ? this.runs.waitingOn(workspaceId, actor, limit, offset) : this.runs.list(workspaceId, { limit, offset }),
     );
   }
 
