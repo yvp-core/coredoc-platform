@@ -32,6 +32,7 @@ function tools(faults: { responder?: Error } = {}) {
       return { id: RUN, withheld: withheldIntentDomains() };
     },
     cancel: record('cancel'),
+    reviseScope: record('reviseScope'),
   };
   const questions = { answer: record('answer') };
   const workflows = {
@@ -41,7 +42,13 @@ function tools(faults: { responder?: Error } = {}) {
     },
   };
   const controlPlane = { withheldIntentDomains: async () => ['domain-1'] };
-  const subject = new AgentRunsTools(runs as never, questions as never, workflows as never, controlPlane as never);
+  const subject = new AgentRunsTools(
+    runs as never,
+    questions as never,
+    workflows as never,
+    controlPlane as never,
+    {} as never,
+  );
   return { subject, calls };
 }
 
@@ -85,8 +92,13 @@ describe('agent run tools', () => {
     expect(calls.map(([name]) => name)).toEqual(['assertResponder']);
   });
 
-  it('offers no way to accept a proposal', () => {
-    const names = Object.getOwnPropertyNames(AgentRunsTools.prototype).join(' ');
-    expect(names).not.toMatch(/accept|revise/i);
+  it('hands the user’s own text over as the accepted proposal, after the responder check', async () => {
+    const { subject, calls } = tools();
+    await subject.agentRunRevise({ runId: RUN, version: 2, markdown: '# Mine' }, {} as never, session());
+    const actor = { id: 'user-1', role: 'member' };
+    expect(calls).toEqual([
+      ['assertResponder', WS, RUN, actor],
+      ['reviseScope', WS, RUN, 2, actor, '# Mine'],
+    ]);
   });
 });
