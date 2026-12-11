@@ -258,7 +258,8 @@ function Item({
     case 'question':
       if (item.open) {
         return (
-          <li id={`run-${item.id}`} className="grid scroll-mt-6 grid-cols-[28px_minmax(0,1fr)] gap-3">
+          // The margin clears the status strip pinned above the conversation.
+          <li id={`run-${item.id}`} className="grid scroll-mt-20 grid-cols-[28px_minmax(0,1fr)] gap-3">
             <Avatar tone="ask">?</Avatar>
             <div className="min-w-0 max-w-[100ch]">
               <QuestionCard

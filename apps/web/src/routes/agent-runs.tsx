@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useCallback, useEffect, useState } from 'react';
 
 import { ApiError } from '@/api/client';
 import {
@@ -11,6 +11,7 @@ import {
   startAgentRun,
 } from '@/api/queries/agent-runs';
 import { meQueryOptions } from '@/api/queries/me';
+import { membersQueryOptions } from '@/api/queries/members';
 import { EmptyNote } from '@/components/empty-note';
 import { PageHead } from '@/components/page-head';
 import { QueryBoundary } from '@/components/query-boundary';
@@ -22,6 +23,7 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import {
+  RUN_STATUSES,
   runName,
   runnerRefusalText,
   statusLabel,
@@ -29,6 +31,14 @@ import {
   waitingForRunnerSince,
 } from '@/features/agent-runs/agent-run-presentation';
 import { askForRunNotifications } from '@/features/agent-runs/RunNotifications';
+import {
+  hasRunFilters,
+  MAX_RUN_SEARCH_LENGTH,
+  type RunListSearch,
+  statusList,
+  withFilter,
+} from '@/features/agent-runs/run-list-filters';
+import type { RunStatus } from '@/features/agent-runs/types';
 import { Table, Td, Th, Tr } from '@/features/teams/table';
 import { hasAdminAccess } from '@/lib/roles';
 import { formatRelativeTime } from '@/lib/time';
@@ -289,13 +299,140 @@ function RunnerStatus({ wsId }: { wsId: string }) {
   );
 }
 
+const SEARCH_DELAY_MS = 300;
+
+/** Workflows from the runners, statuses from the badge's words, authors from the workspace's members. */
+function RunFilters({
+  wsId,
+  search,
+  onChange,
+}: {
+  wsId: string;
+  search: RunListSearch;
+  onChange: (next: RunListSearch) => void;
+}) {
+  const workflows = useQuery(agentRunWorkflowsQueryOptions(wsId));
+  const members = useQuery(membersQueryOptions(wsId));
+  const [text, setText] = useState(search.q ?? '');
+  const statuses = statusList(search.status);
+  const set = (change: Omit<RunListSearch, 'offset'>) => onChange(withFilter(search, change));
+
+  // The URL changes from outside too (Clear filters, back and forward): the field follows it.
+  useEffect(
+    () => setText((current) => ((current.trim() || undefined) === search.q ? current : (search.q ?? ''))),
+    [search.q],
+  );
+  useEffect(() => {
+    const q = text.trim() || undefined;
+    if (q === search.q) return;
+    const timer = setTimeout(() => onChange(withFilter(search, { q })), SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [text, search, onChange]);
+
+  const authors = (members.data ?? [])
+    .filter((member) => member.role !== 'consultant' && !member.pending)
+    .sort((a, b) => a.email.localeCompare(b.email));
+  const toggleStatus = (status: RunStatus) => {
+    const next = statuses.includes(status)
+      ? statuses.filter((current) => current !== status)
+      : statusList([...statuses, status].join(','));
+    set({ status: next.length > 0 ? next.join(',') : undefined });
+  };
+
+  return (
+    <section aria-label="Filter runs" className="flex flex-col gap-2.5">
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="flex min-w-[220px] flex-1 flex-col gap-1.5">
+          <Label htmlFor="agent-runs-search">Issue or title</Label>
+          <Input
+            id="agent-runs-search"
+            type="search"
+            value={text}
+            maxLength={MAX_RUN_SEARCH_LENGTH}
+            placeholder="PROJ-123 or words of the title"
+            onChange={(event) => setText(event.target.value)}
+          />
+        </div>
+        <div className="flex min-w-[180px] flex-col gap-1.5">
+          <Label htmlFor="agent-runs-workflow">Workflow</Label>
+          <Select
+            id="agent-runs-workflow"
+            value={search.workflow ?? ''}
+            onValueChange={(value) => set({ workflow: value || undefined })}
+          >
+            <option value="">Any workflow</option>
+            {(workflows.data ?? []).map((workflow) => (
+              <option key={workflow.id} value={workflow.id}>
+                {workflow.title}
+              </option>
+            ))}
+            {search.workflow && !workflows.data?.some((workflow) => workflow.id === search.workflow) && (
+              <option value={search.workflow}>{search.workflow}</option>
+            )}
+          </Select>
+        </div>
+        <div className="flex min-w-[200px] flex-col gap-1.5">
+          <Label htmlFor="agent-runs-author">Started by</Label>
+          <Select
+            id="agent-runs-author"
+            value={search.author ?? ''}
+            onValueChange={(value) => set({ author: value || undefined })}
+          >
+            <option value="">Anyone</option>
+            {authors.map((member) => (
+              <option key={member.userId} value={member.userId}>
+                {member.email}
+              </option>
+            ))}
+            {search.author && !authors.some((member) => member.userId === search.author) && (
+              <option value={search.author}>{search.author}</option>
+            )}
+          </Select>
+        </div>
+        {hasRunFilters(search) && (
+          <Button type="button" variant="ghost" size="sm" onClick={() => onChange({})}>
+            Clear filters
+          </Button>
+        )}
+      </div>
+      <fieldset className="flex flex-wrap items-center gap-1.5">
+        <legend className="sr-only">Status</legend>
+        <span aria-hidden className="mr-1 text-[12.5px] text-ink-3">
+          Status
+        </span>
+        {RUN_STATUSES.map((status) => {
+          const on = statuses.includes(status);
+          return (
+            <button
+              key={status}
+              type="button"
+              aria-pressed={on}
+              onClick={() => toggleStatus(status)}
+              className={`rounded-full border px-2.5 py-0.5 text-[12.5px] transition-colors ${
+                on ? 'border-brand bg-brand-wash text-brand-text' : 'border-border-soft text-ink-3 hover:bg-surface-2'
+              }`}
+            >
+              {statusLabel(status)}
+            </button>
+          );
+        })}
+      </fieldset>
+    </section>
+  );
+}
+
 export function WorkspaceAgentRuns() {
   const { slug } = useParams({ strict: false });
   const { data: me } = useSuspenseQuery(meQueryOptions);
   const workspace = slug ? findWorkspace(me, slug) : undefined;
-  const runs = useQuery({ ...agentRunsQueryOptions(workspace?.id ?? ''), enabled: Boolean(workspace) });
+  const search = useSearch({ from: '/w/$slug/agent-runs' });
+  const navigate = useNavigate({ from: '/w/$slug/agent-runs' });
+  const setSearch = useCallback((next: RunListSearch) => void navigate({ search: next, replace: true }), [navigate]);
+  const runs = useQuery({ ...agentRunsQueryOptions(workspace?.id ?? '', search), enabled: Boolean(workspace) });
   // Unreachable in practice: the parent route redirects an unknown slug.
   if (!workspace || !slug) return null;
+  const offset = search.offset ?? 0;
+  const page = (next: number) => setSearch({ ...search, offset: next || undefined });
 
   return (
     <div className="flex flex-col gap-4">
@@ -319,11 +456,21 @@ export function WorkspaceAgentRuns() {
       <StartRunCard wsId={workspace.id} slug={slug} />
       <Card>
         <CardHead title="Runs" sub="Newest first" />
-        <CardBody className="pt-2">
+        <CardBody className="flex flex-col gap-3 pt-2">
+          <RunFilters wsId={workspace.id} search={search} onChange={setSearch} />
           <QueryBoundary query={runs}>
             {(data) =>
               data.runs.length === 0 ? (
-                <EmptyNote>No agent runs yet.</EmptyNote>
+                hasRunFilters(search) ? (
+                  <EmptyNote>
+                    No run matches these filters.{' '}
+                    <button type="button" className="underline underline-offset-2" onClick={() => setSearch({})}>
+                      Clear filters
+                    </button>
+                  </EmptyNote>
+                ) : (
+                  <EmptyNote>{offset === 0 ? 'No agent runs yet.' : 'No older runs.'}</EmptyNote>
+                )
               ) : (
                 <>
                   <Table minWidth={640}>
@@ -376,10 +523,28 @@ export function WorkspaceAgentRuns() {
                       })}
                     </tbody>
                   </Table>
-                  {data.nextOffset !== null && (
-                    <p className="mt-2 text-[12.5px] text-ink-4">
-                      Showing the {AGENT_RUN_LIST_LIMIT} newest runs; older runs are not listed.
-                    </p>
+                  {(offset > 0 || data.nextOffset !== null) && (
+                    <div className="flex items-center gap-2">
+                      <span aria-live="polite" className="flex-1 text-[12.5px] tabular-nums text-ink-3">
+                        Runs {offset + 1}–{offset + data.runs.length}
+                      </span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={offset === 0}
+                        onClick={() => page(Math.max(0, offset - AGENT_RUN_LIST_LIMIT))}
+                      >
+                        Newer
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={data.nextOffset === null}
+                        onClick={() => data.nextOffset !== null && page(data.nextOffset)}
+                      >
+                        Older
+                      </Button>
+                    </div>
                   )}
                 </>
               )

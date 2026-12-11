@@ -38,6 +38,7 @@ import {
   type ContinueRunInput,
   ContinueRunSchema,
   EventsQuerySchema,
+  type ListRunsQuery,
   ListRunsQuerySchema,
   RequestScopeChangesSchema,
   StartRunSchema,
@@ -116,9 +117,9 @@ export class CloudAgentRunsController {
   @WorkspaceRole('code')
   list(
     @Param('workspaceId') workspaceId: string,
-    @Query(new ZodValidationPipe(ListRunsQuerySchema)) query: { limit: number; offset: number },
+    @Query(new ZodValidationPipe(ListRunsQuerySchema)) query: ListRunsQuery,
   ) {
-    return this.runs.list(workspaceId, query.limit, query.offset);
+    return this.runs.list(workspaceId, query);
   }
 
   @Post()

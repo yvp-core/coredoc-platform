@@ -6,8 +6,54 @@ import { assignRunConsultant, unassignRunConsultant } from '@/api/queries/agent-
 import { membersQueryOptions } from '@/api/queries/members';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
+import { Table, Td, Th, Tr } from '@/features/teams/table';
+
+import { type QuestionCount, questionCounts } from './question-counts';
 
 import type { AgentRunDetail, RunConsultant } from './types';
+
+/** Questions asked, still open and answered, for the team and the consultants; each consultant's own answers. */
+function QuestionCounts({ run }: { run: AgentRunDetail }) {
+  const counts = questionCounts(run.questions ?? [], run.consultants);
+  const cell = 'px-2';
+  const row = (label: string, count: QuestionCount) => (
+    <Tr key={label}>
+      <Td>{label}</Td>
+      <Td className={cell}>{count.asked}</Td>
+      <Td className={cell}>{count.open}</Td>
+      <Td className={cell}>{count.answered}</Td>
+    </Tr>
+  );
+  return (
+    <Table>
+      <caption className="sr-only">Questions of this run by who answers them</caption>
+      <thead>
+        <tr>
+          <Th>
+            <span className="sr-only">Who answers</span>
+          </Th>
+          <Th className={cell}>Asked</Th>
+          <Th className={cell}>Open</Th>
+          <Th className={cell}>Answered</Th>
+        </tr>
+      </thead>
+      <tbody>
+        {row('Team', counts.team)}
+        {row('Consultants', counts.consultants)}
+        {counts.answeredBy.map((consultant) => (
+          <Tr key={consultant.userId}>
+            <Td className="max-w-[110px] truncate first:pl-3 text-ink-3">
+              <span title={consultant.email}>{consultant.email}</span>
+            </Td>
+            <Td className={cell} />
+            <Td className={cell} />
+            <Td className={cell}>{consultant.answered}</Td>
+          </Tr>
+        ))}
+      </tbody>
+    </Table>
+  );
+}
 
 /**
  * Who of the workspace's consultants sees the run: only those assigned to it. The workflow's
@@ -44,6 +90,7 @@ export function RunConsultants({ wsId, run }: { wsId: string; run: AgentRunDetai
       className="flex flex-col gap-2 rounded-xl border border-border bg-surface px-3 py-3 shadow-card"
     >
       <h2 className="text-[11.5px] uppercase tracking-[0.04em] text-ink-4">Consultants</h2>
+      <QuestionCounts run={run} />
       {run.consultants.length === 0 ? (
         <p className="text-[13px] text-ink-3">No consultant assigned. Consultants do not see this run.</p>
       ) : (

@@ -1,7 +1,7 @@
 import { BadRequestException, HttpException, HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
 import { DEFAULT_WORKFLOW_ID, RepositoryMode, type WorkflowShape } from '@coredoc/core/agent-runner';
 import { PrismaService } from '../../database/prisma.service.js';
-import type { AgentRunSettings, CloudAgentRun, CloudAgentRunTurn } from '../../generated/prisma/client.js';
+import type { AgentRunSettings, CloudAgentRun, CloudAgentRunTurn, Prisma } from '../../generated/prisma/client.js';
 import { GithubRepositoryResolver } from '../../libs/github/github-repository-resolver.service.js';
 import { normalizeJiraBaseUrl } from '../delivery/jira-client.js';
 import type { AutoContinueState } from './auto-continue.js';
@@ -17,7 +17,7 @@ import { CloudAgentRunScopeService } from './cloud-agent-run-scope.service.js';
 import { REPOSITORY_LABEL_PREFIX, resolveSeeds, seedKeysFromLabels } from './cloud-agent-run-seeds.js';
 import { CloudAgentRunSettingsService } from './cloud-agent-run-settings.service.js';
 import { CloudAgentRunWorkflows, type WorkflowActor } from './cloud-agent-run-workflows.service.js';
-import type { StartRunInput } from './cloud-agent-runs.contract.js';
+import type { ListRunsQuery, StartRunInput } from './cloud-agent-runs.contract.js';
 import { assignedConsultants } from './run-consultants.js';
 import { parseRunInput } from './run-input.js';
 import {
@@ -239,9 +239,15 @@ export class CloudAgentRunService {
     }, CREATION_TRANSACTION);
   }
 
-  async list(workspaceId: string, limit: number, offset: number) {
+  async list(workspaceId: string, { limit, offset, workflow, status, author, q }: ListRunsQuery) {
     const rows = await this.prisma.cloudAgentRun.findMany({
-      where: { workspaceId },
+      where: {
+        workspaceId,
+        ...(workflow ? { workflow } : {}),
+        ...(status ? { status: { in: status } } : {}),
+        ...(author ? { startedBy: author } : {}),
+        ...(q ? { OR: runSearch(q) } : {}),
+      },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit + 1,
       skip: offset,
@@ -825,6 +831,16 @@ function activeRunExists(issueKey: string | null) {
     CloudAgentRunErrorCode.ActiveRunExists,
     `${issueKey ?? 'This change'} already has an active agent run`,
   );
+}
+
+/**
+ * Prisma's `contains` on PostgreSQL is an ILIKE that does not escape its value, so `%` and `_` would
+ * match anything; backslash is the default LIKE escape.
+ */
+function runSearch(text: string): Prisma.CloudAgentRunWhereInput[] {
+  const contains = text.replace(/[\\%_]/g, (character) => `\\${character}`);
+  const filter = { contains, mode: 'insensitive' } as const;
+  return [{ issueKey: filter }, { displayTitle: filter }, { issueTitle: filter }];
 }
 
 function runNotFound() {
