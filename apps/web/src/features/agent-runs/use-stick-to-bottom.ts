@@ -47,11 +47,15 @@ export function useStickToBottom<T extends HTMLElement>(
       const release = () => {
         anchored.current = null;
       };
+      // A key pressed before anything in the area has focus goes to the body, not to the area.
+      const keys = el.ownerDocument;
       el.addEventListener('scroll', onScroll, { passive: true });
       for (const type of READER_INPUT) el.addEventListener(type, release, { passive: true });
+      keys.addEventListener('keydown', release, { passive: true });
       detach.current = () => {
         el.removeEventListener('scroll', onScroll);
         for (const type of READER_INPUT) el.removeEventListener(type, release);
+        keys.removeEventListener('keydown', release);
       };
       settle(el);
     },

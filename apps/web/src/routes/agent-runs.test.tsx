@@ -620,6 +620,17 @@ describe('agent runs routes', () => {
     expect(await screen.findByRole('link', { name: 'PROJ-7' })).toBeInTheDocument();
   });
 
+  it('offers the way back to the newest runs from a page past the last run, with the filters kept', async () => {
+    listEmpty = true;
+    const router = mount('/w/acme/agent-runs?status=failed&offset=100');
+    expect(await screen.findByText(/No runs this far back/)).toBeInTheDocument();
+    expect(screen.queryByText(/No run matches these filters/)).not.toBeInTheDocument();
+    listEmpty = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the newest runs' }));
+    await waitFor(() => expect(listRequests.at(-1)).toBe('limit=50&status=failed'));
+    expect(router.state.location.search).toEqual({ status: 'failed' });
+  });
+
   it('pages through older runs', async () => {
     listNextOffset = 50;
     mount('/w/acme/agent-runs');

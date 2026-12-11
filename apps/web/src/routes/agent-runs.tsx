@@ -461,7 +461,14 @@ export function WorkspaceAgentRuns() {
           <QueryBoundary query={runs}>
             {(data) =>
               data.runs.length === 0 ? (
-                hasRunFilters(search) ? (
+                offset > 0 ? (
+                  <EmptyNote>
+                    No runs this far back.{' '}
+                    <button type="button" className="underline underline-offset-2" onClick={() => page(0)}>
+                      Back to the newest runs
+                    </button>
+                  </EmptyNote>
+                ) : hasRunFilters(search) ? (
                   <EmptyNote>
                     No run matches these filters.{' '}
                     <button type="button" className="underline underline-offset-2" onClick={() => setSearch({})}>
@@ -469,7 +476,7 @@ export function WorkspaceAgentRuns() {
                     </button>
                   </EmptyNote>
                 ) : (
-                  <EmptyNote>{offset === 0 ? 'No agent runs yet.' : 'No older runs.'}</EmptyNote>
+                  <EmptyNote>No agent runs yet.</EmptyNote>
                 )
               ) : (
                 <>
