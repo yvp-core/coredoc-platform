@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { conversationItems, durationText, runSpan, runStages, stageTarget } from './agent-run-page.js';
-import type { AgentRunDetail, AgentRunEvent, AgentRunSpec, AgentRunTurnActivity } from './types.js';
+import {
+  conversationItems,
+  durationText,
+  openQuestionItemId,
+  runSpan,
+  runStages,
+  runStatusLine,
+  stageTarget,
+} from './agent-run-page.js';
+import type { AgentRunDetail, AgentRunEvent, AgentRunQuestion, AgentRunSpec, AgentRunTurnActivity } from './types.js';
 
 const at = (hour: number, minute: number) =>
   `2026-10-10T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00.000Z`;
@@ -339,5 +347,78 @@ describe('conversationItems', () => {
       'result',
       'ended',
     ]);
+  });
+});
+
+describe('runStatusLine', () => {
+  const asked = (header: string, audience?: 'consultant' | 'team') => ({
+    question: `Which ${header}?`,
+    header,
+    options: [{ label: 'A', description: '' }],
+    multiSelect: false,
+    ...(audience ? { audience } : {}),
+  });
+  const card = (overrides: Partial<AgentRunQuestion> = {}): AgentRunQuestion => ({
+    requestId: 'q1',
+    kind: 'clarification',
+    phase: 'questions',
+    state: 'open',
+    questions: [asked('Layout'), asked('Order', 'team'), asked('Scope', 'consultant'), asked('Depth', 'consultant')],
+    answers: null,
+    slots: [null, { labels: ['A'], answeredBy: null, answeredAt: null }, null, null],
+    askedAt: at(14, 0),
+    answeredAt: null,
+    answeredBy: null,
+    ...overrides,
+  });
+
+  it('counts the open questions of the waiting card by who answers them, and points at the card', () => {
+    const open = card();
+    expect(runStatusLine(run({ status: 'awaiting_answer', phase: 'scope', openQuestion: open }))).toEqual({
+      text: 'Awaiting an answer · open questions: 1 for the team, 2 for the consultant',
+      tone: 'warn',
+      openItemId: 'question-q1',
+    });
+  });
+
+  it('names a repository request instead of counting it', () => {
+    const request = card({ kind: 'repository_request', questions: [asked('Repository')], slots: null });
+    expect(runStatusLine(run({ status: 'awaiting_answer', openQuestion: request })).text).toBe(
+      'Awaiting an answer · a repository request waits for a decision',
+    );
+  });
+
+  it('reads a working run by its phase, in the status badge’s words, and says when it waits for a runner', () => {
+    expect(runStatusLine(run({ status: 'running', phase: 'implement' }))).toEqual({
+      text: 'Implementing',
+      tone: 'info',
+      openItemId: null,
+    });
+    const queuedTurn = {
+      id: 't1',
+      kind: 'questions',
+      state: 'queued' as const,
+      ordinal: 2,
+      attempt: 0,
+      queuedAt: at(14, 0),
+      claimedAt: null,
+    };
+    expect(runStatusLine(run({ status: 'running', phase: 'questions', currentTurn: queuedTurn })).text).toBe(
+      'Running questions · waiting for an agent runner',
+    );
+    expect(runStatusLine(run({ status: 'awaiting_scope_acceptance', phase: 'scope' })).text).toBe(
+      'Awaiting scope acceptance',
+    );
+  });
+
+  it('words an ended run as its end in the conversation does', () => {
+    expect(runStatusLine(run({ status: 'done' }))).toEqual({ text: 'Done', tone: 'ok', openItemId: null });
+    expect(
+      runStatusLine(run({ status: 'failed', failureCode: 'budget_exceeded', failureReason: 'Spend reached $5.00' })),
+    ).toEqual({ text: 'Failed (budget_exceeded): Spend reached $5.00', tone: 'err', openItemId: null });
+  });
+
+  it('has no open question once the run left the waiting state', () => {
+    expect(openQuestionItemId(run({ status: 'running', openQuestion: card() }))).toBeNull();
   });
 });

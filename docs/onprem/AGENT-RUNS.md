@@ -809,7 +809,11 @@ Then, under **Settings → Agent runs** (workspace admins):
    a consultant answers only a question a responder handed to them, on a run
    a responder assigned them to,
    and that assignment is their whole grant. The run page shows who answered
-   each question and who accepted or sent back each proposal. On a run that
+   each question and who accepted or sent back each proposal. Beside the
+   run's consultants it counts the questions asked, still open and answered,
+   for the team and for the consultants, and how many each consultant
+   answered; each question of a group counts, and questions answered
+   automatically do not. On a run that
    works on no repository, the agent hands a question to the consultant
    itself by ending its text with `[consultant]`. It can also wrap pieces of
    a question's text in `[team]…[/team]`, such as its own reference numbers:
@@ -840,6 +844,22 @@ characters): what the agent should know, such as a base branch or repositories
 to leave alone. Notes reach the agent in both phases, outrank Jira text, and
 never override the run's rules. A re-run keeps the previous run's notes; a run
 started by the Jira label has none.
+
+**Finding a run.** The list on **Agent runs** filters by workflow, by status
+(one or more), by the member who started the run, and by a search on the issue
+key and the run's or issue's title. The filters and the page are in the page's
+address, so a filtered list can be linked. The API behind it is
+`GET /api/v1/workspaces/<workspace-id>/cloud-agent-runs`, newest first:
+
+| Parameter | Value |
+|---|---|
+| `limit`, `offset` | Paging: at most 100 runs (default 50) from `offset` (default 0). `nextOffset` in the response is null on the last page, counted over the runs that match. |
+| `workflow` | A workflow id: only runs of that workflow. |
+| `status` | One or more run statuses separated by commas, for example `status=awaiting_answer,failed`; an unknown status is refused. |
+| `author` | The user id of the member who started the run (`startedBy`). A run the Jira trigger started has no such member and never matches. |
+| `q` | Up to 100 characters, matched case-insensitively anywhere in the issue key, the run's title and the issue's title; `%` and `_` match themselves. |
+
+Filters combine with AND; an empty parameter is ignored.
 
 **Base branches.** A story whose dependencies are merged only into an epic
 branch must build on that branch, not the default one.

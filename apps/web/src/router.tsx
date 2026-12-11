@@ -8,6 +8,7 @@ import {
 } from '@tanstack/react-router';
 import { lazy } from 'react';
 import { meQueryOptions } from './api/queries/me.js';
+import { parseRunListSearch } from './features/agent-runs/run-list-filters.js';
 import { canOpenConsultantView, isConsultant } from './lib/roles.js';
 import { IndexPage, soleWorkspaceSlug } from './routes/index.js';
 import { LoginPage } from './routes/login.js';
@@ -159,6 +160,8 @@ const workspaceIntentRoute = createRoute({
 const workspaceAgentRunsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: '/agent-runs',
+  // The filters and the page live in the URL so a filtered list can be linked and survives a reload.
+  validateSearch: parseRunListSearch,
   component: WorkspaceAgentRuns,
 });
 

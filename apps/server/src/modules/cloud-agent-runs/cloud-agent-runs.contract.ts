@@ -7,7 +7,7 @@ import {
 import { z } from 'zod';
 import { MAX_SPEC_MARKDOWN_BYTES } from './cloud-agent-run-scope.service.js';
 import { WorkflowAccessSchema } from './cloud-agent-run-workflows.service.js';
-import { QuestionAudience } from './run-states.js';
+import { QuestionAudience, RunStatus } from './run-states.js';
 import { WorkflowTriggersSchema } from './run-workflow.js';
 
 /** Upper-cased before matching. */
@@ -122,10 +122,41 @@ const nonNegativeInt = (field: string, fallback: number, max: number) =>
     .max(max)
     .default(fallback);
 
+/** An empty query parameter is the same as an absent one. */
+const optionalParam = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((value) => (value === '' ? undefined : value), schema.optional());
+
+export const MAX_RUN_SEARCH_LENGTH = 100;
+
 export const ListRunsQuerySchema = z.object({
   limit: nonNegativeInt('limit', 50, 100),
   offset: nonNegativeInt('offset', 0, 1_000_000),
+  workflow: optionalParam(
+    z
+      .string({ error: 'workflow must name a workflow' })
+      .regex(WORKFLOW_ID_PATTERN, { error: 'workflow must name a workflow' }),
+  ),
+  /** One or more run statuses, comma-separated: `status=awaiting_answer,failed`. */
+  status: optionalParam(
+    z
+      .string({ error: 'status must be run statuses separated by commas' })
+      .transform((value) => [...new Set(value.split(','))])
+      .pipe(z.array(z.enum(RunStatus, { error: `status must be among: ${Object.values(RunStatus).join(', ')}` }))),
+  ),
+  /** The user id of the member who started the run; a run the Jira trigger started has none and never matches. */
+  author: optionalParam(
+    z.string({ error: 'author must be a user id' }).max(256, { error: 'author must be at most 256 characters' }),
+  ),
+  /** Matches the issue key, the run's title and the issue's title, case-insensitively, anywhere in the text. */
+  q: optionalParam(
+    z
+      .string({ error: 'q must be a string' })
+      .trim()
+      .max(MAX_RUN_SEARCH_LENGTH, { error: `q must be at most ${MAX_RUN_SEARCH_LENGTH} characters` })
+      .transform((value) => value || undefined),
+  ),
 });
+export type ListRunsQuery = z.output<typeof ListRunsQuerySchema>;
 
 export const ConsultantRunsQuerySchema = z.object({
   limit: nonNegativeInt('limit', 50, 100).pipe(z.number().min(1, { error: 'limit must be at least 1' })),

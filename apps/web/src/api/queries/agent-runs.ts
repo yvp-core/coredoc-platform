@@ -1,5 +1,6 @@
-import { type QueryClient, queryOptions } from '@tanstack/react-query';
+import { keepPreviousData, type QueryClient, queryOptions } from '@tanstack/react-query';
 import { mergeTimeline, pollInterval } from '../../features/agent-runs/agent-run-presentation.js';
+import { type RunListSearch, runListQuery } from '../../features/agent-runs/run-list-filters.js';
 import type {
   AgentRun,
   AgentRunActivity,
@@ -23,10 +24,13 @@ const base = (wsId: string) => `/api/v1/workspaces/${wsId}/cloud-agent-runs`;
 
 export const AGENT_RUN_LIST_LIMIT = 50;
 
-export const agentRunsQueryOptions = (wsId: string) =>
+export const agentRunsQueryOptions = (wsId: string, search: RunListSearch = {}) =>
   queryOptions({
-    queryKey: ['ws', wsId, 'agent-runs', 'list'] as const,
-    queryFn: () => request<AgentRunList>(`${base(wsId)}?limit=${AGENT_RUN_LIST_LIMIT}`),
+    // Under the `list` prefix every change to a run invalidates, whatever the filters.
+    queryKey: ['ws', wsId, 'agent-runs', 'list', runListQuery(search, AGENT_RUN_LIST_LIMIT)] as const,
+    queryFn: () => request<AgentRunList>(`${base(wsId)}?${runListQuery(search, AGENT_RUN_LIST_LIMIT)}`),
+    // The rows of the previous filter stay while the next one loads, instead of a blank list.
+    placeholderData: keepPreviousData,
     // Runs move on their own (runners, sweeps), so the list refreshes while open.
     refetchInterval: 10_000,
   });

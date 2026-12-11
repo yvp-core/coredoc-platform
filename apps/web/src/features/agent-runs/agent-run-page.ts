@@ -1,5 +1,12 @@
 /** Payloads are free-form on the wire, so nothing here throws on a shape it does not recognise. */
-import { isGatedPhase, isPartialResult, isTerminalStatus } from './agent-run-presentation.js';
+import {
+  isGatedPhase,
+  isPartialResult,
+  isTerminalStatus,
+  statusLabel,
+  statusTone,
+  waitingForRunnerSince,
+} from './agent-run-presentation.js';
 import type {
   AgentRunDetail,
   AgentRunEvent,
@@ -387,7 +394,7 @@ export function conversationItems(
     .map(({ item }) => item);
 }
 
-function endedText(status: 'done' | 'failed' | 'cancelled', code: string | null, reason: string | null): string {
+export function endedText(status: 'done' | 'failed' | 'cancelled', code: string | null, reason: string | null): string {
   if (isPartialResult(status, code)) {
     return `Partial result: the work is delivered, and these acceptance criteria are not met${reason ? `: ${reason}` : '.'}`;
   }
@@ -400,4 +407,48 @@ export function stageTarget(stage: RunStage, items: readonly ConversationItem[])
   const end = stage.endedAt ?? '￿';
   const inside = items.filter((item) => item.at >= stage.startedAt && item.at <= end && item.kind !== 'turn');
   return inside.at(-1)?.id ?? items.find((item) => item.at >= stage.startedAt)?.id ?? null;
+}
+
+/** The id of the conversation item of the question waiting for an answer, if one is. */
+export function openQuestionItemId(run: Pick<AgentRunDetail, 'status' | 'openQuestion'>): string | null {
+  return run.status === 'awaiting_answer' && run.openQuestion ? `question-${run.openQuestion.requestId}` : null;
+}
+
+/** The questions of an open card that nobody has answered yet, by who answers them. */
+export function unansweredByAudience(question: AgentRunQuestion): { team: number; consultant: number } {
+  const counts = { team: 0, consultant: 0 };
+  question.questions.forEach((asked, index) => {
+    if (question.slots?.[index]) return;
+    counts[asked.audience === 'consultant' ? 'consultant' : 'team'] += 1;
+  });
+  return counts;
+}
+
+/** One line on where the run stands now, in the words of its status badge and its end. */
+export function runStatusLine(
+  run: Pick<
+    AgentRunDetail,
+    'status' | 'phase' | 'workflow' | 'failureCode' | 'failureReason' | 'openQuestion' | 'currentTurn'
+  >,
+): { text: string; tone: ReturnType<typeof statusTone>; openItemId: string | null } {
+  const tone = statusTone(run.status, run.failureCode);
+  if (run.status === 'done' || run.status === 'failed' || run.status === 'cancelled') {
+    return { text: endedText(run.status, run.failureCode, run.failureReason), tone, openItemId: null };
+  }
+  const parts = [statusLabel(run.status, run.phase, run.workflow, run.failureCode)];
+  const openItemId = openQuestionItemId(run);
+  if (openItemId && run.openQuestion) {
+    if (run.openQuestion.kind === 'repository_request') {
+      parts.push('a repository request waits for a decision');
+    } else {
+      const { team, consultant } = unansweredByAudience(run.openQuestion);
+      const waiting = [
+        team > 0 ? `${team} for the team` : null,
+        consultant > 0 ? `${consultant} for the consultant` : null,
+      ].filter(Boolean);
+      parts.push(waiting.length > 0 ? `open questions: ${waiting.join(', ')}` : 'every answer is saved');
+    }
+  }
+  if (waitingForRunnerSince(run)) parts.push('waiting for an agent runner');
+  return { text: parts.join(' · '), tone, openItemId };
 }
