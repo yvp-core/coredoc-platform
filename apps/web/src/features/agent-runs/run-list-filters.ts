@@ -16,18 +16,25 @@ export interface RunListSearch {
 /** The server refuses a longer search. */
 export const MAX_RUN_SEARCH_LENGTH = 100;
 
+/** The server's limits on the other parameters. */
+const WORKFLOW_ID = /^[a-z][a-z0-9-]{0,31}$/;
+const MAX_AUTHOR_LENGTH = 256;
+const MAX_OFFSET = 1_000_000;
+
 const text = (value: unknown) => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined);
 
 /** Drops what the API would refuse, so a hand-edited link shows a list instead of an error. */
 export function parseRunListSearch(search: Record<string, unknown>): RunListSearch {
   const statuses = statusList(text(search.status));
   const offset = Number(search.offset);
+  const workflow = text(search.workflow);
+  const author = text(search.author);
   return {
-    workflow: text(search.workflow),
+    workflow: workflow && WORKFLOW_ID.test(workflow) ? workflow : undefined,
     status: statuses.length > 0 ? statuses.join(',') : undefined,
-    author: text(search.author),
+    author: author && author.length <= MAX_AUTHOR_LENGTH ? author : undefined,
     q: text(search.q)?.slice(0, MAX_RUN_SEARCH_LENGTH),
-    offset: Number.isInteger(offset) && offset > 0 ? offset : undefined,
+    offset: Number.isInteger(offset) && offset > 0 && offset <= MAX_OFFSET ? offset : undefined,
   };
 }
 

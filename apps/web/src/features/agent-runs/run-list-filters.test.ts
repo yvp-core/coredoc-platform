@@ -20,6 +20,13 @@ describe('run list filters in the URL', () => {
       offset: undefined,
     });
     expect(parseRunListSearch({ q: 'x'.repeat(150) }).q).toHaveLength(100);
+    expect(parseRunListSearch({ workflow: 'my flow', author: 'u'.repeat(257), offset: 2_000_000 })).toEqual({
+      workflow: undefined,
+      status: undefined,
+      author: undefined,
+      q: undefined,
+      offset: undefined,
+    });
   });
 
   it('asks the API with its own parameters, and only for the filters that are set', () => {
