@@ -677,6 +677,22 @@ Adding a tool grant changes the workflow's definition. With more than one
 runner token, the workflow is unstartable until every runner has claimed once
 on the new image (§3.2).
 
+### 3.4 Slack messages
+
+With `SLACK_BOT_TOKEN` set on the server, the member who started a run gets a Slack direct
+message each time it waits for them: for answers to its questions, or for its proposal to be
+accepted or sent back. The message is a fixed sentence, the issue key and the link to the run;
+nothing the agent wrote goes to Slack. Without the variable nothing is sent.
+
+- Create a Slack app in your workspace with the bot scopes `users:read`, `users:read.email` and
+  `chat:write`, install it, and give the server its bot token (`xoxb-…`).
+- The member is found in Slack by the email they have in Coredoc. When Slack has no user with
+  that email, or refuses the token or a scope, the run gets a warning that the message was not
+  sent and keeps waiting.
+- A run a Jira label or status started has no starter and sends no Slack message.
+- One Slack workspace serves the whole server. Changing the variable needs a server restart.
+- The server needs egress to `slack.com`.
+
 ## 4. Runner token and Secret
 
 1. In the web app, open **Settings → Agent runs → Runner tokens** and create a

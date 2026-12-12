@@ -19,11 +19,13 @@ import { buildPrismaAdapter } from '../../database/create-prisma-client.js';
 import { encrypt } from '../../database/encryption.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { PrismaClient } from '../../generated/prisma/client.js';
+import { SlackError } from '../../libs/slack/slack-client.js';
 import { JIRA_CLIENT_FACTORY } from '../delivery/jira-importer.service.js';
 import { graphRepoHashOf } from '../repos/repo-intent-identity.js';
 import { TokensController } from '../tokens/tokens.controller.js';
 import { TokensService } from '../tokens/tokens.service.js';
 import { CLOUD_AGENT_RUN_ARCHIVE_STORE } from './cloud-agent-run-archive.store.js';
+import { SLACK_CLIENT } from './cloud-agent-run-slack-notices.service.js';
 import { CloudAgentRunSweep } from './cloud-agent-run-sweep.service.js';
 import { CloudAgentRunnerController } from './cloud-agent-runner.controller.js';
 import { CloudAgentRunsController } from './cloud-agent-runs.controller.js';
@@ -95,6 +97,21 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
   let issueSeed = 0;
   const jira = new FakeJira();
   const archives = new InMemoryArchiveStore();
+  const slack = {
+    users: new Map<string, string>(),
+    sent: [] as Array<{ userId: string; text: string }>,
+    failure: null as Error | null,
+    afterPost: null as (() => Promise<unknown>) | null,
+    async lookupUserByEmail(email: string) {
+      if (this.failure) throw this.failure;
+      return this.users.get(email) ?? null;
+    },
+    async postMessage(userId: string, text: string) {
+      if (this.failure) throw this.failure;
+      this.sent.push({ userId, text });
+      await this.afterPost?.();
+    },
+  };
   let now = new Date();
 
   beforeAll(async () => {
@@ -160,6 +177,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
         { provide: CLOUD_AGENT_RUNS_CLOCK, useValue: () => now },
         { provide: JIRA_CLIENT_FACTORY, useValue: () => jira.client() },
         { provide: CLOUD_AGENT_RUN_ARCHIVE_STORE, useValue: archives },
+        { provide: SLACK_CLIENT, useValue: slack },
         { provide: STORAGE_CONFIG, useValue: { ...storage, r2: { ...storage.r2, endpoint: 'https://r2.example' } } },
         {
           provide: AuthService,
@@ -219,6 +237,10 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       where: { workspaceId, state: { in: ['queued', 'claimed'] } },
       data: { state: 'abandoned' },
     });
+    slack.users = new Map([[MEMBER.email, 'U_MEMBER']]);
+    slack.sent = [];
+    slack.failure = null;
+    slack.afterPost = null;
     now = new Date(now.getTime() + 30 * DAY);
   });
 
@@ -608,6 +630,118 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       now = new Date(now.getTime() + 7 * DAY + HOUR);
       await sweep.tick();
       expect(await detail(run.id)).toMatchObject({ status: 'failed', failureCode: 'waiting_expired' });
+    });
+  });
+  describe('Slack message to the member who started the run', () => {
+    const warnings = async (runId: string) =>
+      (await prisma.cloudAgentRunEvent.findMany({ where: { runId }, orderBy: { seq: 'asc' } }))
+        .map((event) => event.payload as { code?: string; text?: string })
+        .filter((payload) => payload.code === 'warning')
+        .map((payload) => payload.text);
+
+    async function parkQuestion() {
+      const run = await startRun();
+      const turn = await claimTurn();
+      const reported = await turnCall(turn, 'questions', question()).expect(200);
+      await complete(turn).expect(200);
+      return { run, requestId: reported.body.requestId as string, issueKey: `PROJ-${issueSeed}` };
+    }
+
+    it('goes out once per wait, with the issue key and the run link and nothing the agent wrote', async () => {
+      const { run, requestId, issueKey } = await parkQuestion();
+      await sweep.tick();
+      await sweep.tick();
+
+      expect(slack.sent).toHaveLength(1);
+      expect(slack.sent[0].userId).toBe('U_MEMBER');
+      expect(slack.sent[0].text).toMatch(/has questions and waits for your answers: /);
+      expect(slack.sent[0].text).toContain(`${issueKey} `);
+      expect(slack.sent[0].text.endsWith(`/w/carq-${RUN}/agent-runs/${run.id}`)).toBe(true);
+      expect(slack.sent[0].text).not.toContain(COLOUR);
+
+      await answer(run.id, requestId, goodAnswers).expect(200);
+      const next = await claimTurn();
+      await turnCall(next, 'propose-scope', proposal()).expect(200);
+      await complete(next).expect(200);
+      await sweep.tick();
+
+      expect(slack.sent).toHaveLength(2);
+      expect(slack.sent[1].text).toMatch(/has a proposal and waits for you to accept it or send it back: /);
+      expect(slack.sent[1].text).not.toContain(proposal().title);
+      expect(await warnings(run.id)).toEqual([]);
+    });
+
+    it('is not sent for a wait that ended before the sweep, or for a run nobody started', async () => {
+      const answered = await parkQuestion();
+      await answer(answered.run.id, answered.requestId, goodAnswers).expect(200);
+      await claimTurn();
+
+      const unowned = await startRun();
+      await prisma.cloudAgentRun.update({ where: { id: unowned.id }, data: { startedBy: null } });
+      const turn = await claimTurn();
+      await turnCall(turn, 'questions', question()).expect(200);
+      await complete(turn).expect(200);
+
+      await sweep.tick();
+      expect(slack.sent).toEqual([]);
+      expect((await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: unowned.id } })).slackWaiting).toBeNull();
+    });
+
+    it.each([
+      ['Slack does not know the email', () => slack.users.clear(), /Slack has no user with the email/],
+      ['Slack refuses the token', () => (slack.failure = new SlackError('token_revoked', false)), /\(token_revoked\)/],
+    ])('when %s the run gets one warning and keeps waiting', async (_name, arrange, reason) => {
+      const { run } = await parkQuestion();
+      arrange();
+      await sweep.tick();
+      await sweep.tick();
+
+      expect(slack.sent).toEqual([]);
+      expect(await warnings(run.id)).toEqual([expect.stringMatching(reason)]);
+      expect((await detail(run.id)).status).toBe('awaiting_answer');
+    });
+
+    it('leaves a wait that began after its claim to the sweep that claims that wait', async () => {
+      await parkQuestion();
+      const second = await parkQuestion();
+      slack.afterPost = () => {
+        slack.afterPost = null;
+        return prisma.cloudAgentRun.update({
+          where: { id: second.run.id },
+          data: {
+            waitingSince: new Date(now.getTime() + 1000),
+            slackWaiting: { state: 'pending', attempts: 0, nextAttemptAt: now.toISOString() },
+          },
+        });
+      };
+
+      await sweep.tick();
+      expect(slack.sent).toHaveLength(1);
+      await sweep.tick();
+      expect(slack.sent).toHaveLength(2);
+    });
+
+    it('is retried while Slack cannot be reached, and given up after five attempts', async () => {
+      const recovered = await parkQuestion();
+      slack.failure = new SlackError('http_503', true);
+      await sweep.tick();
+      await sweep.tick();
+      expect(await warnings(recovered.run.id)).toEqual([]);
+      slack.failure = null;
+      now = new Date(now.getTime() + 61_000);
+      await sweep.tick();
+      expect(slack.sent).toHaveLength(1);
+
+      const lost = await parkQuestion();
+      slack.failure = new TypeError('fetch failed');
+      for (let attempt = 1; attempt <= 5; attempt += 1) {
+        expect(await warnings(lost.run.id)).toEqual([]);
+        await sweep.tick();
+        now = new Date(now.getTime() + 61_000);
+      }
+      expect(slack.sent).toHaveLength(1);
+      expect(await warnings(lost.run.id)).toEqual([expect.stringMatching(/Slack could not be reached/)]);
+      expect((await detail(lost.run.id)).status).toBe('awaiting_answer');
     });
   });
 });

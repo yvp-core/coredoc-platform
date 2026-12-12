@@ -1788,6 +1788,8 @@ model CloudAgentRun {
   waitingSince           DateTime? @map("waiting_since") @db.Timestamptz
   pullRequests           Json      @default("[]") @map("pull_requests") @db.JsonB
   jiraOutcome            Json      @default("{}") @map("jira_outcome") @db.JsonB
+  /// The Slack message that tells the member who started the run that it waits; each wait replaces the last one's.
+  slackWaiting           Json?     @map("slack_waiting") @db.JsonB
   assumptions            Json      @default("[]") @db.JsonB
   outcomeLessCount       Int       @default(0) @map("outcome_less_count")
   /// How many times a person continued the run after it ended; numbers its Jira comment markers.
