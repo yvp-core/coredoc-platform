@@ -37,8 +37,8 @@ import { IntentTools } from './tools/intent.tools.js';
 import { AgentJiraTools } from './tools/agent-jira.tools.js';
 import { AgentGoogleTools } from './tools/agent-google.tools.js';
 import { AgentGoogle } from '../libs/google/agent-google.js';
-import { CloudAgentRunIssueReader } from '../modules/cloud-agent-runs/cloud-agent-run-issue-reader.js';
-import { CloudAgentRunJiraConnector } from '../modules/cloud-agent-runs/cloud-agent-run-jira-connector.js';
+import { AgentRunsTools } from './tools/agent-runs.tools.js';
+import { CloudAgentRunsCoreModule } from '../modules/cloud-agent-runs/cloud-agent-runs.module.js';
 
 /** The MCP-Nest options, exported so the transport tests run the same server configuration. */
 export const MCP_SERVER_OPTIONS: McpOptions = {
@@ -76,6 +76,8 @@ export const MCP_SERVER_OPTIONS: McpOptions = {
     // importer names it first.
     IntentModule,
     IntentAnchorModule,
+    // The agent run tools serve the same services the runs' REST routes do.
+    CloudAgentRunsCoreModule,
     McpNestModule.forRoot(MCP_SERVER_OPTIONS),
   ],
   controllers: [McpDiscoveryController],
@@ -96,9 +98,7 @@ export const MCP_SERVER_OPTIONS: McpOptions = {
     AgentJiraTools,
     AgentGoogleTools,
     AgentGoogle,
-    // Stateless over Prisma; provided here rather than importing the cloud agent runs graph.
-    CloudAgentRunIssueReader,
-    CloudAgentRunJiraConnector,
+    AgentRunsTools,
   ],
   exports: [McpRewriteMiddleware],
 })

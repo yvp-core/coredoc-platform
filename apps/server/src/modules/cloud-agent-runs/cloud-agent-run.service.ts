@@ -12,7 +12,12 @@ import {
   recordedPullRequests,
 } from './cloud-agent-run-delivery.service.js';
 import { CloudAgentRunIssueReader, JiraReadFailure, type ResolvedIssue } from './cloud-agent-run-issue-reader.js';
-import { CloudAgentRunQuestionService, teamEventPayload } from './cloud-agent-run-questions.service.js';
+import {
+  CloudAgentRunQuestionService,
+  consultantIndexes,
+  openSlotsOutside,
+  teamEventPayload,
+} from './cloud-agent-run-questions.service.js';
 import { CloudAgentRunScopeService } from './cloud-agent-run-scope.service.js';
 import { REPOSITORY_LABEL_PREFIX, resolveSeeds, seedKeysFromLabels } from './cloud-agent-run-seeds.js';
 import { CloudAgentRunSettingsService } from './cloud-agent-run-settings.service.js';
@@ -56,6 +61,7 @@ const PENDING_TURN_STATES = [TurnState.Queued, TurnState.Claimed];
 const CREATION_TRANSACTION = { maxWait: 5_000, timeout: 10_000 };
 
 const CHANGE_RUNS_CAP = 50;
+const WAITING_SCAN = 500;
 
 type RunWithTurn = CloudAgentRun & { turns: CloudAgentRunTurn[] };
 
@@ -239,13 +245,15 @@ export class CloudAgentRunService {
     }, CREATION_TRANSACTION);
   }
 
-  async list(workspaceId: string, { limit, offset, workflow, status, author, q }: ListRunsQuery) {
+  /** `ownerId` narrows the list to the runs that member owns. */
+  async list(workspaceId: string, { limit, offset, workflow, status, author, q }: ListRunsQuery, ownerId?: string) {
     const rows = await this.prisma.cloudAgentRun.findMany({
       where: {
         workspaceId,
         ...(workflow ? { workflow } : {}),
         ...(status ? { status: { in: status } } : {}),
         ...(author ? { startedBy: author } : {}),
+        ...(ownerId ? { runOwnerId: ownerId } : {}),
         ...(q ? { OR: runSearch(q) } : {}),
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -261,6 +269,44 @@ export class CloudAgentRunService {
     return {
       runs: page.map((run) => this.project(run, owners)),
       nextOffset: rows.length > limit ? offset + limit : null,
+    };
+  }
+
+  /**
+   * The runs waiting at a gate the actor may act on, newest first: a proposal to review, or a
+   * question with a part left for the team. A question only its consultant has left to answer is not
+   * waiting on the actor. `yours` marks the runs the actor owns; `mine` leaves only those.
+   */
+  async waitingOn(workspaceId: string, actor: WorkflowActor, limit: number, offset: number, mine = false) {
+    const responds = await this.workflows.responds(workspaceId, actor);
+    // ponytail: the responder rule is applied in memory to the newest WAITING_SCAN waiting runs;
+    // move it into the query if a workspace ever holds more than that at its gates.
+    const atGate = await this.prisma.cloudAgentRun.findMany({
+      where: {
+        workspaceId,
+        status: { in: [RunStatus.AwaitingAnswer, RunStatus.AwaitingScopeAcceptance] },
+        ...(mine ? { runOwnerId: actor.id } : {}),
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: WAITING_SCAN,
+      include: { turns: { where: { state: { in: PENDING_TURN_STATES } }, take: 1 } },
+    });
+    const respondable = atGate.filter((run) => responds(run.workflow));
+    const open = await this.prisma.cloudAgentRunQuestion.findMany({
+      where: { workspaceId, runId: { in: respondable.map((run) => run.id) }, state: QuestionState.Open },
+    });
+    const consultantsOnly = new Set(
+      open.filter((row) => openSlotsOutside(row, consultantIndexes(row)) === 0).map((row) => row.runId),
+    );
+    const waiting = respondable.filter((run) => !consultantsOnly.has(run.id));
+    const page = waiting.slice(offset, offset + limit);
+    const owners = await this.memberEmails(
+      workspaceId,
+      page.map((run) => run.runOwnerId),
+    );
+    return {
+      runs: page.map((run) => ({ ...this.project(run, owners), yours: run.runOwnerId === actor.id })),
+      nextOffset: waiting.length > offset + limit ? offset + limit : null,
     };
   }
 
