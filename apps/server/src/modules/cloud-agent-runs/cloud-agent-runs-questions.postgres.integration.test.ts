@@ -101,6 +101,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
     users: new Map<string, string>(),
     sent: [] as Array<{ userId: string; text: string }>,
     failure: null as Error | null,
+    afterPost: null as (() => Promise<unknown>) | null,
     async lookupUserByEmail(email: string) {
       if (this.failure) throw this.failure;
       return this.users.get(email) ?? null;
@@ -108,6 +109,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
     async postMessage(userId: string, text: string) {
       if (this.failure) throw this.failure;
       this.sent.push({ userId, text });
+      await this.afterPost?.();
     },
   };
   let now = new Date();
@@ -238,6 +240,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
     slack.users = new Map([[MEMBER.email, 'U_MEMBER']]);
     slack.sent = [];
     slack.failure = null;
+    slack.afterPost = null;
     now = new Date(now.getTime() + 30 * DAY);
   });
 
@@ -696,6 +699,26 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       expect(slack.sent).toEqual([]);
       expect(await warnings(run.id)).toEqual([expect.stringMatching(reason)]);
       expect((await detail(run.id)).status).toBe('awaiting_answer');
+    });
+
+    it('leaves a wait that began after its claim to the sweep that claims that wait', async () => {
+      await parkQuestion();
+      const second = await parkQuestion();
+      slack.afterPost = () => {
+        slack.afterPost = null;
+        return prisma.cloudAgentRun.update({
+          where: { id: second.run.id },
+          data: {
+            waitingSince: new Date(now.getTime() + 1000),
+            slackWaiting: { state: 'pending', attempts: 0, nextAttemptAt: now.toISOString() },
+          },
+        });
+      };
+
+      await sweep.tick();
+      expect(slack.sent).toHaveLength(1);
+      await sweep.tick();
+      expect(slack.sent).toHaveLength(2);
     });
 
     it('is retried while Slack cannot be reached, and given up after five attempts', async () => {

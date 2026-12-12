@@ -11,8 +11,8 @@ import { lockRun } from './run-transitions.js';
 export const SLACK_CLIENT = 'SLACK_CLIENT';
 
 const BATCH = 20;
-/** A claimed message is re-claimable after this, like a waiting Jira comment. */
-const CLAIM_MS = 5 * 60_000;
+/** A claimed message is re-claimable after this. Longer than a full batch can take: two Slack calls of 10 s per run. */
+const CLAIM_MS = 10 * 60_000;
 const MAX_ATTEMPTS = 5;
 const RETRY_MS = 60_000;
 
@@ -53,6 +53,7 @@ export class CloudAgentRunSlackNotices {
   async sendWaiting(): Promise<void> {
     if (!this.client) return;
     const at = this.now();
+    const claim = new Date(at.getTime() + CLAIM_MS).toISOString();
     const due = await this.prisma.$queryRaw<Array<{ id: string; workspace_id: string }>>`
       WITH due AS (
         SELECT id FROM cloud_agent_runs
@@ -65,22 +66,25 @@ export class CloudAgentRunSlackNotices {
       )
       UPDATE cloud_agent_runs r
       SET slack_waiting = jsonb_set(r.slack_waiting, '{nextAttemptAt}',
-                                    to_jsonb(${new Date(at.getTime() + CLAIM_MS).toISOString()}::text))
+                                    to_jsonb(${claim}::text))
       FROM due WHERE r.id = due.id
       RETURNING r.id, r.workspace_id`;
     for (const row of due) {
       try {
-        await this.send(this.client, row.workspace_id, row.id);
+        await this.send(this.client, row.workspace_id, row.id, claim);
       } catch (error) {
         this.logger.error(`Could not settle the Slack message of run ${row.id}: ${(error as Error).message}`);
       }
     }
   }
 
-  private async send(client: SlackClient, workspaceId: string, runId: string): Promise<void> {
+  /** `claim` is this sweep's own: a wait that began since has another claim, and whoever holds that one sends it. */
+  private async send(client: SlackClient, workspaceId: string, runId: string, claim: string): Promise<void> {
     const run = await this.prisma.cloudAgentRun.findFirst({ where: { id: runId, workspaceId } });
     const text = run && TEXTS[run.status];
-    if (!run?.waitingSince || !run.startedBy || !text || waitingOf(run)?.state !== 'pending') return;
+    const waiting = run && waitingOf(run);
+    if (!run?.waitingSince || !run.startedBy || !text) return;
+    if (waiting?.state !== 'pending' || waiting.nextAttemptAt !== claim) return;
     await this.settle(run, await this.attempt(client, run, text));
   }
 
