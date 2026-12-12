@@ -30,6 +30,7 @@ const ListSchema = z.object({
     .boolean()
     .default(false)
     .describe('Only the runs waiting on the user: a question or a proposal they may respond to'),
+  mine: z.boolean().default(false).describe('Only the runs the user owns'),
 });
 const TranscriptSchema = TranscriptQuerySchema.extend({
   runId: RUN_ID,
@@ -83,13 +84,15 @@ export class AgentRunsTools {
     name: 'agent_run_list',
     annotations: toolAnnotations('agent_run_list'),
     description:
-      'List the workspace’s agent runs, newest first: id, workflow, issue, status, phase and owner. With `waiting`, only the runs waiting on the user at a gate, each marked `yours` when the user owns it.',
+      'List the workspace’s agent runs, newest first: id, workflow, issue, status, phase and owner. The list is every run of the workspace, other people’s too: with `mine`, only the runs the user owns. With `waiting`, only the runs waiting at a gate the user may respond to, each marked `yours` when the user owns it.',
     parameters: ListSchema,
   })
   agentRunList(args: unknown, _context: Context, request: Request) {
-    const { limit, offset, waiting } = ListSchema.parse(args);
+    const { limit, offset, waiting, mine } = ListSchema.parse(args);
     return this.respond(request, ({ workspaceId, actor }) =>
-      waiting ? this.runs.waitingOn(workspaceId, actor, limit, offset) : this.runs.list(workspaceId, { limit, offset }),
+      waiting
+        ? this.runs.waitingOn(workspaceId, actor, limit, offset, mine)
+        : this.runs.list(workspaceId, { limit, offset }, mine ? actor.id : undefined),
     );
   }
 

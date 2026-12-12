@@ -938,8 +938,8 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
   });
 
   /** The runs waiting on the user, by id, each with whether it is theirs. */
-  const waitingOn = async (user: { id: string }, role: string): Promise<Record<string, boolean>> => {
-    const { runs } = await app.get(CloudAgentRunService).waitingOn(workspaceId, { id: user.id, role }, 100, 0);
+  const waitingOn = async (user: { id: string }, role: string, mine = false): Promise<Record<string, boolean>> => {
+    const { runs } = await app.get(CloudAgentRunService).waitingOn(workspaceId, { id: user.id, role }, 100, 0, mine);
     return Object.fromEntries(runs.map((run) => [run.id, run.yours]));
   };
 
@@ -1008,6 +1008,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       // The run waits on who may respond, and is theirs only when they own it.
       expect(await waitingOn(MEMBER, 'member')).not.toHaveProperty(run.id);
       expect(await waitingOn(PRODUCT, 'product')).toMatchObject({ [run.id]: false });
+      expect(await waitingOn(PRODUCT, 'product', true)).not.toHaveProperty(run.id);
       await answer(PRODUCT).expect(200);
       expect(await waitingOn(PRODUCT, 'product')).not.toHaveProperty(run.id);
 

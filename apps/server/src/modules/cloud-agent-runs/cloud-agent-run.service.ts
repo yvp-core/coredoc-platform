@@ -245,13 +245,15 @@ export class CloudAgentRunService {
     }, CREATION_TRANSACTION);
   }
 
-  async list(workspaceId: string, { limit, offset, workflow, status, author, q }: ListRunsQuery) {
+  /** `ownerId` narrows the list to the runs that member owns. */
+  async list(workspaceId: string, { limit, offset, workflow, status, author, q }: ListRunsQuery, ownerId?: string) {
     const rows = await this.prisma.cloudAgentRun.findMany({
       where: {
         workspaceId,
         ...(workflow ? { workflow } : {}),
         ...(status ? { status: { in: status } } : {}),
         ...(author ? { startedBy: author } : {}),
+        ...(ownerId ? { runOwnerId: ownerId } : {}),
         ...(q ? { OR: runSearch(q) } : {}),
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -273,14 +275,18 @@ export class CloudAgentRunService {
   /**
    * The runs waiting at a gate the actor may act on, newest first: a proposal to review, or a
    * question with a part left for the team. A question only its consultant has left to answer is not
-   * waiting on the actor. `yours` marks the runs the actor owns.
+   * waiting on the actor. `yours` marks the runs the actor owns; `mine` leaves only those.
    */
-  async waitingOn(workspaceId: string, actor: WorkflowActor, limit: number, offset: number) {
+  async waitingOn(workspaceId: string, actor: WorkflowActor, limit: number, offset: number, mine = false) {
     const responds = await this.workflows.responds(workspaceId, actor);
     // ponytail: the responder rule is applied in memory to the newest WAITING_SCAN waiting runs;
     // move it into the query if a workspace ever holds more than that at its gates.
     const atGate = await this.prisma.cloudAgentRun.findMany({
-      where: { workspaceId, status: { in: [RunStatus.AwaitingAnswer, RunStatus.AwaitingScopeAcceptance] } },
+      where: {
+        workspaceId,
+        status: { in: [RunStatus.AwaitingAnswer, RunStatus.AwaitingScopeAcceptance] },
+        ...(mine ? { runOwnerId: actor.id } : {}),
+      },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: WAITING_SCAN,
       include: { turns: { where: { state: { in: PENDING_TURN_STATES } }, take: 1 } },
