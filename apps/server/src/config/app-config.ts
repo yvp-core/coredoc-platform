@@ -128,6 +128,7 @@ const RawEnvSchema = z.object({
 
   // delivery connectors
   GITHUB_TOKEN: optionalString,
+  SLACK_BOT_TOKEN: optionalString,
   GITLAB_TOKEN: optionalString,
   AGENT_GOOGLE_SERVICE_ACCOUNT_KEY: optionalString,
   AGENT_GOOGLE_SHARED_DRIVE_ID: optionalString,
@@ -316,6 +317,8 @@ export interface AgentGoogleConfig {
 export interface ConnectorsConfig {
   githubToken?: string;
   gitlabToken?: string;
+  /** Unset: no Slack messages are sent. */
+  slackBotToken?: string;
   /** Unset unless all three `AGENT_GOOGLE_*` variables are set. */
   agentGoogle?: AgentGoogleConfig;
 }
@@ -519,7 +522,12 @@ export function loadAppConfig(
     storage: toStorage(raw),
     auth: toAuth(raw),
     workers: toWorkers(raw),
-    connectors: { githubToken: raw.GITHUB_TOKEN, gitlabToken: raw.GITLAB_TOKEN, agentGoogle: agentGoogle.config },
+    connectors: {
+      githubToken: raw.GITHUB_TOKEN,
+      gitlabToken: raw.GITLAB_TOKEN,
+      slackBotToken: raw.SLACK_BOT_TOKEN?.trim() || undefined,
+      agentGoogle: agentGoogle.config,
+    },
     telemetry: { posthogKey: raw.COREDOC_POSTHOG_KEY, posthogHost: raw.COREDOC_POSTHOG_HOST },
     turso: { org: raw.TURSO_ORG, orgToken: raw.TURSO_ORG_TOKEN },
     misc: toMisc(raw),

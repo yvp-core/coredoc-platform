@@ -4,6 +4,7 @@ import { PrismaService } from '../../database/prisma.service.js';
 import { parseRetentionFlag } from '../../libs/retention.js';
 import { CLOUD_AGENT_RUN_ARCHIVE_STORE, type CloudAgentRunArchiveStore } from './cloud-agent-run-archive.store.js';
 import { CloudAgentRunJiraOutcomes } from './cloud-agent-run-jira-outcomes.service.js';
+import { CloudAgentRunSlackNotices } from './cloud-agent-run-slack-notices.service.js';
 import { settleTurnQuestions } from './cloud-agent-run-questions.service.js';
 import {
   fromColumn,
@@ -36,6 +37,7 @@ export class CloudAgentRunSweep {
     private readonly prisma: PrismaService,
     @Inject(CLOUD_AGENT_RUN_ARCHIVE_STORE) private readonly archives: CloudAgentRunArchiveStore,
     private readonly jiraOutcomes: CloudAgentRunJiraOutcomes,
+    private readonly slackNotices: CloudAgentRunSlackNotices,
     @Optional() @Inject(CLOUD_AGENT_RUNS_CLOCK) private readonly now: Clock = systemClock,
     @Optional() @Inject(WORKERS_CONFIG) private readonly workers: WorkersConfig = configFromEnv().workers,
   ) {}
@@ -51,6 +53,7 @@ export class CloudAgentRunSweep {
     // After the failure comments, which queue the failed transition.
     await this.jiraOutcomes.applyStatusTransitions();
     await this.jiraOutcomes.postWaitingComments();
+    await this.slackNotices.sendWaiting();
     if (parseRetentionFlag(this.workers.retention.agentRunsEnabled, { defaultEnabled: true })) {
       await pruneEndedRuns(this.deps);
     }

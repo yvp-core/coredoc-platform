@@ -54,6 +54,9 @@ export async function setRunStatus(
       ...(WAITING_STATUSES.includes(to) && run.trigger === RunTrigger.JiraStatus && run.jiraIssueId !== null
         ? { jiraOutcome: queueWaitingComment(jiraOutcomeOf(run), at) as unknown as Prisma.InputJsonObject }
         : {}),
+      ...(WAITING_STATUSES.includes(to) && run.startedBy !== null
+        ? { slackWaiting: { state: 'pending', attempts: 0, nextAttemptAt: at.toISOString() } }
+        : {}),
       ...(isTerminalRunStatus(to) ? { finishedAt: at } : {}),
       ...data,
     },
