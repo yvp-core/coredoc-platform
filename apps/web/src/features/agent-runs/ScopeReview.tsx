@@ -130,6 +130,46 @@ export function SpecDocument({
         </div>
       </Section>
 
+      {spec.stories && spec.stories.length > 0 && (
+        <Section title="Stories, each delivered by its own run">
+          <div className="overflow-x-auto">
+            <table aria-label="Stories" className="min-w-full border-collapse text-[13px]">
+              <thead>
+                <tr className="text-left text-ink-4">
+                  <th className="py-1 pr-3 font-medium">Story</th>
+                  <th className="py-1 pr-3 font-medium">Builds on</th>
+                  <th className="py-1 font-medium">Repositories</th>
+                </tr>
+              </thead>
+              <tbody>
+                {spec.stories.map((story) => (
+                  <tr key={story.key} className="border-t border-border-soft align-top">
+                    <td className="py-1.5 pr-3 font-mono text-[12.5px]">{story.key}</td>
+                    <td className="py-1.5 pr-3 font-mono text-[12.5px]">{story.dependsOn.join(', ') || '—'}</td>
+                    <td className="py-1.5 font-mono text-[12.5px]">{story.repositories.join(', ') || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Section>
+      )}
+
+      {spec.epicDeviations && spec.epicDeviations.length > 0 && (
+        <Section title="Departures from the epic’s plan">
+          <ul className="list-disc pl-5 text-[13.5px] text-ink-2">
+            {spec.epicDeviations.map((deviation) => (
+              <li key={deviation.text}>
+                {deviation.stories.length > 0 && (
+                  <span className="font-mono text-[12.5px]">{deviation.stories.join(', ')}: </span>
+                )}
+                <IntentMarkdown inline noRemote text={deviation.text} />
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+
       {spec.droppedSeeds.length > 0 && (
         <Section title="Named repositories left out">
           <ul className="list-disc pl-5 text-[13.5px] text-ink-2">

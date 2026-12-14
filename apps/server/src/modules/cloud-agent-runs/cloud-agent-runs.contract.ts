@@ -147,6 +147,10 @@ export const ListRunsQuerySchema = z.object({
   author: optionalParam(
     z.string({ error: 'author must be a user id' }).max(256, { error: 'author must be at most 256 characters' }),
   ),
+  /** The key of an epic: the runs on it and on its stories. */
+  epic: optionalParam(
+    z.string({ error: 'epic must be an issue key' }).max(64, { error: 'epic must be at most 64 characters' }),
+  ),
   /** Matches the issue key, the run's title and the issue's title, case-insensitively, anywhere in the text. */
   q: optionalParam(
     z

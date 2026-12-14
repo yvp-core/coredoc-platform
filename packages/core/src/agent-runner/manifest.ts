@@ -245,8 +245,8 @@ function workflowProblems(id: string, workflow: z.infer<typeof WorkflowSchema>):
         problems.push(`${id}: phase ${phase.id} limits the tools of "${server}", which is not in mcpServers`);
       }
     }
-    if (last && phase.gate !== PhaseGate.None) {
-      problems.push(`${id}: the last phase (${phase.id}) must have gate "none"`);
+    if (last && phase.gate !== PhaseGate.None && workflow.delivery !== DeliveryKind.None) {
+      problems.push(`${id}: the last phase (${phase.id}) must have gate "none" unless delivery is "none"`);
     }
     if (!last && phase.gate !== PhaseGate.Acceptance) {
       problems.push(`${id}: phase ${phase.id} is not the last one, so it must have gate "acceptance"`);

@@ -31,6 +31,7 @@ describe('run list filters in the URL', () => {
 
   it('asks the API with its own parameters, and only for the filters that are set', () => {
     expect(runListQuery({}, 50)).toBe('limit=50');
+    expect(runListQuery({ epic: 'PROJ-1', issue: 'PROJ-2' }, 50)).toBe('limit=50&epic=PROJ-1');
     expect(
       runListQuery({ workflow: 'review', status: 'running,failed', author: 'user 1', q: '100% done', offset: 50 }, 50),
     ).toBe('limit=50&offset=50&workflow=review&status=running%2Cfailed&author=user+1&q=100%25+done');

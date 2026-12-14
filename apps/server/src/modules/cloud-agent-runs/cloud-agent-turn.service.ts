@@ -262,6 +262,13 @@ export class CloudAgentTurnService {
           : this.jira.readPrd(run.workspaceId, run.jiraIssueId, takesPrd ? {} : { children: false }),
         withRepositories ? this.scope.eligibleRepositories(run.workspaceId) : null,
       ]);
+      if (prd && prd.epicKey !== run.epicKey) {
+        await this.prisma.cloudAgentRun.updateMany({
+          where: { id: run.id, workspaceId: run.workspaceId },
+          data: { epicKey: prd.epicKey },
+        });
+        run.epicKey = prd.epicKey;
+      }
       const prdDocument = prd && takesPrd ? { markdown: prd.markdown } : null;
       const readable = [...(eligible?.resolved ?? [])]
         .sort(([a], [b]) => a.localeCompare(b))
@@ -277,7 +284,7 @@ export class CloudAgentTurnService {
           acceptedSpec,
           // For read_repo only: the final phase never lists base-branch candidates.
           branchScan: withRepositories
-            ? { epicKey: null, repositories: readable, maxReads: run.maxRepositories }
+            ? { epicKey: null, repositories: readable, maxReads: run.maxRepositories, siblings: [] }
             : null,
         };
       }
@@ -297,7 +304,12 @@ export class CloudAgentTurnService {
         acceptedSpec,
         changeDocuments,
         branchScan: withRepositories
-          ? { epicKey: prd?.epicKey ?? null, repositories: readable, maxReads: run.maxRepositories }
+          ? {
+              epicKey: prd?.epicKey ?? null,
+              repositories: readable,
+              maxReads: run.maxRepositories,
+              siblings: await this.scope.siblingBranches(run),
+            }
           : null,
       };
     } catch (error) {
@@ -515,8 +527,10 @@ export class CloudAgentTurnService {
           select: { kind: true, run: { select: { workflowShape: true } } },
         })
       : null;
-    const baseErrors =
-      turn && isGatedPhase(turn.run, turn.kind) ? await this.scope.baseBranchErrors(proposal, resolved) : [];
+    const baseErrors = [
+      ...(turn && isGatedPhase(turn.run, turn.kind) ? await this.scope.baseBranchErrors(proposal, resolved) : []),
+      ...(proposal.stories.length ? await this.storiesOutsideEpic(lease, proposal) : []),
+    ];
     return this.toolCall<ProposeScopeResponse>(
       lease,
       {
@@ -539,6 +553,8 @@ export class CloudAgentTurnService {
             branch: run.branch,
             usesRepositories: usesRepositories(run),
             intentWrite: workflowOf(run).tools.intent.includes(ToolAccess.Write),
+            issueKey: run.issueKey,
+            epicKey: run.epicKey,
           }),
           ...baseErrors,
         ];
@@ -549,6 +565,26 @@ export class CloudAgentTurnService {
         return { accepted: true, version, stop: false };
       },
     );
+  }
+
+  /** Jira is asked only for a proposal that lists stories: each must be a child of the run's issue. */
+  private async storiesOutsideEpic(lease: TurnLease, proposal: ProposeScope): Promise<string[]> {
+    const turn = await this.prisma.cloudAgentRunTurn.findFirst({
+      where: { id: lease.turnId, workspaceId: lease.runner.workspaceId },
+      select: { run: { select: { jiraIssueId: true } } },
+    });
+    if (!turn?.run.jiraIssueId) return [];
+    try {
+      const { childKeys } = await this.jira.readPrd(lease.runner.workspaceId, turn.run.jiraIssueId, {
+        children: false,
+      });
+      return proposal.stories
+        .filter(({ key }) => !childKeys.includes(key))
+        .map(({ key }) => `stories: ${key} is not a story of this epic.`);
+    } catch (error) {
+      if (!(error instanceof JiraReadFailure)) throw error;
+      return ['Jira could not confirm the stories of this epic; propose again.'];
+    }
   }
 
   async submitResult(lease: TurnLease, result: SubmitResult): Promise<SubmitResultResponse> {

@@ -394,6 +394,8 @@ const ChangeDocumentSchema = z.object({
   version: z.number().int().positive(),
   title: z.string(),
   submittedAt: z.iso.datetime(),
+  /** `epic`: the specification of the run's epic. `sibling`: a run of another story of that epic. */
+  relation: z.enum(['change', 'epic', 'sibling']).default('change'),
 });
 
 export const TurnAssignmentSchema = z.object({
@@ -469,6 +471,8 @@ export const TurnAssignmentSchema = z.object({
       repositories: z.array(z.object({ key: z.string(), cloneUrl: z.string().min(1) })),
       /** `read_repo` clones at most this many distinct repositories per turn: the run's repository cap. */
       maxReads: z.number().int().positive(),
+      /** Scope turns: the run branches of the epic's other stories, offered as bases where they exist. */
+      siblings: z.array(z.object({ issueKey: z.string(), branch: z.string() })).default([]),
     })
     .nullable()
     .default(null),
@@ -679,6 +683,8 @@ export const DocumentImageSchema = z.object({
 });
 export type DocumentImage = z.infer<typeof DocumentImageSchema>;
 
+const issueKeyText = z.string().trim().min(1).max(64);
+
 /** Bounds shapes only; the server checks the scope rules and returns broken ones to the agent as a tool error. */
 export const ProposeScopeRequestSchema = z.object({
   title: z.string().trim().min(1).max(200),
@@ -720,6 +726,22 @@ export const ProposeScopeRequestSchema = z.object({
       decisions: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
     })
     .optional(),
+  /** A run on an epic only: its stories, what each builds on and the proposed repositories it touches. */
+  stories: z
+    .array(
+      z.object({
+        key: issueKeyText,
+        dependsOn: z.array(issueKeyText).max(50).default([]),
+        repositories: z.array(z.string().trim().min(1).max(255)).max(50).default([]),
+      }),
+    )
+    .max(50)
+    .default([]),
+  /** A run on a story only: where it departs from its epic's specification, and the stories that affects. */
+  epicDeviations: z
+    .array(z.object({ stories: z.array(issueKeyText).max(50).default([]), text: shortText }))
+    .max(20)
+    .default([]),
 });
 export type ProposeScopeRequest = z.input<typeof ProposeScopeRequestSchema>;
 export type ProposeScope = z.output<typeof ProposeScopeRequestSchema>;

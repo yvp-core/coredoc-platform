@@ -30,8 +30,7 @@ import {
   TurnOutcome,
 } from './run-states.js';
 import { appendRunEvents, type NewRunEvent, type Tx } from './run-store.js';
-import { type JiraCommentOutcome, jiraOutcomeOf } from './jira-outcome.js';
-import { failRun, markRunDone, queueTurn, setRunStatus } from './run-transitions.js';
+import { endWithoutDelivery, failRun, queueTurn, setRunStatus } from './run-transitions.js';
 import { deliversPullRequests, isFinalPhase, isGatedPhase, workflowOf } from './run-workflow.js';
 
 /** The run fails with the code instead of getting the turn. */
@@ -317,17 +316,7 @@ export class CloudAgentRunImplementService {
         await failRun(tx, updated, RunFailureCode.IncompleteResult, (result.unmetCriteria ?? []).join('; '), at);
         return RunFailureCode.IncompleteResult;
       }
-      // Only a workflow that needs no issue gets here without one: there is no comment to wait for.
-      if (updated.jiraIssueId === null) {
-        await markRunDone(tx, updated, at, {}, []);
-        return TurnOutcome.ResultSubmitted;
-      }
-      // Nothing to deliver: the run ends through the same done comment and transition as a delivered one.
-      const done: JiraCommentOutcome = { state: 'pending', attempts: 0, nextAttemptAt: at.toISOString() };
-      await setRunStatus(tx, updated, RunStatus.Delivering, at, {
-        phase: RunPhase.Delivery,
-        jiraOutcome: { ...jiraOutcomeOf(updated), done } as unknown as Prisma.InputJsonObject,
-      });
+      await endWithoutDelivery(tx, updated, at);
       return TurnOutcome.ResultSubmitted;
     }
     if (!repositories.some((repository) => repository.touched)) {

@@ -311,6 +311,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: implement phase (PostgreS
         { key: 'billing-api', cloneUrl: 'https://github.com/example-org/billing-api.git' },
       ]),
       maxReads: expect.any(Number),
+      siblings: [],
     });
 
     // The per-turn MCP token reads and proposes intent as the run owner, and is not in the token list.

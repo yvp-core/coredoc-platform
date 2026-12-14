@@ -538,6 +538,24 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
     expect(new Set(sessions).size).toBe(3);
   });
 
+  it('a workflow that ends on an accepted proposal is done once a person accepts it, with no further turn', async () => {
+    const plan = workflow('plan', {
+      delivery: DeliveryKind.None,
+      phases: [{ id: 'plan', gate: PhaseGate.Acceptance }],
+    });
+    const planner = await advertise([plan]);
+    const { body: run } = await start({ workflow: 'plan' }).expect(201);
+    const turn = await claimTurn(planner);
+    expect((await turnCall(turn, 'propose-scope', proposal).expect(200)).body.accepted).toBe(true);
+    await complete(turn).expect(200);
+    await act(run.id, 'specs/1/accept').expect(200);
+
+    await sweep.tick();
+    await sweep.tick();
+    expect(await detail(run.id)).toMatchObject({ status: 'done', currentTurn: null });
+    expect(await prisma.cloudAgentRunTurn.count({ where: { runId: run.id } })).toBe(1);
+  });
+
   describe('a workflow without repositories or delivery', () => {
     /** Its gated phase accepted and its final turn claimed. */
     async function reporting() {

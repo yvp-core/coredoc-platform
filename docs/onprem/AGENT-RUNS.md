@@ -323,7 +323,7 @@ manifest declares the workflows itself, and a person starting a run picks one:
 | `issue` | Optional, only `false`. A run of the workflow needs no Jira issue, neither to start nor to end: `propose_scope` and `submit_result` are accepted without one, the prompts do not ask for one, and the workflow starts in a workspace without a Jira connector (§2). A run that ends without an issue is `done` as soon as its result is recorded, or with `delivery: "pull-request"` as soon as its pull requests are, and nothing is written to Jira for it. `attach_issue` stays available: a run that attached an issue ends as a run of that issue, with the done comment and the status change, and attaching needs the Jira connector. Needs an `input`: a manifest that sets it on a workflow without one does not parse. Nor does one that also grants `tools.intent` `["read", "write"]`: product intent is sourced at an issue, so a run of such a workflow reads intent and proposes none, in any phase, also after it attached an issue. |
 | `browser` | Optional, only `true`. The image this manifest ships in has a headless browser, and the agent may use it: the rule that otherwise tells every session the machine has no browser and forbids browser tests is replaced by one that allows it. The platform installs no browser and names no browser tool; see *A browser in the image* below. |
 | `writePaths` | Optional; needs `repositories: write`. The only paths the runner pushes changes under, in every repository of a run: `"writePaths": ["e2e", "docs/qa"]`, one to sixteen entries. An entry is a file or directory relative to the repository root, at most 200 characters, with `/` between its parts; a leading `/`, an empty part, a `.` or `..` part, a backslash or a NUL is refused, and a trailing `/` is dropped. A path is allowed when it is an entry or lies under one, so `e2e` allows `e2e/login.spec.ts` and not `e2e-old/login.spec.ts`. A new, changed or deleted file anywhere else is withheld from the commit and listed on the run with the other withheld paths (the first 500 of a repository), and the session is told the paths at its start. Workflow files and credential-like files stay withheld inside an allowed path too. The session is told not to commit; if it did, and any commit that would be pushed changes a path outside the list (also one that a later commit removes again, since it would stay in the branch's history), nothing is pushed in any repository of the run and the session is resumed once to undo it, as after a secret-scan block; left in place, the run fails with `secret_scan_blocked`, naming the paths. Use it for a workflow whose sessions read text nobody in your deployment wrote (a page in a browser, `allowTools`) and write to a repository: without it only the skill's wording narrows what such a session may change. It limits what is pushed, not what the session does in the pod. |
-| `phases` | One to eight, run in order, each in its own Claude Code session. Every phase needs an `entrySkill`; `model` and `effort` are optional, as in §3.1. A phase with gate `acceptance` ends with `propose_scope` and waits for a person to accept or send it back (or is accepted automatically under that policy). The last phase has gate `none` and ends with `submit_result`; every earlier phase has gate `acceptance`. Phase ids are at most 16 characters; `delivery` is reserved. A phase may limit what it calls on the workflow's own servers with `mcpTools`: `"mcpTools": { "<server>": ["<tool>", …] }` names the only tools of that `mcpServers` entry the phase's session, and its subagents, may call; every other tool of that server is refused there, an empty list refuses them all, and a server the phase does not name is not limited. Use it on every phase before the last when a server can write: such a phase reads text people wrote, and without the list only the entry skill's wording keeps it from writing before a person accepted the proposal. It is a list of what is allowed, so a tool the server adds later is refused until you name it. It limits tool calls, not the pod: a stdio server's credentials stay within reach of the agent's shell. |
+| `phases` | One to eight, run in order, each in its own Claude Code session. Every phase needs an `entrySkill`; `model` and `effort` are optional, as in §3.1. A phase with gate `acceptance` ends with `propose_scope` and waits for a person to accept or send it back (or is accepted automatically under that policy). The last phase has gate `none` and ends with `submit_result`; every earlier phase has gate `acceptance`. A workflow with `delivery: none` may instead end on a phase with gate `acceptance`: accepting its proposal ends the run as done, with the proposal as its result (see *Planning an epic* below). Phase ids are at most 16 characters; `delivery` is reserved. A phase may limit what it calls on the workflow's own servers with `mcpTools`: `"mcpTools": { "<server>": ["<tool>", …] }` names the only tools of that `mcpServers` entry the phase's session, and its subagents, may call; every other tool of that server is refused there, an empty list refuses them all, and a server the phase does not name is not limited. Use it on every phase before the last when a server can write: such a phase reads text people wrote, and without the list only the entry skill's wording keeps it from writing before a person accepted the proposal. It is a list of what is allowed, so a tool the server adds later is refused until you name it. It limits tool calls, not the pod: a stdio server's credentials stay within reach of the agent's shell. |
 | `labels` | Optional. The words the run page uses for what the workflow produces: `"labels": { "proposal": "…", "candidates": "…", "result": "…" }`, each optional and plain text on one line. `proposal`, at most 40 characters, names what a phase with gate `acceptance` proposes, in place of "Spec"; `candidates`, at most 80, is the heading over a proposal's candidates; `result`, at most 40, names the document a result hands in, in place of "Result" (see *The result file* below). An absent or empty label keeps the default wording. Any other key is refused. |
 
 The server learns a workspace's workflows from what its runner tokens report,
@@ -534,6 +534,46 @@ the PRD or the plan the first one produced.
 - A turn gets at most 10 documents and 512 KiB of them in all, newest first. A
   document that does not fit is left out whole and named in `INDEX.md`; people
   still read it on its run's page.
+
+**Planning an epic.** An epic is planned in one run and delivered by one run
+per story, so its questions are asked once and each story keeps its own pull
+requests.
+
+- The planning workflow is yours to declare: one phase with gate `acceptance`,
+  `repositories: write` (for `read_repo` and the proposed repositories) and
+  `delivery: none`. Started on an epic, its run reads every child story, and
+  its proposal lists them in `stories` of `propose_scope`: each story's key,
+  the stories it builds on (`dependsOn`) and the proposed repositories it
+  touches. The server refuses a story that is not a child of the epic, a
+  dependency that is not another listed story, a cycle, and a repository the
+  proposal does not list. Accepting the proposal ends the run; nothing is
+  cloned for writing and no pull request is opened.
+- Each story is then delivered by a run started on the story, in any workflow
+  that delivers pull requests. Runs of different stories are different changes,
+  so they may be open at the same time. A person starts each of them; nothing
+  starts a story's run automatically or holds it back until the stories it
+  builds on are delivered.
+- A story's run finds in `.change-documents`, labelled in `INDEX.md`, the
+  newest accepted plan of its epic and the latest accepted proposal and result
+  document of each other story's newest run that has one. The plan comes first under the
+  caps above. The prompt tells the agent to keep to the plan's decisions.
+  An epic without an accepted plan gives its stories none of this, and no
+  branch of another story either: their runs are as they were before plans.
+- Where a story must depart from the plan, its proposal says so in
+  `epicDeviations` of `propose_scope`, with the stories that affects. The
+  reviewer sees the departures before accepting, later runs of the epic read
+  them under that story's proposal, and the run pages show them against the
+  affected stories. A departure changes no delivered story by itself: continue
+  or re-run that story's run. The plan is not rewritten.
+- The run page of every run of an epic lists the epic's stories with their
+  runs, each run's pull requests and the story a pull request is stacked on;
+  a story without an open run links to the start form with its key. With an
+  accepted plan, **Start ready stories** starts a run of the `default`
+  workflow on every story that has no run yet and whose dependencies each have
+  a run that is done; nothing starts a story's run by itself. The run list
+  shows the epic's key on each such run and filters by it.
+- The epic is read from Jira when a turn is assigned. A run created before
+  this was kept, and a run without an issue, belongs to no epic.
 
 The first phase of the run, and no other phase, has three more tools:
 
@@ -884,6 +924,7 @@ address, so a filtered list can be linked. The API behind it is
 | `workflow` | A workflow id: only runs of that workflow. |
 | `status` | One or more run statuses separated by commas, for example `status=awaiting_answer,failed`; an unknown status is refused. |
 | `author` | The user id of the member who started the run (`startedBy`). A run the Jira trigger started has no such member and never matches. |
+| `epic` | The key of an epic: the runs on the epic and on its stories. |
 | `q` | Up to 100 characters, matched case-insensitively anywhere in the issue key, the run's title and the issue's title; `%` and `_` match themselves. |
 
 Filters combine with AND; an empty parameter is ignored.
@@ -896,6 +937,11 @@ branch must build on that branch, not the default one.
 - The scope agent can read any of them with `read_repo` (a shallow read-only
   clone), and proposes a `baseBranch` per repository with the reason. The
   person's notes come first.
+- The runner also offers the run branches of the epic's other stories, in the
+  repositories that have them. A story that builds on another story's work in
+  a repository bases that repository on the story's branch, and its pull
+  request opens into it. When the base merges, retargeting the stacked pull
+  request is yours to do.
 - The server checks that the branch exists, and the scope review shows the
   base per repository. Request changes to correct it.
 - After acceptance, the run branch starts from that base and its draft pull

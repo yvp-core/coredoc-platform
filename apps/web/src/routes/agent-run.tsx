@@ -12,6 +12,7 @@ import {
   continueAgentRun,
   renameAgentRun,
   rerunAgentRun,
+  startAgentRun,
 } from '@/api/queries/agent-runs';
 import { meQueryOptions } from '@/api/queries/me';
 import { PageHead } from '@/components/page-head';
@@ -45,7 +46,7 @@ import { RunConsultants } from '@/features/agent-runs/RunConsultants';
 import { RunConversation } from '@/features/agent-runs/RunConversation';
 import { RunStatusStrip } from '@/features/agent-runs/RunStatusStrip';
 import { askForRunNotifications } from '@/features/agent-runs/RunNotifications';
-import { ArtifactCards, ChangeCard, StageRail } from '@/features/agent-runs/RunRail';
+import { ArtifactCards, ChangeCard, EpicCard, StageRail } from '@/features/agent-runs/RunRail';
 import type { AgentRun, AgentRunDetail } from '@/features/agent-runs/types';
 import { useStickToBottom } from '@/features/agent-runs/use-stick-to-bottom';
 import { hasAdminAccess } from '@/lib/roles';
@@ -97,6 +98,49 @@ function RerunAction({ wsId, slug, run }: { wsId: string; slug: string; run: Age
           {mutation.error instanceof ApiError ? mutation.error.message : 'Failed to re-run'}
         </span>
       )}
+    </div>
+  );
+}
+
+/** One click starts a run of the workflow a Jira trigger starts, on every story of the plan that is ready for one. */
+function StartReadyStories({ wsId, run }: { wsId: string; run: AgentRunDetail }) {
+  const queryClient = useQueryClient();
+  const ready = (run.epic?.stories ?? []).filter((story) => story.ready).map(({ key }) => key);
+  const mutation = useMutation({
+    mutationFn: async (keys: string[]) => {
+      const results = await Promise.allSettled(
+        keys.map((issueKey) => startAgentRun({ wsId, workflow: 'default', issueKey })),
+      );
+      const refused = results.flatMap((result, index) =>
+        result.status === 'rejected'
+          ? [`${keys[index]}: ${result.reason instanceof ApiError ? result.reason.message : 'failed to start'}`]
+          : [],
+      );
+      if (refused.length) throw new Error(refused.join(' '));
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['ws', wsId, 'agent-runs', run.id] });
+      void queryClient.invalidateQueries({ queryKey: ['ws', wsId, 'agent-runs', 'list'] });
+    },
+  });
+  if (ready.length === 0 && !mutation.error) return null;
+  return (
+    <div className="mt-2 flex flex-col gap-1">
+      {ready.length > 0 && (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={mutation.isPending}
+          onClick={() => {
+            askForRunNotifications();
+            mutation.mutate(ready);
+          }}
+        >
+          {mutation.isPending ? 'Starting…' : `Start ready stories (${ready.length})`}
+        </Button>
+      )}
+      <span className="text-[12px] text-ink-3">{ready.join(', ')}</span>
+      {mutation.error && <span className="text-[12px] text-danger-text">{mutation.error.message}</span>}
     </div>
   );
 }
@@ -412,6 +456,9 @@ function RunPage({
           />
           <ArtifactCards run={run} specs={proposals} activity={activity.data} onOpen={setDrawer} />
           <ChangeCard slug={slug} run={run} />
+          <EpicCard slug={slug} run={run}>
+            <StartReadyStories wsId={wsId} run={run} />
+          </EpicCard>
           {run.workflow.repositories === 'none' && <RunConsultants wsId={wsId} run={run} />}
           <RunDetails run={run} />
         </aside>

@@ -1296,11 +1296,12 @@ describe('Claude executor in the runner loop', () => {
       await rm(root, { recursive: true, force: true });
     });
 
-    const scanTurn = (maxReads = 5) =>
+    const scanTurn = (maxReads = 5, siblings: Array<{ issueKey: string; branch: string }> = []) =>
       assignment({
         branchScan: {
           epicKey: 'PROJ-1',
           maxReads,
+          siblings,
           repositories: [
             { key: 'orders-api', cloneUrl: `file://${orders}` },
             { key: 'billing-api', cloneUrl: `file://${billing}` },
@@ -1320,6 +1321,18 @@ describe('Claude executor in the runner loop', () => {
       expect(prompt).not.toContain('feat/PROJ-12-other-epic');
       expect(prompt).not.toContain('feat/SUBPROJ-1-x');
       expect(prompt).toMatch(/could not be checked: broken-api/);
+    });
+
+    it('offers the run branch of another story of the epic in the repositories that have it', async () => {
+      await pushAsPerson(orders, 'coredoc/PROJ-2', 'src/story.ts', 'export {};\n');
+      const turn = scanTurn(5, [
+        { issueKey: 'PROJ-2', branch: 'coredoc/PROJ-2' },
+        { issueKey: 'PROJ-3', branch: 'coredoc/PROJ-3' },
+      ]);
+      const { done, seen } = runTurn(turn, { propose: [proposal] });
+      await expect(done).resolves.toBe('completed');
+      expect(seen[0]!.prompt).toContain('- PROJ-2: coredoc/PROJ-2 (orders-api)');
+      expect(seen[0]!.prompt).not.toContain('coredoc/PROJ-3');
     });
 
     it('refuses a proposal that leaves out a candidate repository, and accepts one that drops it with a reason', async () => {
