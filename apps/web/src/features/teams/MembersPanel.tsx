@@ -142,13 +142,17 @@ function MemberRow({
     onError: (err) => setError(message(err, 'Failed to remove member')),
   });
 
+  const [slackEmailResets, setSlackEmailResets] = useState(0);
   const slackEmailMutation = useMutation({
     mutationFn: updateMemberSlackEmail,
     onSuccess: () => {
       setError(null);
       invalidate();
     },
-    onError: (err) => setError(message(err, 'Failed to update the Slack email')),
+    onError: (err) => {
+      setError(message(err, 'Failed to update the Slack email'));
+      setSlackEmailResets((count) => count + 1);
+    },
   });
 
   const busy = roleMutation.isPending || removeMutation.isPending;
@@ -185,8 +189,8 @@ function MemberRow({
         <Td>
           {canManage ? (
             <Input
-              // Remounted when the saved value changes, so a refused edit falls back to it.
-              key={member.slackEmail ?? ''}
+              // Remounted when the saved value changes or an edit is refused, so it shows what is saved.
+              key={`${member.slackEmail ?? ''}:${slackEmailResets}`}
               type="email"
               defaultValue={member.slackEmail ?? ''}
               placeholder="Same as the email"
