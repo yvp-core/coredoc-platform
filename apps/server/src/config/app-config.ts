@@ -129,6 +129,7 @@ const RawEnvSchema = z.object({
   // delivery connectors
   GITHUB_TOKEN: optionalString,
   SLACK_BOT_TOKEN: optionalString,
+  SLACK_WORKSPACE_ID: optionalString,
   GITLAB_TOKEN: optionalString,
   AGENT_GOOGLE_SERVICE_ACCOUNT_KEY: optionalString,
   AGENT_GOOGLE_SHARED_DRIVE_ID: optionalString,
@@ -317,8 +318,8 @@ export interface AgentGoogleConfig {
 export interface ConnectorsConfig {
   githubToken?: string;
   gitlabToken?: string;
-  /** Unset: no Slack messages are sent. */
-  slackBotToken?: string;
+  /** Unset unless both `SLACK_*` variables are set: no Slack messages are sent. */
+  slack?: { botToken: string; workspaceId: string };
   /** Unset unless all three `AGENT_GOOGLE_*` variables are set. */
   agentGoogle?: AgentGoogleConfig;
 }
@@ -458,6 +459,16 @@ function toStorage(raw: z.infer<typeof RawEnvSchema>): StorageConfig {
   };
 }
 
+/** Both variables or neither: a bot token with no workspace would message the members of every workspace. */
+function toSlack(raw: z.infer<typeof RawEnvSchema>): { config?: ConnectorsConfig['slack']; problems: string[] } {
+  const botToken = raw.SLACK_BOT_TOKEN?.trim() ?? '';
+  const workspaceId = raw.SLACK_WORKSPACE_ID?.trim() ?? '';
+  if (!botToken && !workspaceId) return { problems: [] };
+  if (!botToken) return { problems: ['SLACK_BOT_TOKEN: required when SLACK_WORKSPACE_ID is set'] };
+  if (!workspaceId) return { problems: ['SLACK_WORKSPACE_ID: required when SLACK_BOT_TOKEN is set'] };
+  return { config: { botToken, workspaceId }, problems: [] };
+}
+
 const AGENT_GOOGLE_VARIABLES = [
   'AGENT_GOOGLE_SERVICE_ACCOUNT_KEY',
   'AGENT_GOOGLE_SHARED_DRIVE_ID',
@@ -514,7 +525,8 @@ export function loadAppConfig(
   }
   const raw = parsed.data;
   const agentGoogle = toAgentGoogle(raw);
-  const problems = [...(role === 'worker' ? [] : apiRequirements(raw)), ...agentGoogle.problems];
+  const slack = toSlack(raw);
+  const problems = [...(role === 'worker' ? [] : apiRequirements(raw)), ...agentGoogle.problems, ...slack.problems];
   if (problems.length > 0) throw new AppConfigError(problems);
 
   return {
@@ -525,7 +537,7 @@ export function loadAppConfig(
     connectors: {
       githubToken: raw.GITHUB_TOKEN,
       gitlabToken: raw.GITLAB_TOKEN,
-      slackBotToken: raw.SLACK_BOT_TOKEN?.trim() || undefined,
+      slack: slack.config,
       agentGoogle: agentGoogle.config,
     },
     telemetry: { posthogKey: raw.COREDOC_POSTHOG_KEY, posthogHost: raw.COREDOC_POSTHOG_HOST },

@@ -76,6 +76,7 @@ auth:
   #   AGENT_GOOGLE_SHARED_DRIVE_ID            (the one shared drive those tools are confined to)
   #   AGENT_GOOGLE_WORKSPACE_ID               (the one workspace whose runs may use them; set all three or none)
   #   SLACK_BOT_TOKEN                         (agent runs: a Slack message to the member whose run waits for them)
+  #   SLACK_WORKSPACE_ID                      (the one workspace whose runs send it; set both or neither)
   existingSecret: ""
   workos:
     # AuthKit domain, e.g. https://yourco.authkit.app. Required when

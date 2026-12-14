@@ -8,7 +8,13 @@ import { RunEventCode, RunStatus, ServerEventType } from './run-states.js';
 import { appendRunEvents, CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock } from './run-store.js';
 import { lockRun } from './run-transitions.js';
 
-export const SLACK_CLIENT = 'SLACK_CLIENT';
+export const SLACK_NOTICES = 'SLACK_NOTICES';
+
+/** The client, and the one workspace whose runs it may send messages for. */
+export interface SlackNotices {
+  client: SlackClient;
+  workspaceId: string;
+}
 
 const BATCH = 20;
 /** A claimed message is re-claimable after this. Longer than a full batch can take: two Slack calls of 10 s per run. */
@@ -29,9 +35,9 @@ const TEXTS: Record<string, string> = {
     'A Coredoc agent run you started has a proposal and waits for you to accept it or send it back:',
 };
 
-function slackClientFromEnv(): SlackClient | null {
-  const token = configFromEnv().connectors.slackBotToken;
-  return token ? new SlackClient(token) : null;
+function slackFromEnv(): SlackNotices | null {
+  const slack = configFromEnv().connectors.slack;
+  return slack ? { client: new SlackClient(slack.botToken), workspaceId: slack.workspaceId } : null;
 }
 
 /**
@@ -45,19 +51,21 @@ export class CloudAgentRunSlackNotices {
 
   constructor(
     private readonly prisma: PrismaService,
-    @Optional() @Inject(SLACK_CLIENT) private readonly client: SlackClient | null = slackClientFromEnv(),
+    @Optional() @Inject(SLACK_NOTICES) private readonly slack: SlackNotices | null = slackFromEnv(),
     @Optional() @Inject(CLOUD_AGENT_RUNS_CLOCK) private readonly now: Clock = systemClock,
   ) {}
 
   /** Never changes the run's status. */
   async sendWaiting(): Promise<void> {
-    if (!this.client) return;
+    if (!this.slack) return;
+    const { client, workspaceId } = this.slack;
     const at = this.now();
     const claim = new Date(at.getTime() + CLAIM_MS).toISOString();
     const due = await this.prisma.$queryRaw<Array<{ id: string; workspace_id: string }>>`
       WITH due AS (
         SELECT id FROM cloud_agent_runs
         WHERE status IN (${RunStatus.AwaitingAnswer}, ${RunStatus.AwaitingScopeAcceptance})
+          AND workspace_id::text = ${workspaceId}
           AND slack_waiting->>'state' = 'pending'
           AND (slack_waiting->>'nextAttemptAt')::timestamptz <= ${at}
         ORDER BY created_at, id
@@ -71,7 +79,7 @@ export class CloudAgentRunSlackNotices {
       RETURNING r.id, r.workspace_id`;
     for (const row of due) {
       try {
-        await this.send(this.client, row.workspace_id, row.id, claim);
+        await this.send(client, row.workspace_id, row.id, claim);
       } catch (error) {
         this.logger.error(`Could not settle the Slack message of run ${row.id}: ${(error as Error).message}`);
       }

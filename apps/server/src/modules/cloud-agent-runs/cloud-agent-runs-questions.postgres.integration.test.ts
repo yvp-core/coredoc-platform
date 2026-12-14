@@ -25,7 +25,7 @@ import { graphRepoHashOf } from '../repos/repo-intent-identity.js';
 import { TokensController } from '../tokens/tokens.controller.js';
 import { TokensService } from '../tokens/tokens.service.js';
 import { CLOUD_AGENT_RUN_ARCHIVE_STORE } from './cloud-agent-run-archive.store.js';
-import { SLACK_CLIENT } from './cloud-agent-run-slack-notices.service.js';
+import { SLACK_NOTICES } from './cloud-agent-run-slack-notices.service.js';
 import { CloudAgentRunSweep } from './cloud-agent-run-sweep.service.js';
 import { CloudAgentRunnerController } from './cloud-agent-runner.controller.js';
 import { CloudAgentRunsController } from './cloud-agent-runs.controller.js';
@@ -112,6 +112,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       await this.afterPost?.();
     },
   };
+  const slackNotices = { client: slack, workspaceId: '' };
   let now = new Date();
 
   beforeAll(async () => {
@@ -177,7 +178,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
         { provide: CLOUD_AGENT_RUNS_CLOCK, useValue: () => now },
         { provide: JIRA_CLIENT_FACTORY, useValue: () => jira.client() },
         { provide: CLOUD_AGENT_RUN_ARCHIVE_STORE, useValue: archives },
-        { provide: SLACK_CLIENT, useValue: slack },
+        { provide: SLACK_NOTICES, useValue: slackNotices },
         { provide: STORAGE_CONFIG, useValue: { ...storage, r2: { ...storage.r2, endpoint: 'https://r2.example' } } },
         {
           provide: AuthService,
@@ -241,6 +242,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
     slack.sent = [];
     slack.failure = null;
     slack.afterPost = null;
+    slackNotices.workspaceId = workspaceId;
     now = new Date(now.getTime() + 30 * DAY);
   });
 
@@ -668,6 +670,15 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       expect(slack.sent).toHaveLength(2);
       expect(slack.sent[1].text).toMatch(/has a proposal and waits for you to accept it or send it back: /);
       expect(slack.sent[1].text).not.toContain(proposal().title);
+      expect(await warnings(run.id)).toEqual([]);
+    });
+
+    it('is not sent for a run of a workspace the Slack app does not serve', async () => {
+      slackNotices.workspaceId = otherWorkspaceId;
+      const { run } = await parkQuestion();
+      await sweep.tick();
+
+      expect(slack.sent).toEqual([]);
       expect(await warnings(run.id)).toEqual([]);
     });
 
