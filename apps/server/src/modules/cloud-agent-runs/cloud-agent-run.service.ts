@@ -11,9 +11,10 @@ import {
   type RecordedPullRequest,
   recordedPullRequests,
 } from './cloud-agent-run-delivery.service.js';
+import { runRepositories } from './cloud-agent-run-implement.service.js';
 import { CloudAgentRunIssueReader, JiraReadFailure, type ResolvedIssue } from './cloud-agent-run-issue-reader.js';
 import { CloudAgentRunQuestionService, teamEventPayload } from './cloud-agent-run-questions.service.js';
-import { CloudAgentRunScopeService } from './cloud-agent-run-scope.service.js';
+import { CloudAgentRunScopeService, type SpecContent } from './cloud-agent-run-scope.service.js';
 import { REPOSITORY_LABEL_PREFIX, resolveSeeds, seedKeysFromLabels } from './cloud-agent-run-seeds.js';
 import { CloudAgentRunSettingsService } from './cloud-agent-run-settings.service.js';
 import { CloudAgentRunWorkflows, type WorkflowActor } from './cloud-agent-run-workflows.service.js';
@@ -34,6 +35,7 @@ import {
   RunTrigger,
   ScopeAcceptancePolicy,
   ServerEventType,
+  SpecStatus,
   TERMINAL_RUN_STATUSES,
   TurnState,
 } from './run-states.js';
@@ -239,13 +241,14 @@ export class CloudAgentRunService {
     }, CREATION_TRANSACTION);
   }
 
-  async list(workspaceId: string, { limit, offset, workflow, status, author, q }: ListRunsQuery) {
+  async list(workspaceId: string, { limit, offset, workflow, status, author, epic, q }: ListRunsQuery) {
     const rows = await this.prisma.cloudAgentRun.findMany({
       where: {
         workspaceId,
         ...(workflow ? { workflow } : {}),
         ...(status ? { status: { in: status } } : {}),
         ...(author ? { startedBy: author } : {}),
+        ...(epic ? { epicKey: epic } : {}),
         ...(q ? { OR: runSearch(q) } : {}),
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -286,6 +289,7 @@ export class CloudAgentRunService {
       latestSpec: await this.scope.latest(workspaceId, run.id, viewerRole),
       resultDocuments: await this.scope.resultDocuments(workspaceId, run.id),
       changeRuns,
+      epic: await this.epic(run),
       // Of the other runs only: the run's own are `latestSpec` and `resultDocuments`.
       changeDocuments: await this.scope.documentsOf(
         workspaceId,
@@ -294,6 +298,82 @@ export class CloudAgentRunService {
       consultants: await assignedConsultants(this.prisma, workspaceId, run.id),
       openQuestion: questions.find((question) => question.state === QuestionState.Open) ?? null,
       questions,
+    };
+  }
+
+  /**
+   * The epic of the run's issue: its stories as the newest accepted plan lists them, or those that have
+   * runs when there is none, each with its runs, their pull requests and the deviations recorded against it.
+   */
+  private async epic(run: CloudAgentRun) {
+    const { workspaceId, epicKey } = run;
+    if (epicKey === null) return null;
+    const plan = await this.scope.epicSpecification(workspaceId, epicKey);
+    const rows = await this.prisma.cloudAgentRun.findMany({
+      where: { workspaceId, epicKey },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: CHANGE_RUNS_CAP,
+      select: {
+        id: true,
+        issueKey: true,
+        issueTitle: true,
+        displayTitle: true,
+        workflowShape: true,
+        status: true,
+        failureCode: true,
+        createdAt: true,
+        branch: true,
+        repositories: true,
+        pullRequests: true,
+      },
+    });
+    const storyOfBranch = new Map(rows.map(({ branch, issueKey }) => [branch, issueKey]));
+    const runs = rows.map(({ workflowShape, createdAt, branch, repositories, issueTitle, ...row }) => {
+      const { title, labels } = workflowOf({ workflowShape });
+      const bases = new Map(runRepositories({ repositories }).map(({ key, baseBranch }) => [key, baseBranch ?? null]));
+      return {
+        ...row,
+        workflow: { title, labels },
+        createdAt: createdAt.toISOString(),
+        pullRequests: recordedPullRequests(row).map(({ repository, number, url, state }) => ({
+          repository,
+          number,
+          url,
+          state,
+          // The story whose run branch this pull request opens into; null for any other base.
+          stackedOn: storyOfBranch.get(bases.get(repository) ?? '') ?? null,
+        })),
+      };
+    });
+    const accepted = await this.prisma.cloudAgentRunSpecVersion.findMany({
+      where: { workspaceId, runId: { in: rows.map(({ id }) => id) }, status: SpecStatus.Accepted },
+      orderBy: [{ runId: 'asc' }, { version: 'desc' }],
+      distinct: ['runId'],
+      select: { runId: true, content: true },
+    });
+    const deviations = accepted.flatMap(({ runId, content }) =>
+      ((content as unknown as SpecContent).epicDeviations ?? []).map((deviation) => ({ runId, ...deviation })),
+    );
+    const titles = new Map(rows.map(({ issueKey, issueTitle }) => [issueKey, issueTitle]));
+    const keys = plan
+      ? plan.stories.map(({ key }) => key)
+      : [...new Set(rows.map(({ issueKey }) => issueKey))].filter((key): key is string => !!key && key !== epicKey);
+    return {
+      key: epicKey,
+      planRun: plan ? { id: plan.run.id, version: plan.version } : null,
+      stories: keys.map((key) => {
+        const planned = plan?.stories.find((story) => story.key === key);
+        return {
+          key,
+          title: titles.get(key) ?? null,
+          dependsOn: planned?.dependsOn ?? [],
+          runs: runs.filter(({ issueKey }) => issueKey === key),
+          deviations: deviations
+            .filter(({ stories }) => stories.includes(key))
+            .map(({ runId, text }) => ({ runId, text })),
+        };
+      }),
+      otherRuns: runs.filter(({ id, issueKey }) => id !== plan?.run.id && (!issueKey || !keys.includes(issueKey))),
     };
   }
 
@@ -696,6 +776,7 @@ export class CloudAgentRunService {
       startedBy: run.startedBy,
       previousRunId: run.previousRunId,
       changeId: run.changeId,
+      epicKey: run.epicKey,
       runOwner: { userId: run.runOwnerId, email: emails.get(run.runOwnerId) ?? null },
       scopeQuestionsPolicy: run.scopeQuestionsPolicy,
       implementQuestionsPolicy: run.implementQuestionsPolicy,

@@ -2,6 +2,7 @@
 import type { CloudAgentRun, Prisma } from '../../generated/prisma/client.js';
 import { FAILURE_MESSAGES } from './failure-codes.js';
 import {
+  type JiraCommentOutcome,
   jiraOutcomeOf,
   queueStatusTransition,
   queueWaitingComment,
@@ -13,6 +14,7 @@ import {
   isTerminalRunStatus,
   QuestionState,
   type RunFailureCode,
+  RunPhase,
   RunStatus,
   RunTrigger,
   ServerEventType,
@@ -104,6 +106,34 @@ export async function markRunDone(
   events: NewRunEvent[],
 ): Promise<void> {
   await endRun(tx, run, RunStatus.Done, at, data, events);
+}
+
+/** A run with nothing to deliver ends through the same done comment and transition as a delivered one. */
+export async function endWithoutDelivery(
+  tx: Tx,
+  run: CloudAgentRun,
+  at: Date,
+  data: Record<string, unknown> = {},
+  events: NewRunEvent[] = [],
+): Promise<void> {
+  // Only a workflow that needs no issue gets here without one: there is no comment to wait for.
+  if (run.jiraIssueId === null) {
+    await markRunDone(tx, run, at, data, events);
+    return;
+  }
+  const done: JiraCommentOutcome = { state: 'pending', attempts: 0, nextAttemptAt: at.toISOString() };
+  await setRunStatus(
+    tx,
+    run,
+    RunStatus.Delivering,
+    at,
+    {
+      ...data,
+      phase: RunPhase.Delivery,
+      jiraOutcome: { ...jiraOutcomeOf(run), done } as unknown as Prisma.InputJsonObject,
+    },
+    events,
+  );
 }
 
 /**

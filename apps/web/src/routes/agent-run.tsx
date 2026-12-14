@@ -45,7 +45,7 @@ import { RunConsultants } from '@/features/agent-runs/RunConsultants';
 import { RunConversation } from '@/features/agent-runs/RunConversation';
 import { RunStatusStrip } from '@/features/agent-runs/RunStatusStrip';
 import { askForRunNotifications } from '@/features/agent-runs/RunNotifications';
-import { ArtifactCards, ChangeCard, StageRail } from '@/features/agent-runs/RunRail';
+import { ArtifactCards, ChangeCard, EpicCard, StageRail } from '@/features/agent-runs/RunRail';
 import type { AgentRun, AgentRunDetail } from '@/features/agent-runs/types';
 import { useStickToBottom } from '@/features/agent-runs/use-stick-to-bottom';
 import { hasAdminAccess } from '@/lib/roles';
@@ -412,6 +412,7 @@ function RunPage({
           />
           <ArtifactCards run={run} specs={proposals} activity={activity.data} onOpen={setDrawer} />
           <ChangeCard slug={slug} run={run} />
+          <EpicCard slug={slug} run={run} />
           {run.workflow.repositories === 'none' && <RunConsultants wsId={wsId} run={run} />}
           <RunDetails run={run} />
         </aside>

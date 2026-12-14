@@ -289,6 +289,12 @@ describe('resolveManifest', () => {
     ).toThrow('x: delivery "pull-request" needs repositories "write"');
   });
 
+  it('lets a workflow without delivery end on a phase a person accepts', () => {
+    const plan = { ...review, repositories: 'write', phases: [review.phases[0]] };
+    const [workflow] = resolveManifest(v2({ x: plan }), DEFAULT_PLUGIN).workflows;
+    expect(workflowShape(workflow!).phases).toEqual([{ id: 'review', gate: 'acceptance' }]);
+  });
+
   it.each([
     ['not JSON', '{version: 1'],
     ['an unknown key', '{"version":1,"phase":{}}'],
@@ -299,7 +305,10 @@ describe('resolveManifest', () => {
     ['an unknown phase', '{"version":1,"phases":{"delivery":{"model":"x"}}}'],
     ['an unsupported Jira access', '{"version":1,"tools":{"jira":["comment"]}}'],
     ['no workflows', v2({})],
-    ['a gated last phase', v2({ x: { ...review, phases: [review.phases[0]] } })],
+    [
+      'a gated last phase before pull requests',
+      v2({ x: { ...review, repositories: 'write', delivery: 'pull-request', phases: [review.phases[0]] } }),
+    ],
     ['an ungated phase before the last', v2({ x: { ...review, phases: [review.phases[1], review.phases[1]] } })],
     ['a repeated phase id', v2({ x: { ...review, phases: [review.phases[0], review.phases[0], review.phases[1]] } })],
     ['a phase named delivery', v2({ x: { ...review, phases: [{ ...review.phases[1], id: 'delivery' }] } })],

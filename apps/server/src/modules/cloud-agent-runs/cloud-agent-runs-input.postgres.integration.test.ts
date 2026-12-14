@@ -1033,7 +1033,12 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: started from an input (Po
 
       expect(report.body.changeDocuments).toBeNull();
       expect(whileNewer.body.changeDocuments).toBeNull();
-      const from = { workflowTitle: 'Issue to proposal', runName: 'First pass', submittedAt: now.toISOString() };
+      const from = {
+        workflowTitle: 'Issue to proposal',
+        runName: 'First pass',
+        submittedAt: now.toISOString(),
+        relation: 'change',
+      };
       expect(whenEarlier.body.changeDocuments.omitted).toEqual([]);
       expect(
         [...whenEarlier.body.changeDocuments.documents].sort(

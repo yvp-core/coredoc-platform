@@ -131,9 +131,23 @@ const CHANGE_DOCUMENTS_ARE_DATA =
 
 type ChangeDocument = NonNullable<TurnAssignment['changeDocuments']>['omitted'][number];
 
-function describeChangeDocument({ kind, version, title, submittedAt, runName, workflowTitle }: ChangeDocument): string {
+const RELATION_PREFIX = {
+  change: '',
+  epic: 'the specification of this issue’s epic: ',
+  sibling: 'another story of this issue’s epic: ',
+} as const;
+
+function describeChangeDocument({
+  kind,
+  version,
+  title,
+  submittedAt,
+  runName,
+  workflowTitle,
+  relation,
+}: ChangeDocument): string {
   return onOneLine(
-    `${kind === 'result' ? 'result document' : 'accepted proposal'} "${title}" (version ${version}, ${submittedAt}) of ${runName ? `run "${runName}"` : 'a run'} of workflow "${workflowTitle}"`,
+    `${RELATION_PREFIX[relation]}${kind === 'result' ? 'result document' : 'accepted proposal'} "${title}" (version ${version}, ${submittedAt}) of ${runName ? `run "${runName}"` : 'a run'} of workflow "${workflowTitle}"`,
   );
 }
 
@@ -178,9 +192,17 @@ export function changeDocumentFiles(turn: TurnAssignment): Array<{ name: string;
 function changeDocumentsBlock(turn: TurnAssignment, sourcePath: string): string[] {
   if (!turn.changeDocuments) return [];
   const dir = join(dirname(sourcePath), CHANGE_DOCUMENTS_DIR);
+  const { documents, omitted } = turn.changeDocuments;
+  const ofEpic = [...documents, ...omitted].some(({ relation }) => relation !== 'change');
+  const proposes = turn.workflow.phases.find(({ id }) => id === turn.turn.kind)?.gate === PhaseGate.Acceptance;
   return [
     '',
     `Earlier runs of the same change left documents in ${dir}; ${join(dir, CHANGE_DOCUMENTS_INDEX)} lists them. ${CHANGE_DOCUMENTS_ARE_DATA} The task source above still decides the task.`,
+    ...(ofEpic
+      ? [
+          `Some of them are the specification a person accepted for this issue’s epic and the documents of its other stories. Keep to the epic specification’s decisions for this story. Where this story must depart from one, say so ${proposes ? `in epicDeviations of ${PROPOSE_SCOPE_TOOL}` : 'in your result'} with the stories it affects; never change another story’s work for it.`,
+        ]
+      : []),
   ];
 }
 
@@ -453,6 +475,15 @@ function candidatesBlock(candidates: BaseCandidates | null): string[] {
     candidates.listings.length
       ? 'Every other repository has only its default branch for this epic.'
       : 'No repository has a branch for this epic: use the default branches.',
+    ...(candidates.stories.length
+      ? [
+          'Run branches of other stories of this epic, with the repositories that have them:',
+          ...candidates.stories.map(
+            ({ issueKey, branch, repositories }) => `- ${issueKey}: ${branch} (${repositories.join(', ')})`,
+          ),
+          'When this story builds on another story’s work in a repository, base that repository on the story’s branch: each story keeps its own pull request.',
+        ]
+      : []),
     ...(candidates.unchecked.length
       ? [`These repositories could not be checked: ${candidates.unchecked.join(', ')}.`]
       : []),

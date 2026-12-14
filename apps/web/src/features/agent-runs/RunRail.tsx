@@ -16,11 +16,11 @@ import { plural } from '@coredoc/core/browser/format';
 import { cn } from '@/lib/utils';
 
 import { durationText, jiraOutcomeLines, type RunStage } from './agent-run-page';
-import { runName, statusLabel, workflowLabels } from './agent-run-presentation';
+import { isTerminalStatus, runName, statusLabel, workflowLabels } from './agent-run-presentation';
 import { clockTime } from './agent-run-trace';
 import type { ActivityDrawer } from './RunActivityDrawers';
 import { SPEC_STATUS_LABELS } from './ScopeReview';
-import type { AgentRunActivity, AgentRunDetail, AgentRunSpec } from './types';
+import type { AgentRunActivity, AgentRunDetail, AgentRunEpicRun, AgentRunSpec } from './types';
 
 export function StageRail({
   stages,
@@ -191,6 +191,102 @@ export function ChangeCard({ slug, run }: { slug: string; run: AgentRunDetail })
           );
         })}
       </ul>
+    </section>
+  );
+}
+
+/** The epic of the run's issue: each story with its runs and their pull requests, and where to start the next one. */
+export function EpicCard({ slug, run }: { slug: string; run: AgentRunDetail }) {
+  const epic = run.epic;
+  if (!epic) return null;
+  const runLine = (other: AgentRunEpicRun) => {
+    const text = `${other.workflow.title} · ${statusLabel(other.status, undefined, other.workflow, other.failureCode)}`;
+    return (
+      <li key={other.id} className="min-w-0">
+        {other.id === run.id ? (
+          <span className="block truncate text-[12.5px] text-ink-3">This run · {text}</span>
+        ) : (
+          <Link
+            to="/w/$slug/agent-runs/$runId"
+            params={{ slug, runId: other.id }}
+            className="block truncate text-[12.5px] text-ink-2 hover:underline"
+          >
+            {text}
+          </Link>
+        )}
+        {other.pullRequests.map((pull) => (
+          <a
+            key={pull.url}
+            href={pull.url}
+            target="_blank"
+            rel="noreferrer"
+            className="block truncate text-[12px] text-ink-2 hover:underline"
+          >
+            {pull.repository} #{pull.number} · {pull.state}
+            {pull.stackedOn ? ` · on ${pull.stackedOn}` : ''}
+          </a>
+        ))}
+      </li>
+    );
+  };
+  return (
+    <section aria-label="Runs of this epic" className={INPUT_CARD}>
+      <h2 className="text-[11px] font-semibold uppercase tracking-[0.05em] text-ink-3">
+        Epic{' '}
+        <Link
+          to="/w/$slug/agent-runs"
+          params={{ slug }}
+          search={{ epic: epic.key }}
+          className="font-mono normal-case hover:underline"
+        >
+          {epic.key}
+        </Link>
+      </h2>
+      {epic.planRun && epic.planRun.id !== run.id && (
+        <Link
+          to="/w/$slug/agent-runs/$runId"
+          params={{ slug, runId: epic.planRun.id }}
+          search={{ spec: epic.planRun.version }}
+          className="block truncate text-[12.5px] text-ink-2 hover:underline"
+        >
+          Plan v{epic.planRun.version}
+        </Link>
+      )}
+      <ul className="mt-1 flex flex-col gap-2">
+        {epic.stories.map((story) => (
+          <li key={story.key} className="min-w-0">
+            <span className="block truncate text-[13.5px] font-semibold text-ink-1">
+              <span className="font-mono">{story.key}</span>
+              {story.title ? ` ${story.title}` : ''}
+            </span>
+            {story.dependsOn.length > 0 && (
+              <span className="block truncate text-[12px] text-ink-3">after {story.dependsOn.join(', ')}</span>
+            )}
+            <ul>{story.runs.map(runLine)}</ul>
+            {story.runs.every((other) => isTerminalStatus(other.status)) && (
+              <Link
+                to="/w/$slug/agent-runs"
+                params={{ slug }}
+                search={{ issue: story.key }}
+                className="block text-[12.5px] text-brand-text hover:underline"
+              >
+                Start a run
+              </Link>
+            )}
+            {story.deviations.map((deviation) => (
+              <p key={`${deviation.runId}-${deviation.text}`} className="text-[12px] text-ink-3">
+                Changed by another story’s run: {deviation.text}
+              </p>
+            ))}
+          </li>
+        ))}
+      </ul>
+      {epic.otherRuns.length > 0 && (
+        <>
+          <h3 className="mt-2 text-[12px] font-medium text-ink-3">Other runs of the epic</h3>
+          <ul>{epic.otherRuns.map(runLine)}</ul>
+        </>
+      )}
     </section>
   );
 }

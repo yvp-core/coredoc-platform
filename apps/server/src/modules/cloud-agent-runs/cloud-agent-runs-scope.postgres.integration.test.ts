@@ -7,10 +7,14 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
+  DeliveryKind,
   MAX_STATE_ARCHIVE_BYTES,
+  PhaseGate,
   type ProposeScopeRequest,
+  RepositoryMode,
   RUNNER_LEASE_HEADER,
   RUNNER_PROTOCOL_VERSION,
+  type WorkflowShape,
 } from '@coredoc/core/agent-runner';
 import { AuthService } from '../../auth/auth.service.js';
 import { STORAGE_CONFIG, configFromEnv } from '../../config/app-config.js';
@@ -30,6 +34,7 @@ import { CLOUD_AGENT_RUNS_CLOCK, cloudAgentRunsCoreProviders } from './cloud-age
 import {
   advertiseWorkflows,
   advertising,
+  DEFAULT_WORKFLOW,
   FakeGithubPulls,
   FakeJira,
   InMemoryArchiveStore,
@@ -43,7 +48,15 @@ const RUN = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6)}`;
 const ADMIN = { id: `${RUN}-admin`, email: 'admin@example.com' };
 const MEMBER = { id: `${RUN}-member`, email: 'member@example.com' };
 const OUTSIDER = { id: `${RUN}-outsider`, email: 'outsider@example.com' };
-const VERSIONS = advertising({ runner: '0.0.1-test', sdk: '0.3.285' });
+const PLAN: WorkflowShape = {
+  id: 'plan',
+  title: 'Epic plan',
+  repositories: RepositoryMode.Write,
+  delivery: DeliveryKind.None,
+  tools: { jira: [], google: [], intent: [] },
+  phases: [{ id: 'plan', gate: PhaseGate.Acceptance }],
+};
+const VERSIONS = advertising({ runner: '0.0.1-test', sdk: '0.3.285' }, [DEFAULT_WORKFLOW, PLAN]);
 
 const proposal = (overrides: Partial<ProposeScopeRequest> = {}): ProposeScopeRequest => ({
   title: 'Order exports',
@@ -167,7 +180,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: scope phase (PostgreSQL i
 
     // Scenarios leave runs open; the concurrency queue has its own suite.
     await setAgentRunsEnabled(prisma, workspaceId);
-    await advertiseWorkflows(prisma, workspaceId);
+    await advertiseWorkflows(prisma, workspaceId, [DEFAULT_WORKFLOW, PLAN]);
     await api()
       .put(`${runsBase()}/settings`)
       .set('Authorization', human(ADMIN))
@@ -282,6 +295,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: scope phase (PostgreSQL i
         { key: 'billing-api', cloneUrl: 'https://github.com/example-org/billing-api.git' },
         { key: 'orders-api', cloneUrl: 'https://github.com/example-org/orders-api.git' },
       ],
+      siblings: [],
     });
 
     const tokenRow = await prisma.serviceToken.findFirst({ where: { owningTurnId: turn.id } });
@@ -750,6 +764,168 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: scope phase (PostgreSQL i
       failureCode: code,
       failureReason: reason,
       currentTurn: null,
+    });
+  });
+
+  describe('an epic planned in one run and delivered story by story', () => {
+    const startOn = async (workflow: string, issueKey: string) =>
+      (await api().post(runsBase()).set('Authorization', human(MEMBER)).send({ workflow, issueKey }).expect(201))
+        .body as { id: string; branch: string };
+    const accept = (runId: string) =>
+      api().post(`${runsBase()}/${runId}/specs/1/accept`).set('Authorization', human(MEMBER)).expect(200);
+    const plan = (stories: ProposeScopeRequest['stories']) =>
+      proposal({ title: 'Export plan', specMarkdown: '# Plan\n\nInvoices are exported before refunds.\n', stories });
+
+    function epicOfTwo() {
+      const epic = newIssue('Shared decisions for exports.', { issueType: 'Epic' });
+      return {
+        epic,
+        first: newIssue('Export the invoices.', { parent: epic.key }),
+        second: newIssue('Export the refunds.', { parent: epic.key }),
+      };
+    }
+
+    it('a plan lists stories of its epic, without a cycle, on repositories it proposes; a story’s run lists none', async () => {
+      const { epic, first, second } = epicOfTwo();
+      const outside = newIssue();
+      await startOn('plan', epic.key);
+      const turn = await claimTurn();
+
+      for (const [stories, error] of [
+        [[{ key: outside.key }], /is not a story of this epic/],
+        [
+          [
+            { key: first.key, dependsOn: [second.key] },
+            { key: second.key, dependsOn: [first.key] },
+          ],
+          /cycle/,
+        ],
+        [[{ key: first.key, dependsOn: [outside.key] }], /not another listed story/],
+        [[{ key: first.key, repositories: ['billing-api'] }], /does not list/],
+      ] as const) {
+        const refused = await turnCall(turn, 'propose-scope', plan([...stories])).expect(200);
+        expect(refused.body.accepted).toBe(false);
+        expect(refused.body.errors.join('\n')).toMatch(error);
+      }
+      const listed = plan([{ key: first.key }, { key: second.key, dependsOn: [first.key] }]);
+      expect((await turnCall(turn, 'propose-scope', listed).expect(200)).body.accepted).toBe(true);
+
+      await startOn('default', first.key);
+      const story = await claimTurn();
+      const refused = await turnCall(story, 'propose-scope', plan([{ key: second.key }])).expect(200);
+      expect(refused.body.errors.join('\n')).toMatch(/Only a run on an epic lists stories/);
+    });
+
+    it('a story’s run reads the plan and what its sibling accepted, and may build on the sibling’s branch', async () => {
+      const { epic, first, second } = epicOfTwo();
+      const planRun = await startOn('plan', epic.key);
+      const planTurn = await claimTurn();
+      const stories = [
+        { key: first.key, repositories: ['orders-api'] },
+        { key: second.key, dependsOn: [first.key], repositories: ['orders-api'] },
+      ];
+      expect((await turnCall(planTurn, 'propose-scope', plan(stories)).expect(200)).body.accepted).toBe(true);
+      await complete(planTurn).expect(200);
+      await accept(planRun.id);
+
+      const firstRun = await startOn('default', first.key);
+      const firstScope = await claimTurn();
+      expect(firstScope.body.changeDocuments.documents).toEqual([
+        expect.objectContaining({
+          relation: 'epic',
+          title: 'Export plan',
+          markdown: expect.stringContaining('Invoices are exported before refunds.'),
+        }),
+      ]);
+      expect(firstScope.body.branchScan.siblings).toEqual([]);
+      const deviating = proposal({
+        epicDeviations: [{ stories: [second.key], text: 'Refunds reuse the invoice column set.' }],
+      });
+      expect((await turnCall(firstScope, 'propose-scope', deviating).expect(200)).body.accepted).toBe(true);
+      await complete(firstScope).expect(200);
+      await accept(firstRun.id);
+      const firstImplement = await claimTurn();
+      await turnCall(firstImplement, 'branches', { repository: 'orders-api' }).expect(200);
+      githubApi.branches.add(`example-org/orders-api:${firstRun.branch}`);
+
+      const secondRun = await startOn('default', second.key);
+      const secondScope = await claimTurn();
+      expect(secondScope.body.branchScan.siblings).toEqual([{ issueKey: first.key, branch: firstRun.branch }]);
+      const documents = secondScope.body.changeDocuments.documents as Array<{ relation: string; markdown: string }>;
+      expect(documents.map(({ relation }) => relation)).toEqual(['epic', 'sibling']);
+      expect(documents[1]!.markdown).toContain(`- ${second.key}: Refunds reuse the invoice column set.`);
+      const stacked = proposal({
+        repositories: [
+          { key: 'orders-api', reason: 'Builds on the invoices', changes: 'Refunds', baseBranch: firstRun.branch },
+        ],
+      });
+      expect((await turnCall(secondScope, 'propose-scope', stacked).expect(200)).body.accepted).toBe(true);
+
+      const elsewhere = epicOfTwo();
+      const foreignRun = await startOn('default', elsewhere.first.key);
+      const foreign = await claimTurn();
+      expect(foreign.body.changeDocuments).toBeNull();
+      expect(foreign.body.branchScan.siblings).toEqual([]);
+
+      // A re-run that has no branch yet does not hide the branch the story's earlier run pushed.
+      await turnCall(foreign, 'propose-scope', proposal()).expect(200);
+      await complete(foreign).expect(200);
+      await accept(foreignRun.id);
+      await turnCall(await claimTurn(), 'branches', { repository: 'orders-api' }).expect(200);
+      await api().post(`${runsBase()}/${foreignRun.id}/cancel`).set('Authorization', human(MEMBER)).expect(200);
+      const again = await api()
+        .post(`${runsBase()}/${foreignRun.id}/rerun`)
+        .set('Authorization', human(MEMBER))
+        .expect(201);
+      // The clock of this suite stands still: the re-run is made the newer one explicitly.
+      await prisma.cloudAgentRun.update({
+        where: { id: again.body.id },
+        data: { createdAt: new Date(now.getTime() + 1000) },
+      });
+      await claimTurn();
+      await startOn('default', elsewhere.second.key);
+      expect((await claimTurn()).body.branchScan.siblings).toEqual([
+        { issueKey: elsewhere.first.key, branch: foreignRun.branch },
+      ]);
+
+      await complete(secondScope).expect(200);
+      await accept(secondRun.id);
+      await prisma.cloudAgentRun.update({
+        where: { id: secondRun.id },
+        data: {
+          pullRequests: [
+            {
+              repository: 'orders-api',
+              number: 7,
+              url: 'https://github.com/example-org/orders-api/pull/7',
+              state: 'open',
+              draft: true,
+              created: true,
+              verifiedAt: now.toISOString(),
+            },
+          ],
+        },
+      });
+
+      expect((await detail(firstRun.id)).epic).toMatchObject({
+        key: epic.key,
+        planRun: { id: planRun.id, version: 1 },
+        stories: [
+          { key: first.key, dependsOn: [], runs: [{ id: firstRun.id, pullRequests: [] }], deviations: [] },
+          {
+            key: second.key,
+            dependsOn: [first.key],
+            runs: [{ id: secondRun.id, pullRequests: [{ number: 7, stackedOn: first.key }] }],
+            deviations: [{ runId: firstRun.id, text: 'Refunds reuse the invoice column set.' }],
+          },
+        ],
+        otherRuns: [],
+      });
+      const listed = await api().get(`${runsBase()}?epic=${epic.key}`).set('Authorization', human(MEMBER)).expect(200);
+      expect(listed.body.runs.map((run: { id: string; epicKey: string }) => `${run.epicKey} ${run.id}`).sort()).toEqual(
+        [secondRun.id, firstRun.id, planRun.id].map((id) => `${epic.key} ${id}`).sort(),
+      );
+      expect((await detail((await startRun()).id)).epic).toBeNull();
     });
   });
 

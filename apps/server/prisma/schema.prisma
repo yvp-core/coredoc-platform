@@ -1750,6 +1750,8 @@ model CloudAgentRun {
   /// Groups the runs of one piece of work: the runs of one issue, a re-run and its original, and
   /// every run of a change whose run attached an issue that had runs. A new change unless creation names one.
   changeId               String    @default(dbgenerated("gen_random_uuid()")) @map("change_id") @db.Uuid
+  /// The issue's epic, or its own key for an epic; written when a turn is assigned. Null without an epic or an issue.
+  epicKey                String?   @map("epic_key") @db.VarChar(64)
   /// The member the run acts as; removal is detected at runtime (`run_owner_removed`).
   runOwnerId             String    @map("run_owner_id") @db.VarChar(256)
   status                 String    @db.VarChar(32)
@@ -1818,6 +1820,7 @@ model CloudAgentRun {
   @@index([workspaceId, createdAt])
   @@index([workspaceId, jiraIssueId])
   @@index([workspaceId, changeId])
+  @@index([workspaceId, epicKey])
   @@map("cloud_agent_runs")
 }
 
