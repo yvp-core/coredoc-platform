@@ -778,11 +778,19 @@ describe('answering a waiting question', () => {
     fireEvent.click(within(tile('r-two', 0)).getByRole('button', { name: 'Return to the team' }));
     // Nothing is sent until the consultant confirms; the comment is optional.
     expect(posts).toEqual([]);
+    // Focus follows the panel: into the comment when it opens, back to the button when it is cancelled.
+    expect(within(tile('r-two', 0)).getByLabelText('Comment for the team (optional)')).toHaveFocus();
+    fireEvent.click(within(tile('r-two', 0)).getByRole('button', { name: 'Cancel' }));
+    expect(within(tile('r-two', 0)).getByRole('button', { name: 'Return to the team' })).toHaveFocus();
+    fireEvent.click(within(tile('r-two', 0)).getByRole('button', { name: 'Return to the team' }));
     fireEvent.change(within(tile('r-two', 0)).getByLabelText('Comment for the team (optional)'), {
       target: { value: 'Legal must decide this.' },
     });
     fireEvent.click(within(tile('r-two', 0)).getByRole('button', { name: 'Return the question' }));
     await waitFor(() => expect(tile('r-two', 0)).toBeNull());
+    // The tile is gone with the focused button: the run says so and takes the focus.
+    expect(screen.getByText('“Channels” was returned to the team.')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
     expect(posts.at(-1)!.body).toEqual({ note: 'Legal must decide this.' });
     expect(posts.at(-1)!.path).toBe(`/api/v1/workspaces/ws1/consultant-runs/${RUN_A}/questions/r-two/return/0`);
     // The consultant's own act is not reported as the team's.

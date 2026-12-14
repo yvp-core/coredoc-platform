@@ -315,6 +315,7 @@ function QuestionTile({
   // Null until Return is chosen; then the optional comment for the team.
   const [returnNote, setReturnNote] = useState<string | null>(null);
   const returnNoteId = `${ids}-return-note`;
+  const returnButton = useRef<HTMLButtonElement>(null);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -439,6 +440,7 @@ function QuestionTile({
                         </label>
                         <Textarea
                           id={returnNoteId}
+                          autoFocus
                           rows={2}
                           maxLength={2000}
                           value={returnNote}
@@ -453,7 +455,11 @@ function QuestionTile({
                             size="sm"
                             disabled={saving}
                             className="min-h-11 sm:min-h-7"
-                            onClick={() => setReturnNote(null)}
+                            onClick={() => {
+                              setReturnNote(null);
+                              // Cancel unmounts with the panel: back to the button that opened it.
+                              returnButton.current?.focus();
+                            }}
                           >
                             Cancel
                           </Button>
@@ -502,6 +508,7 @@ function QuestionTile({
                           <Button
                             type="button"
                             variant="outline"
+                            ref={returnButton}
                             disabled={saving}
                             className="min-h-11 sm:min-h-8"
                             onClick={() => setReturnNote('')}
@@ -575,11 +582,14 @@ export function QuestionRecord({
   wsId,
   runId,
   pageStore,
+  onReturned,
 }: {
   record: ConsultantQuestionRecord;
   wsId: string;
   runId: string;
   pageStore: PageStore;
+  /** A question of this record went back to the team; its tile is gone, so the run view says so. */
+  onReturned: (header: string) => void;
 }) {
   const queryClient = useQueryClient();
   const questionsKey = consultantRunQuestionsQueryOptions(wsId, runId).queryKey;
@@ -749,6 +759,8 @@ export function QuestionRecord({
       // Dropped before the record changes, so the run view does not report it as taken back by the team.
       setDraft(index, EMPTY_DRAFT);
       queryClient.setQueryData(questionsKey, data);
+      const header = record.questions.find((q) => q.index === index)?.header;
+      if (header) onReturned(header);
     },
     onError: (error, { index }) => {
       const reason = error instanceof ApiError ? error.message : 'the connection failed. Try again.';
