@@ -16,16 +16,16 @@ describe('role gates', () => {
     expect(hasAdminAccess('member')).toBe(false);
   });
 
-  it('opens the consultant view to consultants and to admins previewing it, never to members', () => {
+  it('opens the consultant view to consultants and to admins and product previewing it, never to members', () => {
     expect(isConsultant('consultant')).toBe(true);
     expect(canOpenConsultantView('consultant')).toBe(true);
     expect(hasAdminAccess('consultant')).toBe(false);
     expect(hasIntentAccess('consultant')).toBe(false);
-    for (const role of ['admin', 'owner']) {
+    for (const role of ['admin', 'owner', 'product']) {
       expect(isConsultant(role)).toBe(false);
       expect(canOpenConsultantView(role)).toBe(true);
     }
-    for (const role of ['member', 'product', 'support']) {
+    for (const role of ['member', 'support']) {
       expect(canOpenConsultantView(role)).toBe(false);
     }
   });

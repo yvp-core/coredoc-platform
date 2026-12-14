@@ -23,7 +23,12 @@ export function isConsultant(role: string): boolean {
   return role === 'consultant';
 }
 
-/** Consultants, and admins or owners previewing what consultants see. */
+/** Who previews what consultants see: admins, owners and `product`, as the server's `consultant-runs.read`. */
+export function canPreviewConsultantView(role: string): boolean {
+  return hasAdminAccess(role) || role === 'product';
+}
+
+/** Consultants, and the team roles previewing what consultants see. */
 export function canOpenConsultantView(role: string): boolean {
-  return isConsultant(role) || hasAdminAccess(role);
+  return isConsultant(role) || canPreviewConsultantView(role);
 }

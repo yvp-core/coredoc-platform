@@ -205,7 +205,7 @@ export interface AgentRunQuestion {
   phase: TurnKind;
   state: 'open' | 'answered' | 'auto_answered' | 'cancelled';
   /** `audience` says who answers each question; absent from servers that predate it. */
-  questions: Array<AskedQuestion & { audience?: 'consultant' | 'team' }>;
+  questions: Array<AskedQuestion & { audience?: 'consultant' | 'team'; returnNote?: string }>;
   answers: QuestionAnswer[] | null;
   /** Saved answers one per question, null where none; null when nothing is saved. Absent on older servers. */
   slots?: (AgentRunAnswerSlot | null)[] | null;

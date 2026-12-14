@@ -214,6 +214,19 @@ export const SaveAnswerSchema = AnswerSchema.extend({
 });
 export type SaveAnswerInput = z.output<typeof SaveAnswerSchema>;
 
+/** A consultant's return of a question to the team, with an optional comment for the team. */
+export const ReturnQuestionSchema = z
+  .object({
+    note: z
+      .string({ error: 'note must be a string' })
+      .trim()
+      .max(2_000, { error: 'note must be at most 2000 characters' })
+      .optional()
+      .transform((value) => value || undefined),
+  })
+  .strict();
+export type ReturnQuestionInput = z.output<typeof ReturnQuestionSchema>;
+
 /** Hands a question to the consultant, or takes it back with null. */
 export const SetAudienceSchema = z
   .object({

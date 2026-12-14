@@ -363,6 +363,9 @@ function ClarificationCard({
                 <IntentMarkdown inline noRemote text={question.question} />
               </div>
             );
+            const returnLine = question.returnNote && (
+              <p className="text-[13px] text-ink-2">The consultant returned this question: {question.returnNote}</p>
+            );
             const noticeLine = notice && (
               <p role="alert" className="text-[13px] text-danger-text">
                 {notice}
@@ -380,6 +383,7 @@ function ClarificationCard({
                   className={`flex flex-col gap-1.5 ${QUESTION_BLOCK}`}
                 >
                   {header}
+                  {returnLine}
                   <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-ink-1">
                     <span>
                       <span className="text-ink-3">Saved answer: </span>
@@ -472,6 +476,7 @@ function ClarificationCard({
                     });
                   }}
                 >
+                  {returnLine}
                   <QuestionFields
                     question={question}
                     draft={draft}

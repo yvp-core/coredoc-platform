@@ -27,6 +27,7 @@ import {
   QuestionKind,
   QuestionState,
 } from './run-states.js';
+import type { Tx } from './run-store.js';
 import { lockRun } from './run-transitions.js';
 import { usesRepositories, workflowOf } from './run-workflow.js';
 
@@ -184,6 +185,56 @@ export class CloudAgentRunConsultantService {
     viewer: ConsultantViewer,
     { final, ...answer }: SaveAnswerInput,
   ) {
+    const visible = await this.visibleRecord(workspaceId, runId, requestId, viewer);
+    // The consultant answers in the labels it was shown; the agent and the checks use the stored ones.
+    // Questions never change once asked, so the mapping read here holds under the lock too.
+    const asked = projectQuestion(visible).questions[index];
+    const stored = asked
+      ? {
+          ...answer,
+          labels: answer.labels.map((label) => consultantOptions(requestId, index, asked).toStored.get(label) ?? label),
+        }
+      : answer;
+    try {
+      await this.answers.saveAnswer(workspaceId, runId, requestId, index, viewer.id, stored, final, {
+        kind: QuestionKind.Clarification,
+        audience: QuestionAudience.Consultant,
+        reachable: this.reachable(workspaceId, runId, viewer),
+      });
+    } catch (error) {
+      throw (await this.closedWithoutAnswer(error, workspaceId, requestId)) ?? error;
+    }
+    return this.questions(workspaceId, viewer, runId);
+  }
+
+  /**
+   * Returns one of the consultant's questions to the team, which then answers it: what the team's
+   * taking it back does, asked by the consultant, with an optional comment the team sees on the
+   * question. A question with a saved answer stays where it is.
+   */
+  async returnQuestion(
+    workspaceId: string,
+    runId: string,
+    requestId: string,
+    index: number,
+    viewer: ConsultantViewer,
+    note?: string,
+  ) {
+    await this.visibleRecord(workspaceId, runId, requestId, viewer);
+    try {
+      await this.answers.setAudience(workspaceId, runId, requestId, index, null, {
+        audience: QuestionAudience.Consultant,
+        reachable: this.reachable(workspaceId, runId, viewer),
+        note,
+      });
+    } catch (error) {
+      throw (await this.closedWithoutAnswer(error, workspaceId, requestId)) ?? error;
+    }
+    return this.questions(workspaceId, viewer, runId);
+  }
+
+  /** The record of a write, as the viewer may see it; a run or record out of its sight is missing. */
+  private async visibleRecord(workspaceId: string, runId: string, requestId: string, viewer: ConsultantViewer) {
     const runs = await this.visibleRuns(workspaceId, viewer);
     const [visibleRun, visible] = await Promise.all([
       this.prisma.cloudAgentRun.findFirst({
@@ -198,32 +249,18 @@ export class CloudAgentRunConsultantService {
     if (!visible) {
       throw cloudAgentRunError(CloudAgentRunErrorCode.QuestionNotFound, 'Question not found', HttpStatus.NOT_FOUND);
     }
-    // The consultant answers in the labels it was shown; the agent and the checks use the stored ones.
-    // Questions never change once asked, so the mapping read here holds under the lock too.
-    const asked = projectQuestion(visible).questions[index];
-    const stored = asked
-      ? {
-          ...answer,
-          labels: answer.labels.map((label) => consultantOptions(requestId, index, asked).toStored.get(label) ?? label),
-        }
-      : answer;
-    try {
-      await this.answers.saveAnswer(workspaceId, runId, requestId, index, viewer.id, stored, final, {
-        kind: QuestionKind.Clarification,
-        audience: QuestionAudience.Consultant,
-        // Again under the run lock, which unassign also takes: an unassign that came first is honoured.
-        reachable: async (tx) => {
-          const ids = await visibleRunIds(tx, workspaceId, viewer);
-          return ids === null || ids.includes(runId);
-        },
-      });
-    } catch (error) {
-      throw (await this.closedWithoutAnswer(error, workspaceId, requestId)) ?? error;
-    }
-    return this.questions(workspaceId, viewer, runId);
+    return visible;
   }
 
-  /** Every run for a workspace manager; only the runs it is assigned to for a consultant. */
+  /** Asked again under the run lock, which unassign also takes: an unassign that came first is honoured. */
+  private reachable(workspaceId: string, runId: string, viewer: ConsultantViewer) {
+    return async (tx: Tx) => {
+      const ids = await visibleRunIds(tx, workspaceId, viewer);
+      return ids === null || ids.includes(runId);
+    };
+  }
+
+  /** Every run for a team member previewing; only the runs it is assigned to for a consultant. */
   private async visibleRuns(workspaceId: string, viewer: ConsultantViewer): Promise<Prisma.CloudAgentRunWhereInput> {
     const ids = await visibleRunIds(this.prisma, workspaceId, viewer);
     return ids === null ? {} : { id: { in: ids } };

@@ -19,7 +19,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { QuestionRecord, When } from '@/features/consultant/QuestionRecord';
 import { type PageStore, createPageStore } from '@/features/consultant/page-store';
-import { hasAdminAccess } from '@/lib/roles';
+import { canPreviewConsultantView } from '@/lib/roles';
 
 import { findWorkspace, useLogout } from './workspace';
 
@@ -157,6 +157,12 @@ function RunView({ data, wsId, pageStore }: { data: ConsultantRunQuestions; wsId
 
   // A question the team takes back leaves the consultant's view. If something was typed in it, say so.
   const [takenBack, setTakenBack] = useState<string[]>([]);
+  // The returned question's tile is gone with the focused button: say it went, and put focus on the heading.
+  const [returned, setReturned] = useState<string[]>([]);
+  const onReturned = (header: string) => {
+    setReturned((all) => [...all, header]);
+    heading.current?.focus();
+  };
   const visible = new Map(
     data.records
       .filter((record) => record.state === 'open')
@@ -170,6 +176,7 @@ function RunView({ data, wsId, pageStore }: { data: ConsultantRunQuestions; wsId
     visibleBefore.current = { runId, visible };
     if (before.runId !== runId) {
       setTakenBack([]);
+      setReturned([]);
       return;
     }
     const stillOpenOrResolved = new Set(
@@ -231,6 +238,12 @@ function RunView({ data, wsId, pageStore }: { data: ConsultantRunQuestions; wsId
             <p className="mt-1.5 text-[13.5px] font-medium text-ink-2">No open questions</p>
           ))}
         <div aria-live="polite" className="mt-1.5 empty:mt-0">
+          {returned.map((header, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: a plain list of messages, appended only.
+            <p key={i} className="text-[13px] text-ink-2">
+              “{header}” was returned to the team.
+            </p>
+          ))}
           {takenBack.length > 0 && (
             <div className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg bg-warn-wash px-3 py-2 text-[13px] text-warn-text">
               <ul className="flex min-w-0 flex-1 flex-col gap-1">
@@ -264,6 +277,7 @@ function RunView({ data, wsId, pageStore }: { data: ConsultantRunQuestions; wsId
             wsId={wsId}
             runId={data.run.id}
             pageStore={pageStore}
+            onReturned={onReturned}
           />
         ))
       )}
@@ -326,7 +340,7 @@ function ConsultantLayout({ workspace, email }: { workspace: Workspace; email: s
         </button>
       </header>
 
-      {hasAdminAccess(workspace.role) && (
+      {canPreviewConsultantView(workspace.role) && (
         <div
           role="note"
           className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-border bg-blue-wash px-4 py-2.5 text-[13px] text-blue"
