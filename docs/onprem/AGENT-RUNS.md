@@ -557,6 +557,8 @@ requests.
   newest accepted plan of its epic and the latest accepted proposal and result
   document of each other story's newest run that has one. The plan comes first under the
   caps above. The prompt tells the agent to keep to the plan's decisions.
+  An epic without an accepted plan gives its stories none of this, and no
+  branch of another story either: their runs are as they were before plans.
 - Where a story must depart from the plan, its proposal says so in
   `epicDeviations` of `propose_scope`, with the stories that affects. The
   reviewer sees the departures before accepting, later runs of the epic read

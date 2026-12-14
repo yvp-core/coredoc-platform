@@ -883,12 +883,37 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: scope phase (PostgreSQL i
         data: { createdAt: new Date(now.getTime() + 1000) },
       });
       await claimTurn();
-      await startOn('default', elsewhere.second.key);
+      const unplannedRun = await startOn('default', elsewhere.second.key);
+      const unplanned = await claimTurn();
+      // Nobody planned this epic: its stories share neither documents nor branches.
+      expect(unplanned.body.changeDocuments).toBeNull();
+      expect(unplanned.body.branchScan.siblings).toEqual([]);
+      await turnCall(unplanned, 'propose-scope', proposal()).expect(200);
+      await complete(unplanned).expect(200);
+
+      await startOn('plan', elsewhere.epic.key);
+      const laterPlan = await claimTurn();
+      const both = [elsewhere.first, elsewhere.second].map(({ key }) => ({ key, repositories: ['orders-api'] }));
+      await turnCall(laterPlan, 'propose-scope', plan(both)).expect(200);
+      await complete(laterPlan).expect(200);
+      await api()
+        .post(
+          `${runsBase()}/${(await prisma.cloudAgentRun.findFirstOrThrow({ where: { issueKey: elsewhere.epic.key } })).id}/specs/1/accept`,
+        )
+        .set('Authorization', human(MEMBER))
+        .expect(200);
+      await api()
+        .post(`${runsBase()}/${unplannedRun.id}/specs/1/request-changes`)
+        .set('Authorization', human(MEMBER))
+        .send({ text: 'Follow the plan.' })
+        .expect(200);
       const afterRerun = await claimTurn();
       expect(afterRerun.body.branchScan.siblings).toEqual([
         { issueKey: elsewhere.first.key, branch: foreignRun.branch },
       ]);
-      expect(afterRerun.body.changeDocuments.documents).toEqual([expect.objectContaining({ relation: 'sibling' })]);
+      expect(
+        (afterRerun.body.changeDocuments.documents as Array<{ relation: string }>).map(({ relation }) => relation),
+      ).toEqual(['epic', 'sibling']);
 
       await complete(secondScope).expect(200);
       await accept(secondRun.id);

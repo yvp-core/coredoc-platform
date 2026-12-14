@@ -731,7 +731,8 @@ export class CloudAgentRunScopeService {
     const ofStory = isStoryOfEpic(run);
     const epic = ofStory ? await this.epicSpecification(run.workspaceId, run.epicKey!) : null;
     if (epic) runs.push({ ...epic.run, relation: 'epic' });
-    if (ofStory) for (const sibling of await this.siblingRuns(run)) runs.push({ ...sibling, relation: 'sibling' });
+    // Without an accepted plan the stories of an epic share nothing: their runs stay as they were before plans.
+    if (epic) for (const sibling of await this.siblingRuns(run)) runs.push({ ...sibling, relation: 'sibling' });
     if (runs.length === 0) return null;
     const rows = await this.prisma.cloudAgentRunSpecVersion.findMany({
       where: {
@@ -833,7 +834,7 @@ export class CloudAgentRunScopeService {
 
   /** Scope turns of a story's run: the run branches the epic's other stories created, as bases to build on. */
   async siblingBranches(run: CloudAgentRun): Promise<Array<{ issueKey: string; branch: string }>> {
-    if (!isStoryOfEpic(run)) return [];
+    if (!isStoryOfEpic(run) || !(await this.epicSpecification(run.workspaceId, run.epicKey!))) return [];
     return (await this.siblingRuns(run, true)).map(({ issueKey, branch }) => ({ issueKey: issueKey!, branch }));
   }
 
