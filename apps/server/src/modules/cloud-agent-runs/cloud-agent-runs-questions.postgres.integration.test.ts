@@ -695,7 +695,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
 
       await sweep.tick();
       expect(slack.sent).toEqual([]);
-      expect((await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: unowned.id } })).slackWaiting).toBeNull();
+      expect((await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: unowned.id } })).slackNotice).toBeNull();
     });
 
     it.each([
@@ -726,7 +726,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
           where: { id: second.run.id },
           data: {
             waitingSince: new Date(now.getTime() + 1000),
-            slackWaiting: { state: 'pending', attempts: 0, nextAttemptAt: now.toISOString() },
+            slackNotice: { state: 'pending', attempts: 0, nextAttemptAt: now.toISOString() },
           },
         });
       };
@@ -735,6 +735,20 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       expect(slack.sent).toHaveLength(1);
       await sweep.tick();
       expect(slack.sent).toHaveLength(2);
+    });
+
+    it('tells that the run ended, with the pull requests recorded for it', async () => {
+      const { run } = await parkQuestion();
+      await sweep.tick();
+      const url = 'https://github.com/acme/api/pull/7';
+      await prisma.cloudAgentRun.update({ where: { id: run.id }, data: { pullRequests: [{ url }] } });
+      now = new Date(now.getTime() + 7 * DAY + HOUR);
+      await sweep.tick();
+      await sweep.tick();
+
+      expect(slack.sent).toHaveLength(2);
+      expect(slack.sent[1].text).toMatch(/has failed: /);
+      expect(slack.sent[1].text).toContain(`/agent-runs/${run.id}\nPull request: ${url}`);
     });
 
     it('is retried while Slack cannot be reached, and given up after five attempts', async () => {

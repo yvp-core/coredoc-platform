@@ -680,9 +680,11 @@ on the new image (§3.2).
 ### 3.4 Slack messages
 
 With `SLACK_BOT_TOKEN` and `SLACK_WORKSPACE_ID` set on the server, the member who started a run
-of that workspace gets a Slack direct message each time it waits for them: for answers to its questions, or for its proposal to be
-accepted or sent back. The message is a fixed sentence, the issue key and the link to the run;
-nothing the agent wrote goes to Slack. Without the variables nothing is sent; with only one of
+of that workspace gets a Slack direct message each time it waits for them (for answers to its
+questions, or for its proposal to be accepted or sent back) and when it is done or has failed.
+The message is a fixed sentence, the issue key and the link to the run; for a run that ended,
+also the links of the pull requests the server recorded for it. Nothing the agent wrote goes to
+Slack. A cancelled run sends no message. Without the variables nothing is sent; with only one of
 them the server does not start.
 
 - Create a Slack app in your workspace with the bot scopes `users:read`, `users:read.email` and
@@ -691,6 +693,8 @@ them the server does not start.
   that email, or refuses the token or a scope, the run gets a warning that the message was not
   sent and keeps waiting.
 - A run a Jira label or status started has no starter and sends no Slack message.
+- A message nobody tried to send for a day is dropped, so setting the variables later does not
+  message members about runs that waited or ended long before.
 - `SLACK_WORKSPACE_ID` is the id of the one Coredoc workspace whose runs send messages; runs of
   other workspaces on the same server send none. Changing either variable needs a server restart.
 - The server needs egress to `slack.com`.
