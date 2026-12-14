@@ -1,7 +1,7 @@
 /**
  * Consultants assigned to a run: `access_bindings` rows with role `consultant` on the
  * `agent_run` resource (resourceId = run id). A consultant sees only the runs it is bound to;
- * workspace managers see every run (auth/iam.ts).
+ * the team roles admitted to the consultant view (auth/iam.ts) see every run.
  */
 import { roleAllows } from '../../auth/iam.js';
 import type { Tx } from './run-store.js';
@@ -23,7 +23,8 @@ export async function visibleRunIds(
   workspaceId: string,
   viewer: ConsultantViewer,
 ): Promise<string[] | null> {
-  if (roleAllows(viewer.role, 'workspace.manage')) return null;
+  // A team member the consultant routes admitted, previewing; a consultant reads nothing of the workspace.
+  if (roleAllows(viewer.role, 'workspace.read')) return null;
   const bindings = await prisma.accessBinding.findMany({
     where: { workspaceId, userId: viewer.id, resourceType: RUN_RESOURCE, role: CONSULTANT_ROLE },
     select: { resourceId: true },

@@ -76,3 +76,17 @@ export function saveConsultantAnswer(params: {
     },
   );
 }
+
+/** Returns one unanswered question to the team, with an optional comment; it leaves the consultant's records. */
+export function returnConsultantQuestion(params: {
+  wsId: string;
+  runId: string;
+  requestId: string;
+  index: number;
+  note: string;
+}): Promise<ConsultantRunQuestions> {
+  return request<ConsultantRunQuestions>(
+    `${base(params.wsId)}/${params.runId}/questions/${params.requestId}/return/${params.index}`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: params.note }) },
+  );
+}

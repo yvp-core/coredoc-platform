@@ -200,6 +200,27 @@ beforeEach(() => {
         const { openQuestions: _o, unansweredQuestions: _u, ...run } = listPages[0]!.runs.find((r) => r.id === runId)!;
         return json({ run, records: served(records[runId!]) });
       }
+      const returnPath = path.match(
+        /^\/api\/v1\/workspaces\/ws1\/consultant-runs\/([^/]+)\/questions\/([^/]+)\/return\/(\d+)$/,
+      );
+      if (init?.method === 'POST' && returnPath) {
+        const [, runId, requestId, index] = returnPath;
+        posts.push({ path, body: JSON.parse(String(init.body)) as unknown });
+        // The question goes to the team: it leaves the record, the others keep their indexes.
+        records[runId!] = served(records[runId!]).map((record) => {
+          if (record.requestId !== requestId) return record;
+          const kept = (_: unknown, position: number) => record.questions[position]!.index !== Number(index);
+          const answers = (record as { answers?: unknown[] | null }).answers;
+          return {
+            ...record,
+            questions: record.questions.filter(kept),
+            answers: answers?.filter(kept) ?? null,
+            otherOpen: record.otherOpen + 1,
+          };
+        });
+        const { openQuestions: _o, unansweredQuestions: _u, ...run } = listPages[0]!.runs.find((r) => r.id === runId)!;
+        return json({ run, records: served(records[runId!]) });
+      }
       if (init?.method === 'POST' && path === '/api/v1/auth/web/logout') return json({});
       if (path === '/api/v1/me') {
         return json({
@@ -749,6 +770,26 @@ describe('answering a waiting question', () => {
     expect(posts.at(-1)!.path).toBe(savePath('r-two', 1));
   });
 
+  it('returns an unanswered question to the team, and offers that for no saved one', async () => {
+    records[RUN_A] = [{ ...TWO_QUESTIONS, answers: [null, { labels: ['Daily'] }] }];
+    await openRun();
+    expect(within(tile('r-two', 1)).queryByRole('button', { name: 'Return to the team' })).toBeNull();
+    fireEvent.click(within(tile('r-two', 0)).getByRole('checkbox', { name: 'Email' }));
+    fireEvent.click(within(tile('r-two', 0)).getByRole('button', { name: 'Return to the team' }));
+    // Nothing is sent until the consultant confirms; the comment is optional.
+    expect(posts).toEqual([]);
+    fireEvent.change(within(tile('r-two', 0)).getByLabelText('Comment for the team (optional)'), {
+      target: { value: 'Legal must decide this.' },
+    });
+    fireEvent.click(within(tile('r-two', 0)).getByRole('button', { name: 'Return the question' }));
+    await waitFor(() => expect(tile('r-two', 0)).toBeNull());
+    expect(posts.at(-1)!.body).toEqual({ note: 'Legal must decide this.' });
+    expect(posts.at(-1)!.path).toBe(`/api/v1/workspaces/ws1/consultant-runs/${RUN_A}/questions/r-two/return/0`);
+    // The consultant's own act is not reported as the team's.
+    expect(screen.queryByText(/The team took back/)).toBeNull();
+    expect(tile('r-two', 1)).toHaveAttribute('aria-label', 'Saved: Timing');
+  });
+
   it('keeps the saved answer when a change is cancelled', async () => {
     records[RUN_A] = [{ ...TWO_QUESTIONS, answers: [{ labels: ['Chat'] }, null] }];
     await openRun();
@@ -1056,13 +1097,15 @@ describe('consultant page without the product name', () => {
 });
 
 describe('consultant view entry point', () => {
-  it('shows the Consultant view button to an admin on the agent runs page, not to a member', async () => {
+  it('shows the Consultant view button to an admin and to product on the agent runs page, not to a member', async () => {
     otherReadsAllowed = true;
-    role = 'admin';
-    mount('/w/acme/agent-runs');
-    expect(await screen.findByRole('link', { name: 'Consultant view' })).toHaveAttribute('href', '/consultant/acme');
+    for (const previewer of ['admin', 'product']) {
+      role = previewer;
+      mount('/w/acme/agent-runs');
+      expect(await screen.findByRole('link', { name: 'Consultant view' })).toHaveAttribute('href', '/consultant/acme');
+      cleanup();
+    }
 
-    cleanup();
     role = 'member';
     mount('/w/acme/agent-runs');
     await screen.findByRole('heading', { level: 1, name: 'Agent runs' });

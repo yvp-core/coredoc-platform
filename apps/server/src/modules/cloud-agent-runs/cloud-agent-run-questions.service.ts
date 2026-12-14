@@ -30,8 +30,11 @@ import { isFinalPhase, usesRepositories } from './run-workflow.js';
 export const ASSUME_ANSWER =
   'No one is available to answer. Choose the option you judge best, continue, and list this decision in the assumptions of your next propose_scope or submit_result call.';
 
-/** A stored question: as the agent asked it, plus `audience` when it is the consultant's. */
-type StoredQuestion = AskedQuestion & { audience?: QuestionAudience.Consultant };
+/**
+ * A stored question: as the agent asked it, plus `audience` when it is the consultant's, or
+ * `returnNote` when the consultant returned it to the team with a comment.
+ */
+type StoredQuestion = AskedQuestion & { audience?: QuestionAudience.Consultant; returnNote?: string };
 
 /** The questions of a record as stored: the text as the agent asked it, tags and markers kept. */
 export const asQuestions = (row: CloudAgentRunQuestion) => row.questions as unknown as StoredQuestion[];
@@ -409,7 +412,9 @@ export class CloudAgentRunQuestionService {
 
   /**
    * Hands an unsaved question of an open clarification to the consultant, or takes it back
-   * (`audience` null). A question with a saved answer keeps its audience.
+   * (`audience` null). A question with a saved answer keeps its audience. With `scope.audience`
+   * the caller is the consultant: only a question that is the consultant's now is found, and
+   * `scope.note` is its comment for the team, kept until the question changes hands again.
    */
   async setAudience(
     workspaceId: string,
@@ -417,9 +422,17 @@ export class CloudAgentRunQuestionService {
     requestId: string,
     index: number,
     audience: QuestionAudience.Consultant | null,
+    scope: { audience?: QuestionAudience.Consultant; reachable?: (tx: Tx) => Promise<boolean>; note?: string } = {},
   ) {
     await this.prisma.$transaction(async (tx) => {
-      const { run, row } = await openQuestion(tx, workspaceId, runId, requestId, QuestionKind.Clarification);
+      const { run, row } = await openQuestion(
+        tx,
+        workspaceId,
+        runId,
+        requestId,
+        QuestionKind.Clarification,
+        scope.reachable,
+      );
       if (usesRepositories(run)) {
         throw cloudAgentRunError(
           CloudAgentRunErrorCode.RunUsesRepositories,
@@ -428,6 +441,7 @@ export class CloudAgentRunQuestionService {
       }
       const questions = asQuestions(row);
       const question = questions[index];
+      if (scope.audience && question?.audience !== scope.audience) throw questionNotFound();
       if (!question) {
         throw new BadRequestException(`index must be between 0 and ${questions.length - 1}`);
       }
@@ -437,8 +451,8 @@ export class CloudAgentRunQuestionService {
           'This question already has a saved answer; its audience cannot change.',
         );
       }
-      const { audience: _previous, ...asked } = question;
-      questions[index] = audience ? { ...asked, audience } : asked;
+      const { audience: _previous, returnNote: _note, ...asked } = question;
+      questions[index] = audience ? { ...asked, audience } : scope.note ? { ...asked, returnNote: scope.note } : asked;
       await tx.cloudAgentRunQuestion.update({
         where: { id: row.id },
         data: { questions: questions as unknown as Prisma.InputJsonArray },

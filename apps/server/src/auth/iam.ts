@@ -25,8 +25,8 @@ export const ROLE_ACTIONS: Record<string, readonly Action[]> = {
   owner: [...READ, 'workspace.manage', 'workspace.own', 'consultant-runs.read'],
   admin: [...READ, 'workspace.manage', 'consultant-runs.read'],
   member: READ,
-  // Same actions as member: the role differs only in what the intent UI offers it.
-  product: READ,
+  // A member whom the intent UI offers more, and who previews the consultant view like a manager.
+  product: [...READ, 'consultant-runs.read'],
   // Reads product knowledge (intent) but no code: neither the graph nor source.
   // A binding with another role on a repo still opens that repo to the person.
   support: ['workspace.read', 'intent.read'],

@@ -46,10 +46,11 @@ describe('can', () => {
     expect(can([onWorkspace('consultant')], 'graph.read', open)).toBe(false);
   });
 
-  it('gives the consultant runs action to owner and admin only among the other roles', () => {
+  it('gives the consultant runs action to owner, admin and product only among the other roles', () => {
     expect(roleAllows('owner', 'consultant-runs.read')).toBe(true);
     expect(roleAllows('admin', 'consultant-runs.read')).toBe(true);
-    for (const role of ['member', 'product', 'support']) {
+    expect(roleAllows('product', 'consultant-runs.read')).toBe(true);
+    for (const role of ['member', 'support']) {
       expect(roleAllows(role, 'consultant-runs.read')).toBe(false);
     }
   });

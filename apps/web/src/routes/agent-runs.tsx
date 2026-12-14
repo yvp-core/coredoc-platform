@@ -40,7 +40,7 @@ import {
 } from '@/features/agent-runs/run-list-filters';
 import type { RunStatus } from '@/features/agent-runs/types';
 import { Table, Td, Th, Tr } from '@/features/teams/table';
-import { hasAdminAccess } from '@/lib/roles';
+import { canPreviewConsultantView } from '@/lib/roles';
 import { formatRelativeTime } from '@/lib/time';
 
 import { findWorkspace } from './workspace';
@@ -440,7 +440,7 @@ export function WorkspaceAgentRuns() {
         title="Agent runs"
         sub="Jira issues taken to draft pull requests by your agent runner"
         right={
-          hasAdminAccess(workspace.role) && (
+          canPreviewConsultantView(workspace.role) && (
             <Link
               to="/consultant/$slug"
               params={{ slug }}

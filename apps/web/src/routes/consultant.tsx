@@ -19,7 +19,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { QuestionRecord, When } from '@/features/consultant/QuestionRecord';
 import { type PageStore, createPageStore } from '@/features/consultant/page-store';
-import { hasAdminAccess } from '@/lib/roles';
+import { canPreviewConsultantView } from '@/lib/roles';
 
 import { findWorkspace, useLogout } from './workspace';
 
@@ -326,7 +326,7 @@ function ConsultantLayout({ workspace, email }: { workspace: Workspace; email: s
         </button>
       </header>
 
-      {hasAdminAccess(workspace.role) && (
+      {canPreviewConsultantView(workspace.role) && (
         <div
           role="note"
           className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-border bg-blue-wash px-4 py-2.5 text-[13px] text-blue"

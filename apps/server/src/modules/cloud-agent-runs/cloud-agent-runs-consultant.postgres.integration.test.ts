@@ -12,9 +12,10 @@ import { buildPrismaAdapter } from '../../database/create-prisma-client.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { PrismaClient } from '../../generated/prisma/client.js';
 import { CloudAgentRunConsultantService } from './cloud-agent-run-consultant.service.js';
+import { CloudAgentRunWorkflows } from './cloud-agent-run-workflows.service.js';
 import { CloudAgentRunQuestionService } from './cloud-agent-run-questions.service.js';
 import { DECLINE_REPOSITORY } from './cloud-agent-run-repository-requests.service.js';
-import { RunFailureCode } from './run-states.js';
+import { QuestionAudience, RunFailureCode } from './run-states.js';
 import { failRun, lockRun } from './run-transitions.js';
 import { CloudAgentRunsConsultantController } from './cloud-agent-runs-consultant.controller.js';
 import { shuffledOrder } from './consultant-options.js';
@@ -177,6 +178,7 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
         ControlPlaneService,
         CloudAgentRunConsultantService,
         CloudAgentRunQuestionService,
+        CloudAgentRunWorkflows,
         {
           provide: AuthService,
           useValue: {
@@ -338,13 +340,13 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
     expect(foreignRun.body).toEqual(missing.body);
   });
 
-  it('admits consultant, admin and owner; refuses member, product, support and non-members', async () => {
+  it('admits consultant, admin, owner and product; refuses member, support and non-members', async () => {
     const run = await createRun(NO_REPOSITORY);
-    for (const as of [CONSULTANT, ADMIN, OWNER]) {
+    for (const as of [CONSULTANT, ADMIN, OWNER, PRODUCT]) {
       await get('', as).expect(200);
       await get(`/${run.id}/questions`, as).expect(200);
     }
-    for (const as of [MEMBER, PRODUCT, SUPPORT]) {
+    for (const as of [MEMBER, SUPPORT]) {
       await get('', as).expect(403);
       await get(`/${run.id}/questions`, as).expect(403);
     }
@@ -895,6 +897,62 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
       expect(await prisma.cloudAgentRunTurn.count({ where: { runId: run.id } })).toBe(1);
     });
 
+    it('a consultant returns an unanswered question to the team, which then answers it; a saved one stays', async () => {
+      const { run, question } = await mixed();
+      const giveBack = (index: number, as: { id: string } = CONSULTANT) =>
+        request(app.getHttpServer())
+          .post(
+            `/api/v1/workspaces/${workspaceId}/consultant-runs/${run.id}/questions/${question.requestId}/return/${index}`,
+          )
+          .set('Authorization', `Bearer jwt:${as.id}`)
+          .send({ note: ' Legal must decide this. ' });
+      await save(run.id, question.requestId, 0, { labels: ['Compact'], final: false }).expect(200);
+
+      // The team's question, and one with a saved answer, are not the consultant's to return.
+      expect((await giveBack(1).expect(404)).body.code).toBe('QUESTION_NOT_FOUND');
+      expect((await giveBack(0).expect(409)).body.code).toBe('QUESTION_SLOT_SAVED');
+      await giveBack(2, UNASSIGNED).expect(404);
+
+      const returned = await giveBack(2).expect(200);
+      expect(returned.body.records[0].questions.map((q: { index: number }) => q.index)).toEqual([0]);
+      expect(returned.body.records[0].otherOpen).toBe(2);
+      await save(run.id, question.requestId, 2, { labels: ['Detailed'], final: false }).expect(404);
+      // The team reads the comment on the question; handing it over again drops it.
+      const teamView = async () =>
+        (await app.get(CloudAgentRunQuestionService).forRun(workspaceId, run.id)).find(
+          (row) => row.requestId === question.requestId,
+        )!.questions[2];
+      expect(await teamView()).toMatchObject({ audience: 'team', returnNote: 'Legal must decide this.' });
+      const questions = app.get(CloudAgentRunQuestionService);
+      await questions.setAudience(workspaceId, run.id, question.requestId, 2, QuestionAudience.Consultant);
+      expect(await teamView()).not.toHaveProperty('returnNote');
+      await questions.setAudience(workspaceId, run.id, question.requestId, 2, null);
+
+      await teamSave(run.id, question.requestId, 1, ['JSON'], false);
+      await teamSave(run.id, question.requestId, 2, ['Detailed'], true);
+      expect((await stored(question.id)).state).toBe('answered');
+    });
+
+    it('a product member previewing writes only where the workflow lets it answer', async () => {
+      const { run, question } = await mixed();
+      const responders = (workflowResponders: object) =>
+        prisma.agentRunSettings.upsert({
+          where: { workspaceId },
+          create: { workspaceId, workflowResponders },
+          update: { workflowResponders },
+        });
+      await responders({ [NO_REPOSITORY.id]: { minRole: 'admin' } });
+      try {
+        const refused = await save(run.id, question.requestId, 0, { labels: ['Compact'], final: false }, PRODUCT);
+        expect(refused.status).toBe(403);
+        // The consultant's grant is its assignment, whatever the rule says.
+        await save(run.id, question.requestId, 0, { labels: ['Compact'], final: false }).expect(200);
+      } finally {
+        await responders({});
+      }
+      await save(run.id, question.requestId, 2, { labels: ['Detailed'], final: false }, PRODUCT).expect(200);
+    });
+
     it('a question taken back from the consultant is no longer saved by it, and a record without any is hidden', async () => {
       const run = await createRun(NO_REPOSITORY, 'Archive policy', workspaceId, 'awaiting_answer');
       const question = await ask(run.id, 'clarification', 'open', 600 + seed);
@@ -970,7 +1028,7 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
       expect(await listed(UNASSIGNED)).toContain(run.id);
     });
 
-    it('a run with no consultant is visible to no consultant, and to every admin and owner', async () => {
+    it('a run with no consultant is visible to no consultant, and to every admin, owner and product member', async () => {
       const { run, question } = await waiting([]);
 
       for (const as of [CONSULTANT, UNASSIGNED]) {
@@ -978,7 +1036,7 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
         await get(`/${run.id}/questions`, as).expect(404);
         await save(run.id, question.requestId, as).expect(404);
       }
-      for (const as of [ADMIN, OWNER]) {
+      for (const as of [ADMIN, OWNER, PRODUCT]) {
         expect(await listed(as)).toContain(run.id);
         await get(`/${run.id}/questions`, as).expect(200);
       }

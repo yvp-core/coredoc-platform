@@ -6,6 +6,7 @@ import { ApiError } from '@/api/client';
 import {
   type ConsultantQuestionRecord,
   consultantRunQuestionsQueryOptions,
+  returnConsultantQuestion,
   saveConsultantAnswer,
 } from '@/api/queries/consultant-runs';
 import { Badge } from '@/components/ui/badge';
@@ -266,6 +267,7 @@ function QuestionTile({
   onSubmit,
   onChange,
   onKeep,
+  onReturn,
   saving,
   notice,
   othersUnsaved,
@@ -287,6 +289,8 @@ function QuestionTile({
   onSubmit: () => void;
   onChange: () => void;
   onKeep: () => void;
+  /** Hands the question back to the team; offered only while it has no saved answer. */
+  onReturn: (note: string) => void;
   saving: boolean;
   notice: string | null;
   /** Other questions of the record for the consultant with no answer saved on the server. */
@@ -308,6 +312,9 @@ function QuestionTile({
   // The consultant's part is done after this one, but the team still has questions of the group open.
   const restWithTeam = state === 'waiting' && othersUnsaved === 0 && teamOpen > 0;
   const blocked = last && blockedBy.length > 0;
+  // Null until Return is chosen; then the optional comment for the team.
+  const [returnNote, setReturnNote] = useState<string | null>(null);
+  const returnNoteId = `${ids}-return-note`;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -425,6 +432,43 @@ function QuestionTile({
                         those are answered too.
                       </p>
                     )}
+                    {state === 'waiting' && returnNote !== null && (
+                      <div className="flex flex-col gap-2 rounded-lg bg-surface-2 px-3 py-2.5">
+                        <label htmlFor={returnNoteId} className="text-[13px] text-ink-2">
+                          Comment for the team (optional)
+                        </label>
+                        <Textarea
+                          id={returnNoteId}
+                          rows={2}
+                          maxLength={2000}
+                          value={returnNote}
+                          disabled={saving}
+                          className="bg-surface"
+                          onChange={(event) => setReturnNote(event.target.value)}
+                        />
+                        <span className="flex flex-wrap justify-end gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={saving}
+                            className="min-h-11 sm:min-h-7"
+                            onClick={() => setReturnNote(null)}
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={saving}
+                            className="min-h-11 sm:min-h-7"
+                            onClick={() => onReturn(returnNote)}
+                          >
+                            Return the question
+                          </Button>
+                        </span>
+                      </div>
+                    )}
                     {blocked && (
                       <p id={reasonId} className="text-[13px] text-ink-2">
                         {blockedBy.length === 1
@@ -452,6 +496,17 @@ function QuestionTile({
                             onClick={onKeep}
                           >
                             Keep the saved answer
+                          </Button>
+                        )}
+                        {state === 'waiting' && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={saving}
+                            className="min-h-11 sm:min-h-8"
+                            onClick={() => setReturnNote('')}
+                          >
+                            Return to the team
                           </Button>
                         )}
                         <Button
@@ -684,6 +739,30 @@ export function QuestionRecord({
     },
   });
 
+  const giveBack = useMutation({
+    mutationFn: returnConsultantQuestion,
+    onMutate: async ({ index }) => {
+      setNotice(index, null);
+      await queryClient.cancelQueries({ queryKey: questionsKey });
+    },
+    onSuccess: (data, { index }) => {
+      // Dropped before the record changes, so the run view does not report it as taken back by the team.
+      setDraft(index, EMPTY_DRAFT);
+      queryClient.setQueryData(questionsKey, data);
+    },
+    onError: (error, { index }) => {
+      const reason = error instanceof ApiError ? error.message : 'the connection failed. Try again.';
+      setNotice(index, `The question was not returned: ${reason}`);
+      void queryClient.invalidateQueries({ queryKey: questionsKey });
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({
+        queryKey: ['ws', wsId, 'consultant-runs'],
+        predicate: (query) => typeof query.queryKey[3] === 'number',
+      });
+    },
+  });
+
   const wasOpen = useRef(record.state === 'open');
   // biome-ignore lint/correctness/useExhaustiveDependencies: reacts only to the record leaving the open state.
   useEffect(() => {
@@ -767,7 +846,8 @@ export function QuestionRecord({
               focusAfter.current = { index, target: 'change' };
               announce(index, 'The saved answer is kept.');
             }}
-            saving={save.isPending}
+            onReturn={(note) => giveBack.mutate({ wsId, runId, requestId: record.requestId, index, note })}
+            saving={save.isPending || giveBack.isPending}
             notice={notices[index] ?? null}
             othersUnsaved={othersUnsaved}
             teamOpen={open ? record.otherOpen : 0}

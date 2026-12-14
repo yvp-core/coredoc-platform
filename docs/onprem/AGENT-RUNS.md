@@ -830,7 +830,12 @@ Then, under **Settings → Agent runs** (workspace admins):
    to a run and handing a question to them. It does not limit the consultant:
    a consultant answers only a question a responder handed to them, on a run
    a responder assigned them to,
-   and that assignment is their whole grant. The run page shows who answered
+   and that assignment is their whole grant. A consultant can return a
+   question they have not answered to the team, which then answers it, with
+   an optional comment the team sees on that question.
+   Admins, owners and product members can open the consultant's view to see
+   what consultants see; what they answer or return there falls under this
+   rule. The run page shows who answered
    each question and who accepted or sent back each proposal. Beside the
    run's consultants it counts the questions asked, still open and answered,
    for the team and for the consultants, and how many each consultant
