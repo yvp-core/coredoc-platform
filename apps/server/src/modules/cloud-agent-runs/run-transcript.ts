@@ -1,5 +1,6 @@
 /** Streams the transcript out of the state archive without buffering; the rest of the archive is never read. */
 import { StringDecoder } from 'node:string_decoder';
+import { createInterface } from 'node:readline';
 import { PassThrough, type Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import * as tar from 'tar';
@@ -94,4 +95,49 @@ export function redactTranscript(): Transform {
       done(null, partial ? redactTranscriptLine(partial) : '');
     },
   });
+}
+
+/** A page is for a reader that takes text in its context, not a download: both caps are in characters. */
+const TRANSCRIPT_PAGE_CHARS = 64_000;
+const TRANSCRIPT_LINE_CHARS = 8_000;
+
+export interface TranscriptPage {
+  /** `entry` is the parsed line, or the start of its text when the line was cut (`cutChars` left out). */
+  lines: Array<{ line: number; entry: unknown; cutChars?: number }>;
+  /** The `after` of the next page; null at the end of the transcript. */
+  next: number | null;
+}
+
+/** The lines after line number `after`, until `limit` lines or the page's size; releases the stream. */
+export async function transcriptPage(stream: Readable, after: number, limit: number): Promise<TranscriptPage> {
+  const lines: TranscriptPage['lines'] = [];
+  let chars = 0;
+  let line = 0;
+  try {
+    for await (const text of createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY })) {
+      line += 1;
+      if (line <= after || !text) continue;
+      const kept = Math.min(text.length, TRANSCRIPT_LINE_CHARS);
+      if (lines.length === limit || (lines.length > 0 && chars + kept > TRANSCRIPT_PAGE_CHARS)) {
+        return { lines, next: line - 1 };
+      }
+      chars += kept;
+      lines.push(
+        kept < text.length
+          ? { line, entry: text.slice(0, kept), cutChars: text.length - kept }
+          : { line, entry: parsed(text) },
+      );
+    }
+    return { lines, next: null };
+  } finally {
+    stream.destroy();
+  }
+}
+
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
 }

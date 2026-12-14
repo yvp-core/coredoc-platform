@@ -58,6 +58,11 @@ export const COREDOC_TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   search_symbols: ToolAccess.Read,
   semantic_search: ToolAccess.Read,
   trace_cross_repo_call: ToolAccess.Read,
+  // A person's agent reading agent runs, served only on the agent-runs toolset.
+  agent_run_events: ToolAccess.Read,
+  agent_run_get: ToolAccess.Read,
+  agent_run_list: ToolAccess.Read,
+  agent_run_transcript: ToolAccess.Read,
   // Agent-run Jira reads, served only on the agent-jira toolset.
   jira_get_issue: ToolAccess.Read,
   jira_search: ToolAccess.Read,
@@ -79,6 +84,15 @@ export const COREDOC_TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   trash_file: ToolAccess.Write,
   update_doc: ToolAccess.Write,
   update_values: ToolAccess.Write,
+
+  // A person's agent steering agent runs.
+  agent_run_accept: ToolAccess.Write,
+  agent_run_answer: ToolAccess.Write,
+  agent_run_answer_one: ToolAccess.Write,
+  agent_run_cancel: ToolAccess.Write,
+  agent_run_continue: ToolAccess.Write,
+  agent_run_request_changes: ToolAccess.Write,
+  agent_run_revise: ToolAccess.Write,
 
   // State-changing.
   intent_propose: ToolAccess.Write,

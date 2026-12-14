@@ -179,6 +179,15 @@ export class CloudAgentRunWorkflows {
     }
   }
 
+  /** Whether the actor may respond on runs of a workflow, by `assertResponder`'s rule, for many runs at once. */
+  async responds(workspaceId: string, actor: WorkflowActor): Promise<(workflowId: string) => boolean> {
+    const settings = await this.prisma.agentRunSettings.findUnique({
+      where: { workspaceId },
+      select: { workflowResponders: true },
+    });
+    return (workflowId) => allowed(accessOf(settings?.workflowResponders, workflowId), actor);
+  }
+
   /** Answering a run's questions and accepting or sending back its proposals; a run that does not exist passes to its 404. */
   async assertResponder(workspaceId: string, runId: string, actor: WorkflowActor): Promise<void> {
     const [run, settings] = await Promise.all([

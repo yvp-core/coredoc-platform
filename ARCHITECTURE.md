@@ -129,7 +129,9 @@ propose candidates in its last phase, or in every phase when the workflow grants
   `intent_review`, `intent_tree`, `intent_anchor`, `intent_handoff`,
   `intent_release`, `intent_source_update`);
 - Jira and Google tools for agent runs, served only on a connection that selects
-  `?toolset=agent-jira` or `?toolset=agent-google` (`mcp-toolset.ts`).
+  `?toolset=agent-jira` or `?toolset=agent-google` (`mcp-toolset.ts`);
+- agent run tools (`agent_run_*`) for a person's own agent to read runs and steer
+  them at their gates, served only with `?toolset=agent-runs` and a user session.
 
 `?toolset=intent` limits a connection to the intent tools. The runner connects each
 session to this MCP with the turn's token.

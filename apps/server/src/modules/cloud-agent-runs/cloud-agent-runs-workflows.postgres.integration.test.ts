@@ -33,6 +33,7 @@ import { TokensController } from '../tokens/tokens.controller.js';
 import { TokensService } from '../tokens/tokens.service.js';
 import { CLOUD_AGENT_RUN_ARCHIVE_STORE, documentImageKey } from './cloud-agent-run-archive.store.js';
 import { IntentReviewService } from '../intent/intent-review.service.js';
+import { CloudAgentRunService } from './cloud-agent-run.service.js';
 import { CloudAgentRunSweep } from './cloud-agent-run-sweep.service.js';
 import { intentReviewInput } from './run-intent-review.js';
 import { RunnerSeenAction } from './run-states.js';
@@ -936,6 +937,12 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
     });
   });
 
+  /** The runs waiting on the user, by id, each with whether it is theirs. */
+  const waitingOn = async (user: { id: string }, role: string, mine = false): Promise<Record<string, boolean>> => {
+    const { runs } = await app.get(CloudAgentRunService).waitingOn(workspaceId, { id: user.id, role }, 100, 0, mine);
+    return Object.fromEntries(runs.map((run) => [run.id, run.yours]));
+  };
+
   describe('workflow access', () => {
     it.each([
       { name: 'a minimum role of admin', access: { minRole: 'admin' }, allowed: ADMIN, refused: MEMBER },
@@ -998,7 +1005,12 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
         .send({ audience: 'consultant' })
         .expect(403);
       expect((await detail(run.id)).status).toBe('awaiting_answer');
+      // The run waits on who may respond, and is theirs only when they own it.
+      expect(await waitingOn(MEMBER, 'member')).not.toHaveProperty(run.id);
+      expect(await waitingOn(PRODUCT, 'product')).toMatchObject({ [run.id]: false });
+      expect(await waitingOn(PRODUCT, 'product', true)).not.toHaveProperty(run.id);
       await answer(PRODUCT).expect(200);
+      expect(await waitingOn(PRODUCT, 'product')).not.toHaveProperty(run.id);
 
       const resumed = await claimTurn();
       await turnCall(resumed, 'propose-scope', { ...proposal, repositories: [] }).expect(200);
@@ -1007,6 +1019,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       await act(run.id, 'specs/1/revise', MEMBER, { markdown: '# Mine' }).expect(403);
       await act(run.id, 'specs/1/request-changes', MEMBER, { text: 'No.' }).expect(403);
       expect((await detail(run.id)).status).toBe('awaiting_scope_acceptance');
+      expect(await waitingOn(PRODUCT, 'product')).toHaveProperty(run.id);
       await act(run.id, 'specs/1/request-changes', PRODUCT, { text: 'Name the columns.' }).expect(200);
 
       const again = await claimTurn();
@@ -1326,6 +1339,14 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
           .expect(200)
       ).body.records;
     const stored = (requestId: string) => prisma.cloudAgentRunQuestion.findUniqueOrThrow({ where: { requestId } });
+
+    it('waits on the team only while a question of theirs is unanswered', async () => {
+      const { runId, requestId } = await asked();
+      expect(await waitingOn(MEMBER, 'member')).toHaveProperty(runId);
+      await team(runId, requestId, 'answers/1', { labels: ['Compact'], final: false }).expect(200);
+      await team(runId, requestId, 'answers/2', { labels: ['Compact'], final: false }).expect(200);
+      expect(await waitingOn(MEMBER, 'member')).not.toHaveProperty(runId);
+    });
 
     it('a responders rule limits the team, not the consultant a manager assigned: they still answer the question handed to them', async () => {
       await saveSettings({ workflowResponders: { x: { roles: ['product'] } } }).expect(200);
