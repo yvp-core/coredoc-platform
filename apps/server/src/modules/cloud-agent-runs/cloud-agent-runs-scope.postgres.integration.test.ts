@@ -827,6 +827,10 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: scope phase (PostgreSQL i
       expect((await turnCall(planTurn, 'propose-scope', plan(stories)).expect(200)).body.accepted).toBe(true);
       await complete(planTurn).expect(200);
       await accept(planRun.id);
+      expect((await detail(planRun.id)).epic.stories).toMatchObject([
+        { key: first.key, ready: true },
+        { key: second.key, ready: false },
+      ]);
 
       const firstRun = await startOn('default', first.key);
       const firstScope = await claimTurn();
@@ -938,7 +942,13 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: scope phase (PostgreSQL i
         key: epic.key,
         planRun: { id: planRun.id, version: 1 },
         stories: [
-          { key: first.key, dependsOn: [], runs: [{ id: firstRun.id, pullRequests: [] }], deviations: [] },
+          {
+            key: first.key,
+            dependsOn: [],
+            ready: false,
+            runs: [{ id: firstRun.id, pullRequests: [] }],
+            deviations: [],
+          },
           {
             key: second.key,
             dependsOn: [first.key],

@@ -3,7 +3,6 @@ import {
   conversationItems,
   durationText,
   openQuestionItemId,
-  readyStories,
   runSpan,
   runStages,
   runStatusLine,
@@ -173,24 +172,6 @@ describe('runStages', () => {
         new Date(),
       ),
     ).toEqual([]);
-  });
-});
-
-describe('readyStories', () => {
-  it('names the stories without a run whose dependencies are all done', () => {
-    const story = (key: string, dependsOn: string[], statuses: string[]) =>
-      ({ key, dependsOn, runs: statuses.map((status) => ({ status })) }) as never;
-    expect(
-      readyStories({
-        stories: [
-          story('PROJ-1', [], ['failed', 'done']),
-          story('PROJ-2', [], ['running']),
-          story('PROJ-3', [], []),
-          story('PROJ-4', ['PROJ-1'], []),
-          story('PROJ-5', ['PROJ-1', 'PROJ-2'], []),
-        ],
-      }),
-    ).toEqual(['PROJ-3', 'PROJ-4']);
   });
 });
 

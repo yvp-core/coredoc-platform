@@ -29,7 +29,6 @@ import {
   type RunStage,
   runSpan,
   runStages,
-  readyStories,
   stageTarget,
 } from '@/features/agent-runs/agent-run-page';
 import {
@@ -106,7 +105,7 @@ function RerunAction({ wsId, slug, run }: { wsId: string; slug: string; run: Age
 /** One click starts a run of the workflow a Jira trigger starts, on every story of the plan that is ready for one. */
 function StartReadyStories({ wsId, run }: { wsId: string; run: AgentRunDetail }) {
   const queryClient = useQueryClient();
-  const ready = run.epic?.planRun ? readyStories(run.epic) : [];
+  const ready = (run.epic?.stories ?? []).filter((story) => story.ready).map(({ key }) => key);
   const mutation = useMutation({
     mutationFn: async (keys: string[]) => {
       const results = await Promise.allSettled(

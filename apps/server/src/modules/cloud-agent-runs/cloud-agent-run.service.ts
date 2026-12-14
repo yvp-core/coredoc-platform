@@ -354,6 +354,13 @@ export class CloudAgentRunService {
     const deviations = accepted.flatMap(({ runId, content }) =>
       ((content as unknown as SpecContent).epicDeviations ?? []).map((deviation) => ({ runId, ...deviation })),
     );
+    // Every run of the epic, not the newest shown above: a story whose runs are older than those is not ready again.
+    const states = await this.prisma.cloudAgentRun.groupBy({
+      by: ['issueKey', 'status'],
+      where: { workspaceId, epicKey },
+    });
+    const started = new Set(states.map(({ issueKey }) => issueKey));
+    const done = new Set(states.filter(({ status }) => status === RunStatus.Done).map(({ issueKey }) => issueKey));
     const titles = new Map(rows.map(({ issueKey, issueTitle }) => [issueKey, issueTitle]));
     const keys = plan
       ? plan.stories.map(({ key }) => key)
@@ -367,6 +374,8 @@ export class CloudAgentRunService {
           key,
           title: titles.get(key) ?? null,
           dependsOn: planned?.dependsOn ?? [],
+          // A story of the plan that never had a run and whose dependencies each have a run that is done.
+          ready: !!planned && !started.has(key) && planned.dependsOn.every((dependency) => done.has(dependency)),
           runs: runs.filter(({ issueKey }) => issueKey === key),
           deviations: deviations
             .filter(({ stories }) => stories.includes(key))

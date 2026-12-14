@@ -313,6 +313,8 @@ export interface AgentRunEpic {
     key: string;
     title: string | null;
     dependsOn: string[];
+    /** A story of the plan that never had a run and whose dependencies each have a run that is done. */
+    ready: boolean;
     runs: AgentRunEpicRun[];
     /** Departures from the plan that other stories' runs recorded against this story. */
     deviations: Array<{ runId: string; text: string }>;
