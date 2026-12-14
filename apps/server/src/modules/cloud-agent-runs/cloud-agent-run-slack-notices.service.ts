@@ -100,7 +100,7 @@ export class CloudAgentRunSlackNotices {
     const waiting = run && noticeOf(run);
     if (!run?.startedBy || !text) return;
     if (waiting?.state !== 'pending' || waiting.nextAttemptAt !== claim) return;
-    await this.settle(run, await this.attempt(client, run, text));
+    await this.settle(run, claim, await this.attempt(client, run, text));
   }
 
   private async attempt(client: SlackClient, run: CloudAgentRun, text: string): Promise<Partial<SlackNotice>> {
@@ -131,14 +131,13 @@ export class CloudAgentRunSlackNotices {
     }
   }
 
-  /** Dropped when the run stopped waiting, waits again or ended since it was read: that has its own message. */
-  private async settle(run: CloudAgentRun, patch: Partial<SlackNotice>): Promise<void> {
+  /** Dropped when the run waited or ended anew since the claim: that wrote a notice of its own, without this claim. */
+  private async settle(run: CloudAgentRun, claim: string, patch: Partial<SlackNotice>): Promise<void> {
     const at = this.now();
     await this.prisma.$transaction(async (tx) => {
       const locked = await lockRun(tx, run.workspaceId, run.id);
       const current = locked && noticeOf(locked);
-      if (!locked || current?.state !== 'pending') return;
-      if (locked.status !== run.status || locked.waitingSince?.getTime() !== run.waitingSince?.getTime()) return;
+      if (!locked || current?.state !== 'pending' || current.nextAttemptAt !== claim) return;
       const waiting: SlackNotice = { ...current, nextAttemptAt: null, ...patch };
       await tx.cloudAgentRun.update({ where: { id: locked.id }, data: { slackNotice: { ...waiting } } });
       if (waiting.state === 'not_sent') {

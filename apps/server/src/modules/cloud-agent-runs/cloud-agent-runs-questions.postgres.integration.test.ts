@@ -751,6 +751,23 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       expect(slack.sent[1].text).toContain(`/agent-runs/${run.id}\nPull request: ${url}`);
     });
 
+    it('keeps the message of a second end that came while the first one was being sent', async () => {
+      const { run } = await parkQuestion();
+      now = new Date(now.getTime() + 7 * DAY + HOUR);
+      slack.afterPost = () => {
+        slack.afterPost = null;
+        return prisma.cloudAgentRun.update({
+          where: { id: run.id },
+          data: { slackNotice: { state: 'pending', attempts: 0, nextAttemptAt: now.toISOString() } },
+        });
+      };
+
+      await sweep.tick();
+      expect(slack.sent).toHaveLength(1);
+      await sweep.tick();
+      expect(slack.sent).toHaveLength(2);
+    });
+
     it('is retried while Slack cannot be reached, and given up after five attempts', async () => {
       const recovered = await parkQuestion();
       slack.failure = new SlackError('http_503', true);
