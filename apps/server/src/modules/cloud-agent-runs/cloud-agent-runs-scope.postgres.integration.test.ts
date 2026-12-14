@@ -867,7 +867,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: scope phase (PostgreSQL i
       expect(foreign.body.changeDocuments).toBeNull();
       expect(foreign.body.branchScan.siblings).toEqual([]);
 
-      // A re-run that has no branch yet does not hide the branch the story's earlier run pushed.
+      // A re-run with no branch and no proposal yet hides neither the branch nor the document of the earlier run.
       await turnCall(foreign, 'propose-scope', proposal()).expect(200);
       await complete(foreign).expect(200);
       await accept(foreignRun.id);
@@ -884,9 +884,11 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: scope phase (PostgreSQL i
       });
       await claimTurn();
       await startOn('default', elsewhere.second.key);
-      expect((await claimTurn()).body.branchScan.siblings).toEqual([
+      const afterRerun = await claimTurn();
+      expect(afterRerun.body.branchScan.siblings).toEqual([
         { issueKey: elsewhere.first.key, branch: foreignRun.branch },
       ]);
+      expect(afterRerun.body.changeDocuments.documents).toEqual([expect.objectContaining({ relation: 'sibling' })]);
 
       await complete(secondScope).expect(200);
       await accept(secondRun.id);

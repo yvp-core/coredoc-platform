@@ -806,8 +806,8 @@ export class CloudAgentRunScopeService {
   }
 
   /**
-   * The newest run of each other story of the run's epic; with `withBranch`, the newest that created its branch,
-   * so a re-run still in scope does not hide the branch an earlier run of the story pushed.
+   * Of each other story of the run's epic, the newest run that has a document to read, or with `withBranch` the
+   * newest that created its branch: a re-run still in scope hides neither of what an earlier run of the story left.
    */
   async siblingRuns(run: Pick<CloudAgentRun, 'workspaceId' | 'epicKey' | 'changeId'>, withBranch = false) {
     const others = await this.prisma.cloudAgentRun.findMany({
@@ -816,6 +816,7 @@ export class CloudAgentRunScopeService {
         epicKey: run.epicKey,
         changeId: { not: run.changeId },
         issueKey: { not: run.epicKey },
+        ...(withBranch ? {} : { specs: { some: { status: { in: [SpecStatus.Accepted, SpecStatus.Result] } } } }),
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: EARLIER_RUNS_CAP,

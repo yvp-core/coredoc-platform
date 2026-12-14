@@ -555,7 +555,7 @@ requests.
   builds on are delivered.
 - A story's run finds in `.change-documents`, labelled in `INDEX.md`, the
   newest accepted plan of its epic and the latest accepted proposal and result
-  document of each other story's newest run. The plan comes first under the
+  document of each other story's newest run that has one. The plan comes first under the
   caps above. The prompt tells the agent to keep to the plan's decisions.
 - Where a story must depart from the plan, its proposal says so in
   `epicDeviations` of `propose_scope`, with the stories that affects. The
