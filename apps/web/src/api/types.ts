@@ -115,6 +115,8 @@ export interface Member {
   userId: string;
   email: string;
   displayName: string | null;
+  /** The member's email in Slack when it differs from `email`. */
+  slackEmail: string | null;
   role: string;
   pending: boolean;
   joinedAt: string;

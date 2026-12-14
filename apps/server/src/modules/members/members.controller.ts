@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '../../auth/auth.guard.js';
 import { WorkspaceRoleGuard } from '../../auth/workspace-role.guard.js';
 import { PermissionsGuard, TokenPermission } from '../../auth/permissions.guard.js';
@@ -12,8 +12,10 @@ import { dtoFieldMessages } from '../../common/pipes/dto-field-messages.js';
 import {
   InviteMemberSchema,
   UpdateMemberRoleSchema,
+  UpdateMemberSlackEmailSchema,
   type InviteMemberInput,
   type UpdateMemberRoleInput,
+  type UpdateMemberSlackEmailInput,
 } from './members.contract.js';
 import { InvitationRateLimitGuard } from './invitation-rate-limit.guard.js';
 
@@ -83,5 +85,16 @@ export class MembersController {
     @Body(new ZodValidationPipe(UpdateMemberRoleSchema, dtoFieldMessages)) dto: UpdateMemberRoleInput,
   ) {
     return this.membersService.updateMemberRole(workspaceId, userId, dto.role);
+  }
+
+  @Put(':userId/slack-email')
+  @WorkspaceRole('admin')
+  @RequirePermission(TokenPermission.WorkspaceManage)
+  async updateMemberSlackEmail(
+    @Param('workspaceId') workspaceId: string,
+    @Param('userId') userId: string,
+    @Body(new ZodValidationPipe(UpdateMemberSlackEmailSchema, dtoFieldMessages)) dto: UpdateMemberSlackEmailInput,
+  ) {
+    return this.membersService.updateMemberSlackEmail(workspaceId, userId, dto.slackEmail);
   }
 }

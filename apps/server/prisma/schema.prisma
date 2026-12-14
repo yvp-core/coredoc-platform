@@ -123,6 +123,8 @@ model WorkspaceMember {
   userId      String   @map("user_id")
   email       String
   displayName String?  @map("display_name")
+  /// The member's email in Slack, set by an admin when it differs from `email`. Lowercase.
+  slackEmail  String?  @map("slack_email")
   // True while the member was invited by email but has not logged in yet. On
   // first login PrismaOAuthStore re-keys the row to the real userId (profile_id)
   // and clears this flag.

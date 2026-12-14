@@ -106,12 +106,12 @@ export class CloudAgentRunSlackNotices {
   private async attempt(client: SlackClient, run: CloudAgentRun, text: string): Promise<Partial<SlackNotice>> {
     const member = await this.prisma.workspaceMember.findUnique({
       where: { workspaceId_userId: { workspaceId: run.workspaceId, userId: run.startedBy! } },
-      select: { email: true },
+      select: { email: true, slackEmail: true },
     });
     if (!member) return { state: 'not_sent', reason: 'The member who started it is no longer in the workspace.' };
     const runUrl = await runPageUrl(this.prisma, run.workspaceId, run.id);
     try {
-      const userId = await client.lookupUserByEmail(member.email);
+      const userId = await client.lookupUserByEmail(member.slackEmail ?? member.email);
       if (!userId)
         return { state: 'not_sent', reason: 'Slack has no user with the email of the member who started it.' };
       const pulls = isTerminalRunStatus(run.status) ? recordedPullRequests(run).map((pull) => pull.url) : [];

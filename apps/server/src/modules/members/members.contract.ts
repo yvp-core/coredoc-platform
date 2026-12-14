@@ -18,5 +18,11 @@ export const UpdateMemberRoleSchema = z.object({
   ),
 });
 
+export const UpdateMemberSlackEmailSchema = z.object({
+  /** Null: the member's Coredoc email is the one Slack knows. */
+  slackEmail: emailField('slackEmail').nullable(),
+});
+
+export type UpdateMemberSlackEmailInput = z.infer<typeof UpdateMemberSlackEmailSchema>;
 export type InviteMemberInput = z.infer<typeof InviteMemberSchema>;
 export type UpdateMemberRoleInput = z.infer<typeof UpdateMemberRoleSchema>;

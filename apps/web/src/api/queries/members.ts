@@ -102,3 +102,16 @@ export function updateMemberRole(params: { wsId: string; userId: string; role: s
     body: JSON.stringify({ role }),
   });
 }
+
+export function updateMemberSlackEmail(params: {
+  wsId: string;
+  userId: string;
+  slackEmail: string | null;
+}): Promise<Member> {
+  const { wsId, userId, slackEmail } = params;
+  return request<Member>(`/api/v1/workspaces/${wsId}/members/${userId}/slack-email`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ slackEmail }),
+  });
+}
