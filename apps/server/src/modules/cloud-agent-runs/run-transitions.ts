@@ -22,6 +22,8 @@ import { appendRunEvents, type NewRunEvent, type Tx } from './run-store.js';
 import { issueStatusFor } from './run-workflow.js';
 
 const WAITING_STATUSES: readonly string[] = [RunStatus.AwaitingAnswer, RunStatus.AwaitingScopeAcceptance];
+/** What the member who started the run hears about in Slack. A run they cancelled is no news to them. */
+const SLACK_STATUSES: readonly string[] = [...WAITING_STATUSES, RunStatus.Done, RunStatus.Failed];
 
 /** Every state-advancing write starts here; a run of another workspace is neither locked nor returned. */
 export async function lockRun(tx: Tx, workspaceId: string, runId: string): Promise<CloudAgentRun | null> {
@@ -53,6 +55,9 @@ export async function setRunStatus(
       // Nobody started a run a status started, so nobody watches it: Jira tells the issue's people it waits.
       ...(WAITING_STATUSES.includes(to) && run.trigger === RunTrigger.JiraStatus && run.jiraIssueId !== null
         ? { jiraOutcome: queueWaitingComment(jiraOutcomeOf(run), at) as unknown as Prisma.InputJsonObject }
+        : {}),
+      ...(SLACK_STATUSES.includes(to) && run.startedBy !== null
+        ? { slackNotice: { state: 'pending', attempts: 0, nextAttemptAt: at.toISOString() } }
         : {}),
       ...(isTerminalRunStatus(to) ? { finishedAt: at } : {}),
       ...data,
