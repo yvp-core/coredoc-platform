@@ -715,6 +715,11 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
     it('leaves a wait that began after its claim to the sweep that claims that wait', async () => {
       await parkQuestion();
       const second = await parkQuestion();
+      // The sweep takes runs oldest first; both were created at the same test-clock instant.
+      await prisma.cloudAgentRun.update({
+        where: { id: second.run.id },
+        data: { createdAt: new Date(now.getTime() + 1000) },
+      });
       slack.afterPost = () => {
         slack.afterPost = null;
         return prisma.cloudAgentRun.update({
