@@ -11,6 +11,7 @@ import {
   WrenchIcon,
 } from 'lucide-react';
 
+import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { plural } from '@coredoc/core/browser/format';
 import { cn } from '@/lib/utils';
@@ -196,7 +197,7 @@ export function ChangeCard({ slug, run }: { slug: string; run: AgentRunDetail })
 }
 
 /** The epic of the run's issue: each story with its runs and their pull requests, and where to start the next one. */
-export function EpicCard({ slug, run }: { slug: string; run: AgentRunDetail }) {
+export function EpicCard({ slug, run, children }: { slug: string; run: AgentRunDetail; children?: ReactNode }) {
   const epic = run.epic;
   if (!epic) return null;
   const runLine = (other: AgentRunEpicRun) => {
@@ -281,6 +282,7 @@ export function EpicCard({ slug, run }: { slug: string; run: AgentRunDetail }) {
           </li>
         ))}
       </ul>
+      {children}
       {epic.otherRuns.length > 0 && (
         <>
           <h3 className="mt-2 text-[12px] font-medium text-ink-3">Other runs of the epic</h3>

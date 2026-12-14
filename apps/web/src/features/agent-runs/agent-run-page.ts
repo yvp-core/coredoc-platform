@@ -9,6 +9,7 @@ import {
 } from './agent-run-presentation.js';
 import type {
   AgentRunDetail,
+  AgentRunEpic,
   AgentRunEvent,
   AgentRunJiraComment,
   AgentRunJiraOutcome,
@@ -135,6 +136,16 @@ export function runSpan(
     endedAt: run.finishedAt,
     durationSeconds: seconds(startedAt, run.finishedAt ?? now.toISOString()),
   };
+}
+
+/** Stories of the plan that have no run yet and whose every dependency has a run that is done. */
+export function readyStories(epic: Pick<AgentRunEpic, 'stories'>): string[] {
+  const done = new Set(
+    epic.stories.filter(({ runs }) => runs.some(({ status }) => status === 'done')).map(({ key }) => key),
+  );
+  return epic.stories
+    .filter(({ runs, dependsOn }) => runs.length === 0 && dependsOn.every((key) => done.has(key)))
+    .map(({ key }) => key);
 }
 
 export function durationText(totalSeconds: number): string {

@@ -565,8 +565,11 @@ requests.
   or re-run that story's run. The plan is not rewritten.
 - The run page of every run of an epic lists the epic's stories with their
   runs, each run's pull requests and the story a pull request is stacked on;
-  a story without an open run links to the start form with its key. The run
-  list shows the epic's key on each such run and filters by it.
+  a story without an open run links to the start form with its key. With an
+  accepted plan, **Start ready stories** starts a run of the `default`
+  workflow on every story that has no run yet and whose dependencies each have
+  a run that is done; nothing starts a story's run by itself. The run list
+  shows the epic's key on each such run and filters by it.
 - The epic is read from Jira when a turn is assigned. A run created before
   this was kept, and a run without an issue, belongs to no epic.
 
