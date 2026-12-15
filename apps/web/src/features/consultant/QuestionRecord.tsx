@@ -380,8 +380,9 @@ function QuestionTile({
             className={`size-4 shrink-0 text-ink-3 transition-transform ${expanded ? 'rotate-180' : ''}`}
           />
         </button>
-        <div className="flex flex-col gap-3 p-4">
-          <div className="flex flex-col items-start gap-2">
+        {/* A long link or address in a question, an option or an answer wraps inside the tile. */}
+        <div className="flex flex-col gap-3 p-4 wrap-anywhere">
+          <div className="flex min-w-0 flex-col items-start gap-2">
             <span className="rounded-md bg-border-soft px-2 py-0.5 text-[11.5px] font-medium text-ink-2">
               {question.header}
             </span>
@@ -649,8 +650,12 @@ export function QuestionRecord({
     if (!kept || record.state === 'open') return;
     anchor.current = null;
     const now = tileTop(kept.index);
-    const area = document.getElementById(`q-${record.requestId}-${kept.index}`)?.closest('main');
-    if (now !== undefined && area) area.scrollTop += now - kept.top;
+    if (now === undefined) return;
+    const tile = document.getElementById(`q-${record.requestId}-${kept.index}`);
+    // The column scrolls on a wide screen, the page area on a small one; the one that does not scroll ignores this.
+    for (const area of [tile?.closest('main'), tile?.closest('[data-page-scroll]')]) {
+      if (area) area.scrollTop += now - kept.top;
+    }
   }, [record.state]);
 
   // Submit and Change unmount the focused button: move focus deliberately, without scrolling.

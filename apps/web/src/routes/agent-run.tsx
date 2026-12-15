@@ -51,7 +51,7 @@ import type { AgentRun, AgentRunDetail } from '@/features/agent-runs/types';
 import { useStickToBottom } from '@/features/agent-runs/use-stick-to-bottom';
 import { hasAdminAccess } from '@/lib/roles';
 
-import { findWorkspace } from './workspace';
+import { findWorkspace, useHideShellChrome } from './workspace';
 
 const TRIGGER_LABELS: Record<string, string> = {
   jira_label: 'Jira label',
@@ -145,7 +145,7 @@ function StartReadyStories({ wsId, run }: { wsId: string; run: AgentRunDetail })
   );
 }
 
-function ContinueForm({ wsId, run }: { wsId: string; run: AgentRun }) {
+function ContinueForm({ wsId, run, hidden }: { wsId: string; run: AgentRun; hidden: boolean }) {
   const queryClient = useQueryClient();
   const textId = useId();
   const [text, setText] = useState('');
@@ -162,6 +162,7 @@ function ContinueForm({ wsId, run }: { wsId: string; run: AgentRun }) {
   return (
     <form
       aria-label="Continue the run"
+      hidden={hidden}
       className="flex flex-col gap-2 rounded-xl border border-border-soft p-3"
       onSubmit={(event) => {
         event.preventDefault();
@@ -384,8 +385,35 @@ function RunPage({
     const linked = spec !== undefined || result !== undefined;
     setPanel(linked ? null : next);
     if (linked || drawer !== panel)
-      void navigate({ search: { spec, changes: (next?.kind === 'spec' && next.changes) || undefined, result } });
+      void navigate({
+        search: (prev) => ({
+          focus: prev.focus,
+          spec,
+          changes: (next?.kind === 'spec' && next.changes) || undefined,
+          result,
+        }),
+      });
   };
+  // Full screen is a view of this page, not another page: what is typed in a question stays as it is.
+  // Replacing the entry keeps Back for leaving the page, not for undoing the toggle.
+  const focus = search.focus === true;
+  const setFocus = (on: boolean) =>
+    void navigate({ search: (prev) => ({ ...prev, focus: on || undefined }), replace: true });
+  useHideShellChrome(focus);
+  const drawerOpen = drawer !== null;
+  useEffect(() => {
+    if (!focus || drawerOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      // Escape in a field belongs to the field: it cancels a composition or closes a suggestion list.
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select')))
+        return;
+      void navigate({ search: (prev) => ({ ...prev, focus: undefined }), replace: true });
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [focus, drawerOpen, navigate]);
   const { refetch } = timeline;
   const shownStatus = useRef(run.status);
   // Polling stops when the run ends; the events written as it ended are read once more.
@@ -401,6 +429,13 @@ function RunPage({
     (node) => node.closest('main'),
     openItemId && `run-${openItemId}`,
   );
+  // Entering or leaving full screen changes what is above the open question; keep it in view.
+  const shownFocus = useRef(focus);
+  useEffect(() => {
+    if (shownFocus.current === focus) return;
+    shownFocus.current = focus;
+    if (openItemId) document.getElementById(`run-${openItemId}`)?.scrollIntoView?.({ block: 'start' });
+  }, [focus, openItemId]);
 
   const now = new Date();
   const events = timeline.data ?? [];
@@ -415,6 +450,7 @@ function RunPage({
   return (
     <>
       <PageHead
+        hidden={focus}
         title={runName(run)}
         sub={
           <>
@@ -446,8 +482,13 @@ function RunPage({
           </>
         }
       />
-      <div ref={page} className="grid items-start gap-5 md:grid-cols-[260px_minmax(0,1fr)]">
-        <aside className="flex flex-col gap-3 md:sticky md:top-3">
+      <div
+        ref={page}
+        className={
+          focus ? 'mx-auto w-full max-w-[1100px]' : 'grid items-start gap-5 md:grid-cols-[260px_minmax(0,1fr)]'
+        }
+      >
+        <aside hidden={focus} className="flex flex-col gap-3 md:sticky md:top-3">
           <StageRail
             stages={stages}
             span={runSpan(run, stages, now)}
@@ -463,7 +504,7 @@ function RunPage({
           <RunDetails run={run} />
         </aside>
         <div className="flex min-w-0 flex-col gap-3">
-          <RunStatusStrip run={run} />
+          <RunStatusStrip run={run} focus={focus} onFocus={setFocus} />
           <RunConversation
             wsId={wsId}
             run={run}
@@ -471,9 +512,10 @@ function RunPage({
             tasks={isTerminalStatus(run.status) ? [] : currentTasks(events)}
             waitingSince={waitingForRunnerSince(run)}
             now={now}
+            focus={focus}
             onOpen={setDrawer}
           />
-          <ContinueForm wsId={wsId} run={run} />
+          <ContinueForm wsId={wsId} run={run} hidden={focus} />
         </div>
       </div>
       <RunActivityDrawer

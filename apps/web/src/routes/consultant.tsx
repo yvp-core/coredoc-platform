@@ -308,6 +308,30 @@ function NoAccess({ email, workspaceName }: { email: string; workspaceName: stri
   );
 }
 
+const WELCOME = [
+  'Please answer from your own professional knowledge, without AI tools. Your expertise is what is needed here.',
+  'Suggested answers are only suggestions. If none fits exactly, write the answer in your own words under “Own answer”.',
+  'Everything you write is used in further reasoning, so the more you explain in your own words, the more accurate the result.',
+  'If something is unclear or does not work, contact the person who invited you.',
+];
+
+/** Open on every load of the page: its state is kept nowhere. On a wide screen it is a band of limited height. */
+function WelcomeNote() {
+  return (
+    <details
+      open
+      className="shrink-0 border-b border-border bg-surface px-4 py-2.5 text-[13.5px] text-ink-2 md:max-h-[45dvh] md:overflow-y-auto"
+    >
+      <summary className="cursor-pointer text-[14px] font-medium text-ink-1">Welcome</summary>
+      <ul className="mt-1.5 flex list-disc flex-col gap-1 pl-5 leading-[1.45]">
+        {WELCOME.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 function ConsultantLayout({ workspace, email }: { workspace: Workspace; email: string }) {
   const { slug } = useParams({ from: '/consultant/$slug' });
   const { run, offset = 0 } = useSearch({ from: '/consultant/$slug' });
@@ -355,48 +379,53 @@ function ConsultantLayout({ workspace, email }: { workspace: Workspace; email: s
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1">
-        <nav
-          aria-label="Runs"
-          className={`${run ? 'hidden md:flex' : 'flex'} w-full shrink-0 flex-col gap-3 overflow-y-auto border-r border-border bg-surface px-3 py-4 md:w-[300px]`}
-        >
-          <h2 className="px-2 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-ink-3">Runs</h2>
-          <KeepLoaded query={runs}>
-            {(list) => <RunsPanel slug={slug} list={list} selected={run} offset={offset} />}
-          </KeepLoaded>
-        </nav>
+      {/* On a small screen this whole area scrolls, so the note leaves with the content; on a wide one each column scrolls. */}
+      <div data-page-scroll className="flex min-h-0 flex-1 flex-col overflow-y-auto md:overflow-visible">
+        <WelcomeNote />
 
-        {/* A block scroller, not a flex row: as a flex item the column would be held to the viewport height. */}
-        <main className={`${run ? 'block' : 'hidden md:block'} min-w-0 flex-1 overflow-y-auto`}>
-          <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 p-4 sm:p-6">
-            {run && (
-              <Link
-                to="/consultant/$slug"
-                params={{ slug }}
-                search={{ offset: offset || undefined }}
-                className="-my-1 inline-flex min-h-11 items-center gap-1 self-start text-[13.5px] text-ink-2 hover:text-ink-1 md:hidden"
-              >
-                <ChevronLeft className="size-4" aria-hidden="true" />
-                All runs
-              </Link>
-            )}
-            {!run ? (
-              <>
-                <h1 className={H1}>Runs</h1>
-                <EmptyBox>Choose a run to see its questions.</EmptyBox>
-              </>
-            ) : isStatus(questions.error, 404) ? (
-              <>
-                <h1 className={H1}>Runs</h1>
-                <EmptyBox>This run is not available. Choose another run from the list.</EmptyBox>
-              </>
-            ) : (
-              <KeepLoaded query={questions}>
-                {(data) => <RunView data={data} wsId={workspace.id} pageStore={pageStore} />}
-              </KeepLoaded>
-            )}
-          </div>
-        </main>
+        <div className="flex flex-1 md:min-h-0">
+          <nav
+            aria-label="Runs"
+            className={`${run ? 'hidden md:flex' : 'flex'} w-full shrink-0 flex-col gap-3 border-r md:overflow-y-auto border-border bg-surface px-3 py-4 md:w-[300px]`}
+          >
+            <h2 className="px-2 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-ink-3">Runs</h2>
+            <KeepLoaded query={runs}>
+              {(list) => <RunsPanel slug={slug} list={list} selected={run} offset={offset} />}
+            </KeepLoaded>
+          </nav>
+
+          {/* A block scroller, not a flex row: as a flex item the column would be held to the viewport height. */}
+          <main className={`${run ? 'block' : 'hidden md:block'} min-w-0 flex-1 md:overflow-y-auto`}>
+            <div className="mx-auto flex w-full max-w-[1100px] flex-col gap-4 p-4 sm:p-6">
+              {run && (
+                <Link
+                  to="/consultant/$slug"
+                  params={{ slug }}
+                  search={{ offset: offset || undefined }}
+                  className="-my-1 inline-flex min-h-11 items-center gap-1 self-start text-[13.5px] text-ink-2 hover:text-ink-1 md:hidden"
+                >
+                  <ChevronLeft className="size-4" aria-hidden="true" />
+                  All runs
+                </Link>
+              )}
+              {!run ? (
+                <>
+                  <h1 className={H1}>Runs</h1>
+                  <EmptyBox>Choose a run to see its questions.</EmptyBox>
+                </>
+              ) : isStatus(questions.error, 404) ? (
+                <>
+                  <h1 className={H1}>Runs</h1>
+                  <EmptyBox>This run is not available. Choose another run from the list.</EmptyBox>
+                </>
+              ) : (
+                <KeepLoaded query={questions}>
+                  {(data) => <RunView data={data} wsId={workspace.id} pageStore={pageStore} />}
+                </KeepLoaded>
+              )}
+            </div>
+          </main>
+        </div>
       </div>
     </div>
   );
