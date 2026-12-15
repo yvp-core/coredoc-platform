@@ -175,6 +175,13 @@ export class MembersService {
     return this.controlPlane.updateMemberRole(workspaceId, userId, role);
   }
 
+  async updateMemberSlackEmail(workspaceId: string, userId: string, slackEmail: string | null) {
+    if (!(await this.controlPlane.getMember(workspaceId, userId))) {
+      throw new NotFoundException('Member not found');
+    }
+    return this.controlPlane.updateMemberSlackEmail(workspaceId, userId, slackEmail?.toLowerCase() ?? null);
+  }
+
   async listPendingInvites(workspaceId: string) {
     const workspace = await this.controlPlane.getWorkspaceById(workspaceId);
     if (!workspace) {

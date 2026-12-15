@@ -313,6 +313,15 @@ export class ControlPlaneService {
     });
   }
 
+  async updateMemberSlackEmail(workspaceId: string, userId: string, slackEmail: string | null) {
+    const member = await this.prisma.workspaceMember.update({
+      where: { workspaceId_userId: { workspaceId, userId } },
+      data: { slackEmail },
+      include: WORKSPACE_ROLE,
+    });
+    return withRole(member);
+  }
+
   async removeMember(workspaceId: string, userId: string) {
     await this.prisma.workspaceMember.delete({
       where: { workspaceId_userId: { workspaceId, userId } },

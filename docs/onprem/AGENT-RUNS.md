@@ -729,9 +729,10 @@ them the server does not start.
 
 - Create a Slack app in your workspace with the bot scopes `users:read`, `users:read.email` and
   `chat:write`, install it, and give the server its bot token (`xoxb-…`).
-- The member is found in Slack by the email they have in Coredoc. When Slack has no user with
-  that email, or refuses the token or a scope, the run gets a warning that the message was not
-  sent and keeps waiting.
+- The member is found in Slack by the email they have in Coredoc. For a member whose Slack email
+  differs, an admin sets it in **Teams → Members** (column **Slack email**). When Slack has no
+  user with that email, or refuses the token or a scope, the run gets a warning that the message
+  was not sent and keeps waiting.
 - A run a Jira label or status started has no starter and sends no Slack message.
 - A message nobody tried to send for a day is dropped, so setting the variables later does not
   message members about runs that waited or ended long before.

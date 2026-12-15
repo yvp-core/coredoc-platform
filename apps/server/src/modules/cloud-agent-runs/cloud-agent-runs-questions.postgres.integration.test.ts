@@ -673,6 +673,17 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       expect(await warnings(run.id)).toEqual([]);
     });
 
+    it('finds the member by their Slack email when an admin set one', async () => {
+      const member = { workspaceId_userId: { workspaceId, userId: MEMBER.id } };
+      await prisma.workspaceMember.update({ where: member, data: { slackEmail: 'm@slack.example.com' } });
+      slack.users = new Map([['m@slack.example.com', 'U_ALIAS']]);
+      await parkQuestion();
+      await sweep.tick();
+      await prisma.workspaceMember.update({ where: member, data: { slackEmail: null } });
+
+      expect(slack.sent.map((sent) => sent.userId)).toEqual(['U_ALIAS']);
+    });
+
     it('is not sent for a run of a workspace the Slack app does not serve', async () => {
       slackNotices.workspaceId = otherWorkspaceId;
       const { run } = await parkQuestion();

@@ -11,6 +11,7 @@ import {
   resendInvite,
   revokeInvite,
   updateMemberRole,
+  updateMemberSlackEmail,
 } from '@/api/queries/members';
 import type { Member, PendingInvite } from '@/api/types';
 import { EmptyNote } from '@/components/empty-note';
@@ -141,6 +142,19 @@ function MemberRow({
     onError: (err) => setError(message(err, 'Failed to remove member')),
   });
 
+  const [slackEmailResets, setSlackEmailResets] = useState(0);
+  const slackEmailMutation = useMutation({
+    mutationFn: updateMemberSlackEmail,
+    onSuccess: () => {
+      setError(null);
+      invalidate();
+    },
+    onError: (err) => {
+      setError(message(err, 'Failed to update the Slack email'));
+      setSlackEmailResets((count) => count + 1);
+    },
+  });
+
   const busy = roleMutation.isPending || removeMutation.isPending;
 
   return (
@@ -172,6 +186,26 @@ function MemberRow({
             <Badge variant="neutral">{title(member.role)}</Badge>
           )}
         </Td>
+        <Td>
+          {canManage ? (
+            <Input
+              // Remounted when the saved value changes or an edit is refused, so it shows what is saved.
+              key={`${member.slackEmail ?? ''}:${slackEmailResets}`}
+              type="email"
+              defaultValue={member.slackEmail ?? ''}
+              placeholder="Same as the email"
+              aria-label={`Slack email for ${member.email}`}
+              onBlur={(event) => {
+                const slackEmail = event.target.value.trim() || null;
+                if (slackEmail !== member.slackEmail) {
+                  slackEmailMutation.mutate({ wsId, userId: member.userId, slackEmail });
+                }
+              }}
+            />
+          ) : (
+            <span className="text-ink-4">{member.slackEmail}</span>
+          )}
+        </Td>
         <Td className="text-ink-4">{formatRelativeTime(member.joinedAt)}</Td>
         <Td className="w-8">
           {managed && (
@@ -196,7 +230,7 @@ function MemberRow({
       </Tr>
       {error && (
         <tr>
-          <Td colSpan={4} className="text-left">
+          <Td colSpan={5} className="text-left">
             <p className={ERROR_CLASS}>{error}</p>
           </Td>
         </tr>
@@ -407,11 +441,12 @@ export function MembersPanel({
             <Card>
               <CardHead title="Members" sub={`${active.length} active`} />
               <CardBody className="pt-2">
-                <Table minWidth={620}>
+                <Table minWidth={820}>
                   <thead>
                     <tr>
                       <Th>Member</Th>
                       <Th>Role</Th>
+                      <Th>Slack email</Th>
                       <Th>Joined</Th>
                       <Th />
                     </tr>
