@@ -23,8 +23,8 @@ interface Draft {
 
 const EMPTY: Draft = { labels: [], other: '', otherChosen: false };
 
-/** The questions of one card, each its own block between hairlines. */
-const QUESTION_LIST = 'flex flex-col divide-y divide-border-soft';
+/** The questions of one card, each its own block between hairlines. A long link or address wraps inside the card. */
+const QUESTION_LIST = 'flex flex-col divide-y divide-border-soft wrap-anywhere';
 const QUESTION_BLOCK = 'py-4 first:pt-0 last:pb-0';
 
 function isAnswered(question: AskedQuestion, draft: Draft): boolean {
@@ -60,11 +60,11 @@ function QuestionFields({
   };
 
   return (
-    <fieldset className="flex flex-col gap-2">
+    <fieldset className="flex min-w-0 flex-col gap-2">
       <legend className="flex flex-wrap items-center gap-2 text-[13.5px] text-ink-1">
         <Badge variant="neutral">{question.header}</Badge>
         <IntentMarkdown inline noRemote text={question.question} />
-        {question.multiSelect && <span className="text-[12px] text-ink-4">Choose any</span>}
+        {question.multiSelect && <span className="whitespace-nowrap text-[12px] text-ink-4">Choose any</span>}
       </legend>
       {question.options.map((option) => (
         <label
@@ -93,7 +93,7 @@ function QuestionFields({
       {freeText && (
         <div className="flex items-center gap-2 px-3 text-[13.5px]">
           {!question.multiSelect && (
-            <label className="flex items-center gap-2">
+            <label className="flex shrink-0 items-center gap-2">
               <input
                 type="radio"
                 name={name}

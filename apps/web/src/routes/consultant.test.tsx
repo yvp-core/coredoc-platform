@@ -337,6 +337,46 @@ describe('consultant page', () => {
     expect(requested.some((url) => url.includes('/questions'))).toBe(false);
   });
 
+  it('shows the welcome note open on every load, with or without a run chosen', async () => {
+    const first = mount('/consultant/acme');
+    await screen.findByRole('navigation', { name: 'Runs' });
+    const note = screen.getByText('Welcome').closest('details')!;
+    expect(note).toHaveAttribute('open');
+    expect(within(note).getAllByRole('listitem')).toHaveLength(4);
+    expect(note).toHaveTextContent('Please answer from your own professional knowledge, without AI tools.');
+    expect(note).toHaveTextContent('contact the person who invited you');
+    expect(first.state.location.search).toEqual({});
+
+    cleanup();
+    mount(`/consultant/acme?run=${RUN_A}`);
+    await screen.findByRole('heading', { level: 1, name: 'Export settings' });
+    expect(screen.getByText('Welcome').closest('details')).toHaveAttribute('open');
+  });
+
+  it('puts the wrap class over a question, its options and its answer, with a long unbroken link in them', async () => {
+    const link = `https://files.example.test/${'exports-and-reports-'.repeat(12)}guide.html`;
+    records[RUN_A] = [
+      {
+        ...OPEN_RECORD,
+        questions: [
+          {
+            ...OPEN_RECORD.questions[0]!,
+            question: `Which format from ${link} should be the default?`,
+            options: [{ label: 'CSV', description: `As described at ${link}` }],
+          },
+        ],
+      },
+      { ...ANSWERED_RECORD, answers: [{ labels: ['Up'] }, { labels: [], other: `See ${link}` }] },
+    ];
+    mount(`/consultant/acme?run=${RUN_A}`);
+    await screen.findByRole('link', { name: '1 question waits for an answer' });
+    const open = within(tile('r-open', 0));
+    expect(open.getByRole('link', { name: link }).closest('.wrap-anywhere')).not.toBeNull();
+    expect(open.getByText(`As described at ${link}`).closest('.wrap-anywhere')).not.toBeNull();
+    fireEvent.click(head(tile('r-answered', 1)));
+    expect(within(tile('r-answered', 1)).getByText(`See ${link}`).closest('.wrap-anywhere')).not.toBeNull();
+  });
+
   it('selects a run through the URL and moves focus to its heading', async () => {
     const router = mount(`/consultant/acme?run=${RUN_A}`);
     const heading = await screen.findByRole('heading', { level: 1, name: 'Export settings' });

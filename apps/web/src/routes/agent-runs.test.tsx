@@ -904,6 +904,129 @@ describe('agent runs routes', () => {
       expect(scrolled).toEqual([`run-question-${REQUEST_ID}`]);
     });
 
+    it('shows the open questions full screen and back, keeping what was typed, with the mode in the URL', async () => {
+      const router = mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const strip = await screen.findByRole('region', { name: 'Run status' });
+      const card = screen.getByRole('region', { name: 'Question from the agent' });
+      const sections = screen.getByRole('navigation', { name: 'Workspace sections' });
+      const sidebar = screen.getByLabelText('Run details').closest('aside')!;
+      fireEvent.change(within(section(card, 'Formats')).getByLabelText('Other answer'), {
+        target: { value: 'Parquet' },
+      });
+
+      fireEvent.click(within(strip).getByRole('button', { name: 'Full screen' }));
+      const exit = await within(strip).findByRole('button', { name: 'Exit full screen' });
+      expect(router.state.location.search).toEqual({ focus: true });
+      expect(sections).toHaveAttribute('hidden');
+      expect(screen.queryByRole('navigation', { name: 'Workspace sections' })).toBeNull();
+      expect(screen.queryByRole('banner')).toBeNull();
+      expect(sidebar).toHaveAttribute('hidden');
+      expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+      // Only the open question is left of the conversation, in the same card.
+      expect(within(screen.getByRole('region', { name: 'Conversation' })).getAllByRole('listitem')).toHaveLength(1);
+      expect(screen.getByRole('region', { name: 'Question from the agent' })).toBe(card);
+      expect(within(section(card, 'Formats')).getByLabelText('Other answer')).toHaveValue('Parquet');
+
+      fireEvent.click(exit);
+      await within(strip).findByRole('button', { name: 'Full screen' });
+      expect(router.state.location.search).toEqual({});
+      // The toggle replaces the history entry, so Back leaves the page and does not return to full screen.
+      expect(router.history.length).toBe(1);
+      expect(sections).not.toHaveAttribute('hidden');
+      expect(sidebar).not.toHaveAttribute('hidden');
+      expect(screen.getByRole('heading', { level: 1, name: 'PROJ-7' })).toBeInTheDocument();
+      expect(within(section(card, 'Formats')).getByLabelText('Other answer')).toHaveValue('Parquet');
+    });
+
+    it('opens full screen from a link and leaves it on Escape', async () => {
+      const router = mount(`/w/acme/agent-runs/${RUN_ID}?focus=true`);
+      const strip = await screen.findByRole('region', { name: 'Run status' });
+      expect(within(strip).getByRole('button', { name: 'Exit full screen' })).toBeInTheDocument();
+      expect(screen.queryByRole('navigation', { name: 'Workspace sections' })).toBeNull();
+
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      await within(strip).findByRole('button', { name: 'Full screen' });
+      expect(router.state.location.search).toEqual({});
+      expect(screen.getByRole('navigation', { name: 'Workspace sections' })).toBeInTheDocument();
+    });
+
+    it('says so when nothing waits in full screen, and offers full screen only for an open question', async () => {
+      detail = run({ status: 'running', questions: [], assumptions: [] });
+      mount(`/w/acme/agent-runs/${RUN_ID}?focus=true`);
+      const strip = await screen.findByRole('region', { name: 'Run status' });
+      expect(screen.getByText('No question is waiting for an answer.')).toBeInTheDocument();
+
+      fireEvent.click(within(strip).getByRole('button', { name: 'Exit full screen' }));
+      await waitFor(() => expect(within(strip).queryByRole('button', { name: 'Exit full screen' })).toBeNull());
+      expect(within(strip).queryByRole('button', { name: 'Full screen' })).toBeNull();
+    });
+
+    it('keeps full screen on Escape pressed in an answer field, and on the Escape that closes a drawer', async () => {
+      specs = [spec(2, 'draft', { markdown: '# Plan\n\nTwo ways forward.' })];
+      const asked = { ...openQuestion(), draftVersion: 2 };
+      detail = { ...detail, openQuestion: asked, questions: [asked] };
+      const router = mount(`/w/acme/agent-runs/${RUN_ID}?focus=true`);
+      const strip = await screen.findByRole('region', { name: 'Run status' });
+      const card = screen.getByRole('region', { name: 'Question from the agent' });
+
+      const field = within(section(card, 'Formats')).getByLabelText('Other answer');
+      fireEvent.change(field, { target: { value: 'Parquet' } });
+      fireEvent.keyDown(field, { key: 'Escape' });
+      fireEvent.keyDown(document.body, { key: 'Escape', isComposing: true });
+
+      fireEvent.click(within(card).getByRole('button', { name: 'Draft v2' }));
+      const drawer = await screen.findByRole('dialog', { name: 'Spec' });
+      expect(router.state.location.search).toEqual({ focus: true, spec: 2 });
+      fireEvent.keyDown(drawer, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Spec' })).toBeNull());
+
+      expect(router.state.location.search).toEqual({ focus: true });
+      expect(within(strip).getByRole('button', { name: 'Exit full screen' })).toBeInTheDocument();
+      expect(field).toHaveValue('Parquet');
+    });
+
+    it('keeps the navigation when a run asked for in full screen does not load', async () => {
+      const answer = fetch;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string, init?: RequestInit) =>
+          new URL(url, 'http://local.test').pathname === `/api/v1/workspaces/ws1/cloud-agent-runs/${RUN_ID}`
+            ? new Response(JSON.stringify({ statusCode: 404, message: 'Run not found' }), { status: 404 })
+            : answer(url, init),
+        ),
+      );
+      mount(`/w/acme/agent-runs/${RUN_ID}?focus=true`);
+      expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+      expect(screen.getByRole('navigation', { name: 'Workspace sections' })).toBeInTheDocument();
+      expect(screen.getByRole('banner')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Exit full screen' })).toBeNull();
+    });
+
+    it('puts the wrap class over a question, its options and a long unbroken link in them', async () => {
+      const link = `https://files.example.test/${'exports-and-reports-'.repeat(12)}guide.html`;
+      const asked = {
+        ...openQuestion(),
+        questions: [
+          {
+            question: `Which layout from ${link} applies?`,
+            header: 'Layout',
+            options: [
+              { label: 'First', description: `As described at ${link}` },
+              { label: 'Second', description: 'The other one' },
+            ],
+            multiSelect: false,
+          },
+        ],
+      };
+      detail = { ...detail, openQuestion: asked, questions: [asked] };
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      expect(within(card).getByRole('link', { name: link }).closest('.wrap-anywhere')).not.toBeNull();
+      expect(within(card).getByText(`As described at ${link}`).closest('.wrap-anywhere')).not.toBeNull();
+      // The row with the free-text field is not a wrapping one: its label keeps its width.
+      expect(within(card).getByText('Other').closest('label')).toHaveClass('shrink-0');
+    });
+
     it('saves each question on its own and sends with the last one, after a warning', async () => {
       mount(`/w/acme/agent-runs/${RUN_ID}`);
       const card = await screen.findByRole('region', { name: 'Question from the agent' });

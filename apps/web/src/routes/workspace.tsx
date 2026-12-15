@@ -16,7 +16,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { useState } from 'react';
+import { createContext, useContext, useLayoutEffect, useState } from 'react';
 
 const RAIL_COLLAPSED_KEY = 'coredoc.rail.collapsed';
 
@@ -33,6 +33,20 @@ import { meQueryOptions } from '../api/queries/me.js';
 import { reposQueryOptions } from '../api/queries/repos.js';
 import { workspaceConfigQueryOptions } from '../api/queries/workspace-config.js';
 import type { MeResponse, Workspace } from '../api/types.js';
+
+const HideShellChrome = createContext<(hidden: boolean) => void>(() => undefined);
+
+/**
+ * Hides the shell's bar and navigation while the calling page is on screen and asks for it. The page
+ * asks, not the URL: a page that failed to load, and so offers no way back, never leaves the shell hidden.
+ */
+export function useHideShellChrome(hidden: boolean): void {
+  const hide = useContext(HideShellChrome);
+  useLayoutEffect(() => {
+    hide(hidden);
+    return () => hide(false);
+  }, [hide, hidden]);
+}
 
 /** Pure lookup so the redirect-on-unknown-slug decision is a plain function. */
 export function findWorkspace(me: MeResponse, slug: string): Workspace | undefined {
@@ -185,10 +199,15 @@ export function WorkspaceShell() {
   };
 
   const handleLogout = useLogout();
+  // Hidden, not unmounted: the bar keeps its run notifications going.
+  const [chromeHidden, setChromeHidden] = useState(false);
 
   return (
     <div className="flex h-screen flex-col bg-ground text-ink-1">
-      <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-border bg-surface px-4">
+      <header
+        hidden={chromeHidden}
+        className="flex h-[52px] shrink-0 items-center gap-3 border-b border-border bg-surface px-4"
+      >
         <button
           type="button"
           aria-label={navOpen ? 'Close navigation' : 'Open navigation'}
@@ -244,6 +263,7 @@ export function WorkspaceShell() {
       <div className="relative flex min-h-0 flex-1">
         <nav
           aria-label="Workspace sections"
+          hidden={chromeHidden}
           className={`${navOpen ? 'absolute inset-y-0 left-0 z-30 flex bg-ground shadow-card' : 'hidden'} ${collapsed ? 'w-[56px]' : 'w-[220px]'} shrink-0 flex-col gap-0.5 overflow-y-auto p-3 md:static md:flex md:bg-ground md:shadow-none`}
         >
           {nav.map((item) => (
@@ -276,7 +296,9 @@ export function WorkspaceShell() {
 
         <main className="min-w-0 flex-1 overflow-y-auto">
           <div className="mx-auto flex flex-col gap-4 p-6">
-            <Outlet />
+            <HideShellChrome.Provider value={setChromeHidden}>
+              <Outlet />
+            </HideShellChrome.Provider>
           </div>
         </main>
       </div>
