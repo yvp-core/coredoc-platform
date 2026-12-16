@@ -263,12 +263,15 @@ function maskSecretKeyedValues(value: string): string {
 
 /**
  * A value, not a body: kept regardless of ALLOW_SOURCES_IN_GRAPH, bounded so it cannot carry one.
- * The graph leaves the machine, so a secret-named value is dropped and any other is masked before the cut.
+ * A deployment that stores bodies anyway gets the room a long constant needs (an SQL select list,
+ * a field map). The graph leaves the machine, so a secret-named value is dropped and any other is
+ * masked before the cut.
  */
 function redactedValue(name: string, value: string | undefined): string | undefined {
   if (value === undefined || isSecretName(name)) return undefined;
   const redacted = redactSecrets(maskSecretKeyedValues(value)).replace(OPAQUE_LITERAL, '$1[REDACTED]$1');
-  return redacted.length > 200 ? `${redacted.slice(0, 200)}…` : redacted;
+  const cap = allowSourcesInGraph() ? 4000 : 200;
+  return redacted.length > cap ? `${redacted.slice(0, cap)}…` : redacted;
 }
 
 function transformClass(cls: ClassNode, repoId: string): GraphNode {

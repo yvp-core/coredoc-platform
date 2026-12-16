@@ -49,7 +49,10 @@ export function resolveWorkspaceScope(workspaceRepos: WorkspaceRepo[], targetRep
   // form the tool schema advertises, not just a bare name: the cloud workspace
   // is flat (no projects), so match on the repo segment after the last slash.
   if (targetRepo) {
-    const bareTarget = targetRepo.includes('/') ? targetRepo.split('/').pop()! : targetRepo;
+    // A filesystem path (the schema advertises it too) names its repo in some segment, not always
+    // the last: a worktree is `<repo>/<branch>`, a package is `<repo>/packages/x`. Deepest match wins.
+    const segments = targetRepo.split(/[/\\]/).filter(Boolean).reverse();
+    const bareTarget = segments.find((s) => workspaceRepos.some((r) => r.repoName === s || r.repoKey === s));
     const matched = workspaceRepos.filter((r) => r.repoName === bareTarget || r.repoKey === bareTarget);
     if (matched.length === 0) {
       throw new UnknownWorkspaceScopeError(

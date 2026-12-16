@@ -841,6 +841,88 @@ describe('get_callers Tool Handler', () => {
       for (const [params] of findCode.mock.calls) expect(params.types).toEqual([NodeType.Function]);
       expect(result.data).toContain('not found');
     });
+
+    it('lists every same-named function for a qualifier that declares none, and picks no target', async () => {
+      const findFunction = vi.fn().mockResolvedValue(null);
+      const fn = (id: string, name: string, filePath: string, startLine: number) => ({
+        id,
+        name,
+        type: NodeType.Function,
+        filePath,
+        startLine,
+      });
+      const findCode = vi.fn(async (params: { pattern: string }) =>
+        params.pattern === 'save'
+          ? [
+              fn('h:method:src/base.ts:BaseRepo.save', 'save', 'src/base.ts', 12),
+              fn('h:method:src/orders.ts:OrderService.save', 'save', 'src/orders.ts', 40),
+              fn('h:function:src/util.ts:saveAll', 'saveAll', 'src/util.ts', 3),
+            ]
+          : [],
+      );
+      const findCallers = vi.fn();
+      const mockRepo = createMockRepository({ findFunction, findCode, findCallers });
+      getRepository.mockResolvedValue(mockRepo);
+
+      const result = await handleFindCallers(
+        { functionName: 'UserRepo.save' },
+        mockScope,
+        'summary',
+        defaultDetailLevel,
+        defaultDetailConfig,
+        mockRepo,
+      );
+
+      expect(result.data).toContain("no class named 'UserRepo' declares it");
+      expect(result.data).toContain('`BaseRepo.save` (src/base.ts:12), `OrderService.save` (src/orders.ts:40).');
+      expect(result.data).not.toContain('saveAll');
+      expect(result.data).toContain("only if 'UserRepo' inherits from it");
+      expect(findCallers).not.toHaveBeenCalled();
+    });
+
+    it('resolves a nested qualifier by its last segment', async () => {
+      const findFunction = vi.fn(async (_name: string, _hashes: string[], _hint?: string, className?: string) =>
+        className === 'Inner'
+          ? { id: 'h:method:a.ts:Inner.run', name: 'run', className: 'Inner', filePath: 'a.ts', startLine: 3 }
+          : null,
+      );
+      const node = (id: string, filePath: string) => ({
+        id,
+        name: 'run',
+        type: NodeType.Function,
+        filePath,
+        startLine: 3,
+      });
+      const one = [node('h:method:a.ts:Inner.run', 'a.ts'), node('h:method:c.ts:SpinnerInner.run', 'c.ts')];
+      const call = (findCode: ReturnType<typeof vi.fn>) => {
+        const mockRepo = createMockRepository({ findFunction, findCode });
+        getRepository.mockResolvedValue(mockRepo);
+        return handleFindCallers(
+          { functionName: 'Outer.Inner.run' },
+          mockScope,
+          'summary',
+          defaultDetailLevel,
+          defaultDetailConfig,
+          mockRepo,
+        );
+      };
+
+      expect((await call(vi.fn().mockResolvedValue(one))).data).not.toContain('not found');
+      expect(findFunction).toHaveBeenLastCalledWith('run', mockScope.repoHashes, 'a.ts', 'Inner');
+
+      // Two classes named Inner declare it: the outer segment cannot tell them apart, so neither is picked.
+      const two = [...one, node('h:method:b.ts:Inner.run', 'b.ts')];
+      expect((await call(vi.fn().mockResolvedValue(two))).data).toContain('not found');
+
+      // A window cut at the cap may hide another Inner past it: one visible owner is not proof of one.
+      const capped = [
+        ...one,
+        ...Array.from({ length: 48 }, (_, i) => node(`h:method:o${i}.ts:Other${i}.run`, `o${i}.ts`)),
+      ];
+      findFunction.mockClear();
+      await call(vi.fn().mockResolvedValue(capped));
+      expect(findFunction).not.toHaveBeenCalledWith('run', mockScope.repoHashes, 'a.ts', 'Inner');
+    });
   });
 
   // ===========================================================================
@@ -918,7 +1000,9 @@ describe('get_callers Tool Handler', () => {
         mockRepo,
       );
 
-      expect(result.data).toBe("Function 'ghostFn' not found in scope");
+      expect(result.data).toBe(
+        "Function 'ghostFn' not found in scope. If a library, an SDK or the platform declares it, its call sites are not indexed by name here — search the source",
+      );
     });
 
     it('leaves non-empty results untouched and never queries coverage (lazy)', async () => {
