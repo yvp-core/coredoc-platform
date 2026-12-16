@@ -105,11 +105,20 @@ export async function findFunctionByName(
   const { lookupName, requestedClassName } = parseFunctionName(input);
   const exact = await repository.findFunction(lookupName, repoHashes, fileHint, requestedClassName);
   if (exact) return exact;
-  // `Outer.Inner.method` / `pkg.Class.method`: a class node carries its simple name.
+  // `Outer.Inner.method` / `pkg.Class.method`: a class node carries its simple name, so the outer
+  // segments cannot be checked. Taken only when one class of that simple name declares the method:
+  // with two (`Foo.Builder.build`, `Bar.Builder.build`) either answer could be the wrong class.
   const simpleClass = requestedClassName?.split('.').pop();
   if (simpleClass && simpleClass !== requestedClassName) {
-    const nested = await repository.findFunction(lookupName, repoHashes, fileHint, simpleClass);
-    if (nested) return nested;
+    // A method id ends in `<Class>.<method>`, after the path's `:` or an outer class's `.`.
+    const tail = `${simpleClass}.${lookupName}`;
+    const owned = (
+      await repository.findCode({ pattern: lookupName, types: [NodeType.Function], limit: CANDIDATE_LIMIT }, repoHashes)
+    ).filter((c) => c.name === lookupName && (c.id.endsWith(`:${tail}`) || c.id.endsWith(`.${tail}`)));
+    if (owned.length === 1) {
+      const nested = await repository.findFunction(lookupName, repoHashes, owned[0]!.filePath, simpleClass);
+      if (nested) return nested;
+    }
   }
   const { names, filePaths, truncated } = await canonicalFunctionCandidates(repository, input, repoHashes, fileHint);
   return names.length === 1 && !truncated ? repository.findFunction(names[0]!, repoHashes, filePaths[0]) : null;

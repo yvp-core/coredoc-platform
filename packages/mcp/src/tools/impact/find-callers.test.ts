@@ -886,19 +886,33 @@ describe('get_callers Tool Handler', () => {
           ? { id: 'h:method:a.ts:Inner.run', name: 'run', className: 'Inner', filePath: 'a.ts', startLine: 3 }
           : null,
       );
-      const mockRepo = createMockRepository({ findFunction, findCode: vi.fn().mockResolvedValue([]) });
-      getRepository.mockResolvedValue(mockRepo);
+      const node = (id: string, filePath: string) => ({
+        id,
+        name: 'run',
+        type: NodeType.Function,
+        filePath,
+        startLine: 3,
+      });
+      const one = [node('h:method:a.ts:Inner.run', 'a.ts'), node('h:method:c.ts:SpinnerInner.run', 'c.ts')];
+      const call = (findCode: ReturnType<typeof vi.fn>) => {
+        const mockRepo = createMockRepository({ findFunction, findCode });
+        getRepository.mockResolvedValue(mockRepo);
+        return handleFindCallers(
+          { functionName: 'Outer.Inner.run' },
+          mockScope,
+          'summary',
+          defaultDetailLevel,
+          defaultDetailConfig,
+          mockRepo,
+        );
+      };
 
-      const result = await handleFindCallers(
-        { functionName: 'Outer.Inner.run' },
-        mockScope,
-        'summary',
-        defaultDetailLevel,
-        defaultDetailConfig,
-        mockRepo,
-      );
+      expect((await call(vi.fn().mockResolvedValue(one))).data).not.toContain('not found');
+      expect(findFunction).toHaveBeenLastCalledWith('run', mockScope.repoHashes, 'a.ts', 'Inner');
 
-      expect(result.data).not.toContain('not found');
+      // Two classes named Inner declare it: the outer segment cannot tell them apart, so neither is picked.
+      const two = [...one, node('h:method:b.ts:Inner.run', 'b.ts')];
+      expect((await call(vi.fn().mockResolvedValue(two))).data).toContain('not found');
     });
   });
 
