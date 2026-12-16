@@ -1374,7 +1374,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       expect(await consultantRecord(runId)).toEqual([
         expect.objectContaining({
           questions: [expect.objectContaining({ index: 0, question: 'Which layout applies?' })],
-          otherOpen: 2,
+          otherOpen: 1,
         }),
       ]);
     });

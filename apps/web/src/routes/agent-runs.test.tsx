@@ -904,6 +904,117 @@ describe('agent runs routes', () => {
       expect(scrolled).toEqual([`run-question-${REQUEST_ID}`]);
     });
 
+    describe('a round of questions asked as one request', () => {
+      /** Every fifth question is the consultant's: 40 of 200. The first three of each audience are saved. */
+      const round = (count = 200) => {
+        const questions = Array.from({ length: count }, (_, index) => ({
+          question: `Which layout suits section ${index + 1}?`,
+          header: `Section ${index + 1}`,
+          options: [
+            { label: 'Compact', description: 'One line per item' },
+            { label: 'Detailed', description: 'One section per item' },
+          ],
+          multiSelect: false,
+          audience: index % 5 === 0 ? 'consultant' : 'team',
+        }));
+        const saved = new Set([0, 5, 10, 1, 2, 3]);
+        return {
+          ...openQuestion(),
+          label: 'Round 2',
+          questions,
+          slots: questions.map((_, index) =>
+            saved.has(index)
+              ? { labels: ['Compact'], answeredBy: null, answeredAt: `2026-10-10T09:${10 + index}:00.000Z` }
+              : null,
+          ),
+        };
+      };
+
+      beforeEach(() => {
+        detail = run({
+          workflow: NO_REPOSITORIES,
+          status: 'awaiting_answer',
+          currentTurn: null,
+          openQuestion: round(),
+          questions: [round()],
+          assumptions: [],
+        });
+      });
+
+      it('heads the request with its label and shows its progress by audience, in the strip and in the card', async () => {
+        mount(`/w/acme/agent-runs/${RUN_ID}`);
+        const strip = await screen.findByRole('region', { name: 'Run status' });
+        const card = screen.getByRole('region', { name: 'Question from the agent' });
+
+        expect(within(strip).getByRole('status')).toHaveTextContent(
+          'Awaiting an answer · Consultant 3 of 40 · Team 3 of 160',
+        );
+        expect(within(card).getByText('Round 2')).toBeInTheDocument();
+        expect(within(card).getByText('Consultant 3 of 40 · Team 3 of 160')).toBeInTheDocument();
+        // When it was asked, when its last answer was saved, and how long it has waited.
+        expect(card).toHaveTextContent(/Asked .+ · last answer saved .+ · waiting \d/);
+        expect(within(card).getAllByRole('group')).toHaveLength(200);
+      });
+
+      it('leaves only the unanswered questions on request, in full screen too', async () => {
+        mount(`/w/acme/agent-runs/${RUN_ID}?focus=true`);
+        const card = await screen.findByRole('region', { name: 'Question from the agent' });
+        expect(within(screen.getByRole('region', { name: 'Run status' })).getByRole('status')).toHaveTextContent(
+          'Consultant 3 of 40 · Team 3 of 160',
+        );
+
+        fireEvent.click(within(card).getByRole('checkbox', { name: 'Unanswered only' }));
+
+        expect(within(card).getAllByRole('group')).toHaveLength(194);
+        expect(within(card).queryByRole('group', { name: /^Section 1 / })).toBeNull();
+        expect(within(card).getByRole('group', { name: /^Section 5 / })).toBeInTheDocument();
+        // A consultant's question nobody answered is still to answer.
+        expect(within(card).getByRole('button', { name: 'Take back: Section 16' })).toBeInTheDocument();
+
+        fireEvent.click(within(card).getByRole('checkbox', { name: 'Unanswered only' }));
+        expect(within(card).getAllByRole('group')).toHaveLength(200);
+      });
+
+      it('folds the answered round into one line until its answers are asked for', async () => {
+        const asked = round(6);
+        const answered = {
+          ...asked,
+          state: 'answered',
+          slots: asked.questions.map(() => ({
+            labels: ['Compact'],
+            answeredBy: null,
+            answeredAt: '2026-10-10T10:30:00.000Z',
+          })),
+          answers: asked.questions.map(() => ({ labels: ['Compact'] })),
+          answeredAt: '2026-10-10T10:30:00.000Z',
+          answeredBy: 'u1',
+        };
+        detail = run({ status: 'running', currentTurn: null, openQuestion: null, questions: [answered] });
+        mount(`/w/acme/agent-runs/${RUN_ID}`);
+
+        const conversation = await screen.findByRole('region', { name: 'Conversation' });
+        const show = await within(conversation).findByRole('button', { name: 'Show the answers' });
+        expect(conversation).toHaveTextContent('Round 2');
+        expect(conversation).toHaveTextContent('6 questions · Consultant 2 of 2 · Team 4 of 4');
+        expect(conversation).toHaveTextContent(/waited 1 h 30 min/);
+        expect(conversation).not.toHaveTextContent('Section 3');
+
+        fireEvent.click(show);
+        expect(conversation).toHaveTextContent('Section 3Answer: Compact');
+      });
+    });
+
+    it('shows neither progress nor a filter for a request of four questions or fewer', async () => {
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      expect(within(card).queryByRole('checkbox', { name: 'Unanswered only' })).toBeNull();
+      expect(card).not.toHaveTextContent(/\d of \d/);
+      // Nor the line of times: a small request reads as it did.
+      expect(card).not.toHaveTextContent(/waiting \d/);
+      expect(card).not.toHaveTextContent('last answer saved');
+      expect(within(card).getByText('The agent is waiting for an answer')).toBeInTheDocument();
+    });
+
     it('shows the open questions full screen and back, keeping what was typed, with the mode in the URL', async () => {
       const router = mount(`/w/acme/agent-runs/${RUN_ID}`);
       const strip = await screen.findByRole('region', { name: 'Run status' });

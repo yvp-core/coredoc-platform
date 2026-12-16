@@ -160,6 +160,7 @@ const WorkflowSchema = z.strictObject({
   issue: z.literal(false).optional(),
   browser: z.literal(true).optional(),
   writePaths: z.array(writePath).min(1).max(16).optional(),
+  questionBatches: z.boolean().optional(),
 });
 
 const ManifestV2Schema = z.strictObject({
@@ -201,6 +202,8 @@ export interface ResolvedWorkflow {
   browser?: true;
   /** The only paths the runner pushes changes under, in every repository of a run; not advertised to the server. */
   writePaths?: string[];
+  /** `true`: the sessions get `ask_questions`, which asks a whole round of questions from a file as one request. */
+  questionBatches?: boolean;
 }
 
 export interface ResolvedManifest {
@@ -289,6 +292,10 @@ function workflowProblems(id: string, workflow: z.infer<typeof WorkflowSchema>):
   if (workflow.writePaths && workflow.repositories !== RepositoryMode.Write) {
     problems.push(`${id}: writePaths needs repositories "write"`);
   }
+  // A batch ends its turn without the push a turn on repositories ends with.
+  if (workflow.questionBatches && workflow.repositories !== RepositoryMode.None) {
+    problems.push(`${id}: questionBatches needs repositories "none"`);
+  }
   return problems;
 }
 
@@ -348,5 +355,6 @@ export function workflowShape(workflow: ResolvedWorkflow): WorkflowShape {
     ...(workflow.prd === false ? { prd: false as const } : {}),
     ...(workflow.issue === false ? { issue: false as const } : {}),
     ...(workflow.browser ? { browser: true as const } : {}),
+    ...(workflow.questionBatches ? { questionBatches: true as const } : {}),
   };
 }

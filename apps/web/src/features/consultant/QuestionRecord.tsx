@@ -583,12 +583,15 @@ export function QuestionRecord({
   wsId,
   runId,
   pageStore,
+  unansweredOnly = false,
   onReturned,
 }: {
   record: ConsultantQuestionRecord;
   wsId: string;
   runId: string;
   pageStore: PageStore;
+  /** Shows only the questions still to answer, and one whose saved answer is being changed. */
+  unansweredOnly?: boolean;
   /** A question of this record went back to the team; its tile is gone, so the run view says so. */
   onReturned: (header: string) => void;
 }) {
@@ -663,6 +666,11 @@ export function QuestionRecord({
     const request = focusAfter.current;
     if (!request) return;
     const tileElement = document.getElementById(`q-${record.requestId}-${request.index}`);
+    // The tile left the view with its answer (returned, or filtered out once saved): nothing to focus.
+    if (!tileElement) {
+      focusAfter.current = null;
+      return;
+    }
     let target: HTMLElement | null | undefined;
     if (request.target === 'change') {
       target = tileElement?.querySelector<HTMLElement>('[data-focus="change"]');
@@ -821,6 +829,7 @@ export function QuestionRecord({
         const blockedBy = isLast ? blockingChanges(record.questions, editing, position).map((q) => q.header) : [];
         const answer = open ? (savedAt(position) ?? undefined) : (record.answers?.[position] ?? undefined);
         const expanded = choices[index] ?? openAtLoad[index] ?? false;
+        if (unansweredOnly && state !== 'waiting' && state !== 'editing' && !notices[index]) return null;
         return (
           <QuestionTile
             key={index}

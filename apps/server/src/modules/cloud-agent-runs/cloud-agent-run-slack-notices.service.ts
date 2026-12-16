@@ -4,8 +4,16 @@ import { PrismaService } from '../../database/prisma.service.js';
 import type { CloudAgentRun } from '../../generated/prisma/client.js';
 import { SlackClient, SlackError } from '../../libs/slack/slack-client.js';
 import { recordedPullRequests } from './cloud-agent-run-delivery.service.js';
+import { consultantIndexes, openSlotsOutside } from './cloud-agent-run-questions.service.js';
 import { runPageUrl } from './run-links.js';
-import { isTerminalRunStatus, RunEventCode, RunStatus, ServerEventType } from './run-states.js';
+import {
+  isTerminalRunStatus,
+  QuestionKind,
+  QuestionState,
+  RunEventCode,
+  RunStatus,
+  ServerEventType,
+} from './run-states.js';
 import { appendRunEvents, CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock } from './run-store.js';
 import { lockRun } from './run-transitions.js';
 
@@ -68,7 +76,7 @@ export class CloudAgentRunSlackNotices {
     const { client, workspaceId } = this.slack;
     const at = this.now();
     const claim = new Date(at.getTime() + CLAIM_MS).toISOString();
-    const due = await this.prisma.$queryRaw<Array<{ id: string; workspace_id: string }>>`
+    const due = await this.prisma.$queryRaw<Array<{ id: string; workspace_id: string; created_at: Date }>>`
       WITH due AS (
         SELECT id FROM cloud_agent_runs
         WHERE status = ANY(${STATUSES}::text[])
@@ -83,7 +91,9 @@ export class CloudAgentRunSlackNotices {
       SET slack_notice = jsonb_set(r.slack_notice, '{nextAttemptAt}',
                                     to_jsonb(${claim}::text))
       FROM due WHERE r.id = due.id
-      RETURNING r.id, r.workspace_id`;
+      RETURNING r.id, r.workspace_id, r.created_at`;
+    // RETURNING follows the join, not the order the runs were chosen in.
+    due.sort((a, b) => a.created_at.getTime() - b.created_at.getTime() || (a.id < b.id ? -1 : 1));
     for (const row of due) {
       try {
         await this.send(client, row.workspace_id, row.id, claim);
@@ -115,8 +125,10 @@ export class CloudAgentRunSlackNotices {
       if (!userId)
         return { state: 'not_sent', reason: 'Slack has no user with the email of the member who started it.' };
       const pulls = isTerminalRunStatus(run.status) ? recordedPullRequests(run).map((pull) => pull.url) : [];
+      const waiting = run.status === RunStatus.AwaitingAnswer ? await this.questionsWaiting(run) : null;
       const lines = [
         [text, run.issueKey, runUrl].filter(Boolean).join(' '),
+        ...(waiting ? [waiting] : []),
         ...pulls.map((url) => `Pull request: ${url}`),
       ];
       await client.postMessage(userId, lines.join('\n'));
@@ -129,6 +141,26 @@ export class CloudAgentRunSlackNotices {
       if ((slack && !slack.transient) || attempts >= MAX_ATTEMPTS) return { state: 'not_sent', attempts, reason };
       return { attempts, reason, nextAttemptAt: new Date(this.now().getTime() + RETRY_MS).toISOString() };
     }
+  }
+
+  /** Counts only: how many questions have no saved answer, by who answers them. Null when none is left. */
+  private async questionsWaiting(run: CloudAgentRun): Promise<string | null> {
+    const open = await this.prisma.cloudAgentRunQuestion.findMany({
+      where: {
+        workspaceId: run.workspaceId,
+        runId: run.id,
+        state: QuestionState.Open,
+        kind: QuestionKind.Clarification,
+      },
+    });
+    return questionsWaitingLine(
+      open.map((row) => {
+        const consultant = consultantIndexes(row);
+        const all = openSlotsOutside(row, []);
+        const team = openSlotsOutside(row, consultant);
+        return { team, consultant: all - team };
+      }),
+    );
   }
 
   /** Dropped when the run waited or ended anew since the claim: that wrote a notice of its own, without this claim. */
@@ -151,6 +183,15 @@ export class CloudAgentRunSlackNotices {
       }
     });
   }
+}
+
+export function questionsWaitingLine(open: ReadonlyArray<{ team: number; consultant: number }>): string | null {
+  const team = open.reduce((sum, row) => sum + row.team, 0);
+  const consultant = open.reduce((sum, row) => sum + row.consultant, 0);
+  if (team + consultant === 0) return null;
+  return consultant > 0
+    ? `Questions waiting: ${team + consultant} (consultant ${consultant}, team ${team}).`
+    : `Questions waiting: ${team}.`;
 }
 
 function noticeOf(run: Pick<CloudAgentRun, 'slackNotice'>): SlackNotice | null {

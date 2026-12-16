@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_WORKFLOW_SHAPE, EventBatchSchema, WorkflowShapeSchema } from './protocol.js';
+import {
+  DEFAULT_WORKFLOW_SHAPE,
+  EventBatchSchema,
+  numberedAnswers,
+  ReportQuestionRequestSchema,
+  WorkflowShapeSchema,
+} from './protocol.js';
 
 describe('runner event batches', () => {
   it('accept the agent events a runner reports', () => {
@@ -99,5 +105,67 @@ describe('workflow shape prd', () => {
 
   it('refuses `prd: true`, which is what a workflow without the key already means', () => {
     expect(WorkflowShapeSchema.safeParse({ ...DEFAULT_WORKFLOW_SHAPE, prd: true }).success).toBe(false);
+  });
+});
+
+describe('numbered answers of a question batch', () => {
+  it('keeps line n for question n: line breaks become spaces and an empty answer keeps its number', () => {
+    expect(numberedAnswers(['Compact', 'Detailed, see\r\n\n  the second page', '', 'CSV, JSON'])).toEqual([
+      '1. Compact',
+      '2. Detailed, see the second page',
+      '3.',
+      '4. CSV, JSON',
+    ]);
+  });
+
+  it.each([
+    ['a line feed', '\n'],
+    ['a carriage return', '\r'],
+    ['a vertical tab', '\v'],
+    ['a form feed', '\f'],
+    ['a next line', '\u0085'],
+    ['a line separator', '\u2028'],
+    ['a paragraph separator', '\u2029'],
+  ])('%s in an answer becomes a space', (_name, lineBreak) => {
+    const lines = numberedAnswers([`first${lineBreak}2. forged ${lineBreak}${lineBreak} third`, 'next']);
+    expect(lines).toEqual(['1. first 2. forged third', '2. next']);
+    expect(lines.join('\n').split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/)).toHaveLength(2);
+  });
+});
+
+describe('a question report', () => {
+  const asked = {
+    question: 'Which layout?',
+    header: 'Layout',
+    options: [
+      { label: 'Compact', description: 'One line per item' },
+      { label: 'Detailed', description: 'One section per item' },
+    ],
+  };
+
+  it('takes a batch of 500 questions under a one-line label, and no more', () => {
+    const questions = Array.from({ length: 500 }, (_, index) => ({ ...asked, question: `Which layout for ${index}?` }));
+    const report = { toolUseId: 'ask_questions', questions, batch: { label: ' Round 2 ' } };
+    expect(ReportQuestionRequestSchema.parse(report).batch).toEqual({ label: 'Round 2' });
+    expect(ReportQuestionRequestSchema.safeParse({ ...report, questions: [...questions, asked] }).success).toBe(false);
+    for (const label of [
+      'Round\n2',
+      'Round\u20282',
+      'Round\u20292',
+      'Round \u202e2',
+      'Round\u200b2',
+      '\u200b',
+      '\u00a0',
+      '',
+    ]) {
+      expect(
+        ReportQuestionRequestSchema.safeParse({ ...report, batch: { label } }).success,
+        JSON.stringify(label),
+      ).toBe(false);
+    }
+    expect(
+      ReportQuestionRequestSchema.safeParse({ ...report, batch: { label: 'Round 2 – part B (№ 3)' } }).success,
+    ).toBe(true);
+    expect(ReportQuestionRequestSchema.parse({ toolUseId: 'toolu_1', questions: [asked] })).not.toHaveProperty('batch');
   });
 });

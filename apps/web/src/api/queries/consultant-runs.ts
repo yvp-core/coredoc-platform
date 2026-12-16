@@ -26,18 +26,21 @@ export type ConsultantQuestion = AskedQuestion & { index: number };
 export interface ConsultantQuestionRecord {
   requestId: string;
   state: 'open' | 'answered' | 'cancelled';
+  /** The heading the agent gave a round of questions asked as one request; absent from servers that predate it. */
+  label?: string | null;
   /** Only the consultant's questions of the record. */
   questions: ConsultantQuestion[];
   /** One entry per question; on an open record null marks a question with no saved answer yet. */
   answers: (QuestionAnswer | null)[] | null;
-  /** The record's other questions, answered by the team, that have no saved answer yet. */
+  /** 1 while any of the record's other questions, answered by the team, has no saved answer yet; else 0. */
   otherOpen: number;
   askedAt: string;
   answeredAt: string | null;
 }
 
 export interface ConsultantRunQuestions {
-  run: Omit<ConsultantRun, 'openQuestions' | 'unansweredQuestions'>;
+  /** `active` is false once the run has ended; absent from servers that predate it. */
+  run: Omit<ConsultantRun, 'openQuestions' | 'unansweredQuestions'> & { active?: boolean };
   records: ConsultantQuestionRecord[];
 }
 

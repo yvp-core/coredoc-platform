@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveManifest, workflowShape } from './manifest.js';
+import { ManifestError, resolveManifest, workflowShape } from './manifest.js';
 
 const DEFAULT_PLUGIN = '/opt/coredoc-workflows';
 
@@ -219,6 +219,21 @@ describe('resolveManifest', () => {
       DEFAULT_PLUGIN,
     ).workflows;
     expect(workflowShape(workflow!).issue).toBe(false);
+  });
+
+  it('keeps `questionBatches: true` in the advertised shape, leaves `false` out, and allows it only on no repository', () => {
+    const [on] = resolveManifest(v2({ x: { ...review, questionBatches: true } }), DEFAULT_PLUGIN).workflows;
+    const [off] = resolveManifest(v2({ x: { ...review, questionBatches: false } }), DEFAULT_PLUGIN).workflows;
+    const [absent] = resolveManifest(v2({ x: review }), DEFAULT_PLUGIN).workflows;
+    expect(workflowShape(on!).questionBatches).toBe(true);
+    expect(workflowShape(off!)).not.toHaveProperty('questionBatches');
+    expect(workflowShape(absent!)).toEqual(workflowShape(off!));
+    expect(() =>
+      resolveManifest(v2({ x: { ...review, repositories: 'write', questionBatches: true } }), DEFAULT_PLUGIN),
+    ).toThrow(/x: questionBatches needs repositories "none"/);
+    expect(() => resolveManifest(v2({ x: { ...review, questionBatches: 'yes' } }), DEFAULT_PLUGIN)).toThrow(
+      ManifestError,
+    );
   });
 
   it('keeps `browser: true` in the advertised shape, and refuses any other value of `browser`', () => {

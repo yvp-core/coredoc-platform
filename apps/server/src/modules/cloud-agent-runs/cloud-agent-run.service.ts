@@ -13,7 +13,11 @@ import {
 } from './cloud-agent-run-delivery.service.js';
 import { runRepositories } from './cloud-agent-run-implement.service.js';
 import { CloudAgentRunIssueReader, JiraReadFailure, type ResolvedIssue } from './cloud-agent-run-issue-reader.js';
-import { CloudAgentRunQuestionService, teamEventPayload } from './cloud-agent-run-questions.service.js';
+import {
+  CloudAgentRunQuestionService,
+  teamEventPayload,
+  undeliveredClosedBatch,
+} from './cloud-agent-run-questions.service.js';
 import { CloudAgentRunScopeService, type SpecContent } from './cloud-agent-run-scope.service.js';
 import { REPOSITORY_LABEL_PREFIX, resolveSeeds, seedKeysFromLabels } from './cloud-agent-run-seeds.js';
 import { CloudAgentRunSettingsService } from './cloud-agent-run-settings.service.js';
@@ -597,13 +601,14 @@ export class CloudAgentRunService {
           },
         ],
       );
-      await queueTurn(
-        tx,
-        updated,
-        phase,
-        phase === RunPhase.Delivery ? null : continuationInput(run, isGatedPhase(run, phase), text, by === null),
-        at,
-      );
+      // A batch closed with the run keeps the answers people saved: the agent gets them with the continuation.
+      const closed = phase === RunPhase.Delivery ? null : await undeliveredClosedBatch(tx, run);
+      const input =
+        phase === RunPhase.Delivery ? null : continuationInput(run, isGatedPhase(run, phase), text, by === null);
+      const turnId = await queueTurn(tx, updated, phase, input && closed ? `${input}\n\n${closed.text}` : input, at);
+      if (closed && turnId) {
+        await tx.cloudAgentRunQuestion.update({ where: { id: closed.id }, data: { resumeTurnId: turnId } });
+      }
       await promoteQueuedRuns(tx, workspaceId, settings, at);
       return run.id;
     });

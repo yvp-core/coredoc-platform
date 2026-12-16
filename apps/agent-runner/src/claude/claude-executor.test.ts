@@ -23,6 +23,7 @@ import { bareRemote, pushAsPerson } from '../implement.test-support.js';
 import { RunnerApiClient } from '../runner-api.js';
 import { Runner } from '../runner.js';
 import { ClaudeExecutor, type QueryFn } from './claude-executor.js';
+import { TURN_OVER_AFTER_QUESTIONS } from './run-control.js';
 import { SubscriptionKeys } from './subscription-keys.js';
 
 const PLUGIN = '/opt/coredoc-workflows';
@@ -58,6 +59,8 @@ interface AskRecord {
   answers?: Record<string, string>;
 }
 
+type ControlCalls = Array<{ name: string; arguments: Record<string, unknown> }>;
+
 interface SessionScript {
   reportSessionId?: string;
   plugins?: Array<{ name: string; path: string }>;
@@ -68,7 +71,7 @@ interface SessionScript {
   readRepo?: Array<{ key: string; branch?: string }>;
   pluginErrors?: Array<{ plugin: string; type: string; message: string }>;
   /** Run-control calls before the proposals; each answer lands in the record's `control`. */
-  control?: Array<{ name: string; arguments: Record<string, unknown> }>;
+  control?: ControlCalls | ((cwd: string) => ControlCalls);
   propose?: ProposeScopeRequest[];
   /** Lists the run-control tools the session is offered into the record's `tools`. */
   listTools?: boolean;
@@ -232,13 +235,14 @@ function fakeQuery(
         record.subagentDenials.push(await subagentToolCall(options, tool, sessionId));
       }
 
-      if (script.control?.length) {
+      const controlCalls = typeof script.control === 'function' ? script.control(options.cwd!) : script.control;
+      if (controlCalls?.length) {
         const server = options.mcpServers!.agent_run as { instance: { connect(transport: unknown): Promise<void> } };
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
         await server.instance.connect(serverTransport);
         const client = new Client({ name: 'fake-claude-code-control', version: '0' });
         await client.connect(clientTransport);
-        for (const call of script.control) {
+        for (const call of controlCalls) {
           const answer = await client.callTool(call);
           const content = answer.content as Array<{ text: string }>;
           record.control.push({ isError: Boolean(answer.isError), text: content.map((part) => part.text).join('\n') });
@@ -514,13 +518,15 @@ describe('Claude executor in the runner loop', () => {
         'Read',
         'mcp__agent_run__fetch_drive_file',
         'mcp__agent_run__store_drive_file',
+        'mcp__agent_run__ask_questions',
       ],
       propose: [proposal],
     });
     await expect(done).resolves.toBe('completed');
-    const [propose, read, ordinary, fetch, store] = seen[0]!.subagentDenials;
+    const [propose, read, ordinary, fetch, store, ask] = seen[0]!.subagentDenials;
     expect(propose).toMatch(/Only the main agent may call run-control tools/);
     expect(read).toMatch(/Only the main agent/);
+    expect(ask).toMatch(/Only the main agent/);
     expect(ordinary).toBeUndefined();
     // File transfers neither end nor redirect the turn.
     expect([fetch, store]).toEqual([undefined, undefined]);
@@ -1779,6 +1785,138 @@ describe('Claude executor in the runner loop', () => {
     const result = await executor.run(hostile, io);
     expect(seen).toEqual([]);
     expect(result).toMatchObject({ spend: null, outcome: { kind: 'failed', code } });
+  });
+
+  describe('a round of questions as one request', () => {
+    const manifest = (questionBatches: boolean) =>
+      resolveManifest(
+        JSON.stringify({
+          version: 2,
+          workflows: {
+            review: {
+              title: 'Document review',
+              repositories: 'none',
+              delivery: 'none',
+              plugins: [{ path: '/opt/acme/plugins/review' }],
+              input: { fields: [{ name: 'link', type: 'url', label: 'Source link' }] },
+              questionBatches,
+              phases: [{ id: 'review', gate: 'none', entrySkill: 'review:run' }],
+            },
+          },
+        }),
+        PLUGIN,
+      );
+    const session = {
+      plugins: [{ name: 'review', path: '/opt/acme/plugins/review' }],
+      initSkills: ['review:run'],
+      skills: ['review:run'],
+      listTools: true,
+    };
+    const reviewTurn = (workflow: TurnAssignment['workflow']) =>
+      assignment({
+        turn: { ...assignment().turn, kind: 'review' },
+        run: { ...assignment().run, issueKey: null, input: { link: 'https://example.com/a' } },
+        workflow,
+        prd: null,
+      });
+    const round = [COLOUR_QUESTION, { ...COLOUR_QUESTION, question: 'Which colour for the footer?' }];
+
+    it('ask_questions reports the file as one request and ends the turn with the questions parked', async () => {
+      api.questionState = 'open';
+      const { done, seen } = runTurn(
+        reviewTurn(workflowShape(manifest(true).workflows[0]!)),
+        {
+          ...session,
+          transcript: (cwd) => {
+            writeFileSync(join(cwd, 'questions.json'), JSON.stringify(round));
+            return [];
+          },
+          control: (cwd) => [
+            { name: 'ask_questions', arguments: { path: join(cwd, 'questions.json'), label: 'Round 1' } },
+          ],
+        },
+        { manifest: manifest(true) },
+      );
+
+      await expect(done).resolves.toBe('completed');
+      expect(seen[0]!.tools).toContain('ask_questions');
+      expect(seen[0]!.options.systemPrompt).toMatchObject({
+        append: expect.stringContaining('mcp__agent_run__ask_questions'),
+      });
+      expect(seen[0]!.control).toEqual([{ isError: false, text: TURN_OVER_AFTER_QUESTIONS }]);
+      expect(api.questions).toEqual([{ toolUseId: 'ask_questions', questions: round, batch: { label: 'Round 1' } }]);
+      expect(api.completions[0]!.body).toMatchObject({ outcome: { kind: 'ended' } });
+    });
+
+    it.each([
+      ['a refused request', { error: 'invalid_request', status: 400, text: 'API Error: 400 The request was refused.' }],
+      [
+        'a provider server error',
+        { error: 'server_error', status: 500, text: 'API Error: 500 Internal server error.' },
+      ],
+      ['a rate limit', { error: 'rate_limit', status: 429, text: 'API Error: Request rejected (429)' }],
+    ])('%s on the call that ends the turn after ask_questions still ends the turn with the questions parked', async (_name, apiError) => {
+      api.questionState = 'open';
+      const { done, seen } = runTurn(
+        reviewTurn(workflowShape(manifest(true).workflows[0]!)),
+        {
+          ...session,
+          listTools: false,
+          transcript: (cwd) => {
+            writeFileSync(join(cwd, 'questions.json'), JSON.stringify(round));
+            return [];
+          },
+          control: (cwd) => [{ name: 'ask_questions', arguments: { path: join(cwd, 'questions.json') } }],
+          apiError,
+        },
+        { manifest: manifest(true) },
+      );
+
+      await expect(done).resolves.toBe('completed');
+      // Neither failed nor sent back to the queue, and the session was not started again.
+      expect(api.completions[0]!.body.outcome).toEqual({ kind: 'ended' });
+      expect(seen).toHaveLength(1);
+      expect(api.questions).toHaveLength(1);
+      expect(api.uploads).toBe(1);
+    });
+
+    it('does not read the questions from the turn’s tmp directory, which is gone when the answers arrive', async () => {
+      const { done, seen } = runTurn(
+        reviewTurn(workflowShape(manifest(true).workflows[0]!)),
+        {
+          ...session,
+          listTools: false,
+          transcript: () => [],
+          control: () => {
+            const path = join(seen[0]!.options.env!.TMPDIR!, 'questions.json');
+            writeFileSync(path, JSON.stringify(round));
+            return [{ name: 'ask_questions', arguments: { path } }];
+          },
+        },
+        { manifest: manifest(true) },
+      );
+
+      await expect(done).resolves.toBe('completed');
+      expect(seen[0]!.control).toEqual([
+        { isError: true, text: expect.stringContaining("is outside the run's directories") },
+      ]);
+      expect(api.questions).toEqual([]);
+    });
+
+    it('is not offered when the workflow, or the run’s copy of it, has no question batches', async () => {
+      const off = runTurn(reviewTurn(workflowShape(manifest(false).workflows[0]!)), session, {
+        manifest: manifest(false),
+      });
+      await expect(off.done).resolves.toBe('completed');
+      expect(off.seen[0]!.tools).not.toContain('ask_questions');
+      expect(off.seen[0]!.options.systemPrompt).toMatchObject({ append: expect.not.stringContaining('ask_questions') });
+
+      const startedBefore = runTurn(reviewTurn(workflowShape(manifest(false).workflows[0]!)), session, {
+        manifest: manifest(true),
+      });
+      await expect(startedBefore.done).resolves.toBe('completed');
+      expect(startedBefore.seen[0]!.tools).not.toContain('ask_questions');
+    });
   });
 
   describe('questions', () => {

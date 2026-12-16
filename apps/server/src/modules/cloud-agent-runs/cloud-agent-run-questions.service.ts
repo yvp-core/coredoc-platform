@@ -1,5 +1,12 @@
 import { BadRequestException, HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
-import type { AskedQuestion, ReportQuestion, ReportQuestionResponse } from '@coredoc/core/agent-runner';
+import {
+  ASK_QUESTIONS_TOOL,
+  type AskedQuestion,
+  MAX_QUESTIONS_PER_CALL,
+  numberedAnswers,
+  type ReportQuestion,
+  type ReportQuestionResponse,
+} from '@coredoc/core/agent-runner';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { CloudAgentRun, CloudAgentRunQuestion, Prisma } from '../../generated/prisma/client.js';
 import {
@@ -25,7 +32,7 @@ import {
 } from './run-states.js';
 import { appendRunEvents, CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock, type Tx } from './run-store.js';
 import { lockRun, queueTurn, setRunStatus } from './run-transitions.js';
-import { isFinalPhase, usesRepositories } from './run-workflow.js';
+import { isFinalPhase, usesRepositories, workflowOf } from './run-workflow.js';
 
 export const ASSUME_ANSWER =
   'No one is available to answer. Choose the option you judge best, continue, and list this decision in the assumptions of your next propose_scope or submit_result call.';
@@ -38,6 +45,19 @@ type StoredQuestion = AskedQuestion & { audience?: QuestionAudience.Consultant; 
 
 /** The questions of a record as stored: the text as the agent asked it, tags and markers kept. */
 export const asQuestions = (row: CloudAgentRunQuestion) => row.questions as unknown as StoredQuestion[];
+
+/**
+ * A request made through `ask_questions` has no AskUserQuestion call to re-run, so its `toolUseId`
+ * holds the tool's name instead, followed by `:` and the request's label when it has one.
+ */
+const batchToolUseId = (label?: string) => (label ? `${ASK_QUESTIONS_TOOL}:${label}` : ASK_QUESTIONS_TOOL);
+
+/** Null for a request made through AskUserQuestion; else the batch, with the label it was given. */
+export function batchOf(row: Pick<CloudAgentRunQuestion, 'toolUseId'>): { label: string | null } | null {
+  const id = row.toolUseId;
+  if (id === ASK_QUESTIONS_TOOL) return { label: null };
+  return id?.startsWith(`${ASK_QUESTIONS_TOOL}:`) ? { label: id.slice(ASK_QUESTIONS_TOOL.length + 1) } : null;
+}
 
 /** The agent marks a question for the consultant by ending its text with this tag. */
 const CONSULTANT_TAG = /\s*\[consultant\]\s*$/i;
@@ -144,21 +164,76 @@ export function sdkAnswers(row: CloudAgentRunQuestion): Record<string, string> {
   );
 }
 
-/** Repeats the answers in case the deferred call is not re-run. */
-function resumeText(row: CloudAgentRunQuestion): string {
+/**
+ * Repeats the answers in case the deferred call is not re-run. A batch has no call to re-run and its
+ * agent holds the questions in a file, so it gets the answers alone, one numbered line per question.
+ */
+export function resumeText(row: CloudAgentRunQuestion): string {
   if (row.kind === QuestionKind.RepositoryRequest) return repositoryDecisionText(row);
+  const batch = batchOf(row);
+  if (batch) {
+    const answers = decidedAnswers(row) ?? [];
+    const asked = asQuestions(row);
+    return [
+      `These are the answers to the ${asked.length} question${asked.length === 1 ? '' : 's'}${batch.label ? ` of ${batch.label}` : ''}, in the order of the file:`,
+      ...numberedAnswers(asked.map((_, index) => answerText(answers[index] ?? { labels: [] }))),
+      'Continue where you stopped.',
+    ].join('\n');
+  }
   const lines = Object.entries(sdkAnswers(row)).map(([question, answer]) => `- ${question} ${answer}`);
   return ['A person answered your question in Coredoc:', ...lines, '', 'Continue where you stopped.'].join('\n');
 }
 
+/** The headers an event names: those of one AskUserQuestion call, so a batch's event stays small. */
+const EVENT_HEADERS = MAX_QUESTIONS_PER_CALL;
+
+/**
+ * What a continued run is told of a batch that was closed before every question had an answer: the
+ * answers saved until then, numbered as in the resume text, an unanswered question keeping its bare
+ * number. Null for anything else, and for a closed batch nobody answered.
+ */
+export function closedBatchText(row: CloudAgentRunQuestion): string | null {
+  const batch = batchOf(row);
+  if (!batch || row.state !== QuestionState.Cancelled) return null;
+  const saved = savedAnswers(row);
+  if (!saved?.some((answer) => answer !== null)) return null;
+  return [
+    `The questions${batch.label ? ` of ${batch.label}` : ''} were closed before all were answered. These are the answers saved, in the order of the file:`,
+    ...numberedAnswers(saved.map((answer) => (answer ? answerText(answer) : ''))),
+  ].join('\n');
+}
+
+/**
+ * The closed batch a continuation turn has still to tell the agent of: the run's latest batch, when
+ * it was closed with a saved answer and no turn carried those answers yet.
+ */
+export async function undeliveredClosedBatch(
+  tx: Tx,
+  run: Pick<CloudAgentRun, 'workspaceId' | 'id'>,
+): Promise<{ id: string; text: string } | null> {
+  const row = await tx.cloudAgentRunQuestion.findFirst({
+    where: {
+      workspaceId: run.workspaceId,
+      runId: run.id,
+      kind: QuestionKind.Clarification,
+      toolUseId: { startsWith: ASK_QUESTIONS_TOOL },
+    },
+    orderBy: [{ askedAt: 'desc' }, { id: 'desc' }],
+  });
+  const text = row && row.resumeTurnId === null ? closedBatchText(row) : null;
+  return row && text ? { id: row.id, text } : null;
+}
+
 function questionEvent(row: CloudAgentRunQuestion) {
+  const questions = asQuestions(row);
   return {
     type: ServerEventType.Question,
     payload: {
       requestId: row.requestId,
       kind: row.kind,
       state: row.state,
-      headers: asQuestions(row).map((question) => question.header),
+      headers: questions.slice(0, EVENT_HEADERS).map((question) => question.header),
+      ...(questions.length > EVENT_HEADERS ? { count: questions.length } : {}),
     },
   };
 }
@@ -185,12 +260,30 @@ export async function recordQuestion(
   report: ReportQuestion,
   at: Date,
 ): Promise<ReportQuestionResponse> {
+  if (report.batch && !workflowOf(run).questionBatches) {
+    return {
+      state: 'refused',
+      reason:
+        'The workflow of this run does not take a round of questions as one request; ask through AskUserQuestion.',
+      stop: false,
+    };
+  }
+  if (!report.batch && batchOf(report)) {
+    return { state: 'refused', reason: 'That tool use id is kept for ask_questions.', stop: false };
+  }
+  if (!report.batch && report.questions.length > MAX_QUESTIONS_PER_CALL) {
+    return {
+      state: 'refused',
+      reason: `One call asks at most ${MAX_QUESTIONS_PER_CALL} questions.`,
+      stop: false,
+    };
+  }
   const base = {
     workspaceId: run.workspaceId,
     runId: run.id,
     kind: QuestionKind.Clarification,
     phase: run.phase,
-    toolUseId: report.toolUseId,
+    toolUseId: report.batch ? batchToolUseId(report.batch.label) : report.toolUseId,
     // Only a run on no repository has consultants; elsewhere the tag is plain text and the team answers.
     questions: (usesRepositories(run)
       ? report.questions
@@ -212,7 +305,12 @@ export async function recordQuestion(
   }
 
   if (run.status !== activeStatusOf(run.phase)) {
-    return { state: 'refused', reason: 'A question is already waiting for a person; end your turn.', stop: false };
+    return {
+      state: 'refused',
+      reason: 'A question is already waiting for a person; end your turn.',
+      waiting: true,
+      stop: false,
+    };
   }
   const row = await tx.cloudAgentRunQuestion.create({ data: { ...base, state: QuestionState.Open } });
   await setRunStatus(tx, run, RunStatus.AwaitingAnswer, at, {}, [questionEvent(row)]);
@@ -248,7 +346,9 @@ export async function answerForTurn(tx: Tx, workspaceId: string, turnId: string)
   const row = await tx.cloudAgentRunQuestion.findFirst({
     where: { workspaceId, resumeTurnId: turnId, kind: QuestionKind.Clarification, state: QuestionState.Answered },
   });
-  return row ? { requestId: row.requestId, toolUseId: row.toolUseId ?? '', answers: sdkAnswers(row) } : null;
+  // A batch has no deferred call to supply: its answers are the resume turn's text.
+  if (!row || batchOf(row)) return null;
+  return { requestId: row.requestId, toolUseId: row.toolUseId ?? '', answers: sdkAnswers(row) };
 }
 
 /**
@@ -266,6 +366,8 @@ export function projectQuestion(
     kind: row.kind,
     phase: row.phase,
     state: row.state,
+    /** The heading a batch was given; null for any other request. */
+    label: batchOf(row)?.label ?? null,
     questions: asQuestions(row).map(projectAsked),
     answers: decidedAnswers(row),
     slots:

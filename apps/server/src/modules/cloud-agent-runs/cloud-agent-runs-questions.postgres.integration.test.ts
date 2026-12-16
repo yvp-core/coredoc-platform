@@ -412,6 +412,25 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       expect((await claimTurn()).body.answer.answers).toEqual({ [COLOUR]: 'Brand green', [FORMATS]: 'CSV' });
     });
 
+    it('refuses a round of questions as one request, and five questions in one call, from a workflow without question batches', async () => {
+      const run = await startRun();
+      const turn = await claimTurn();
+      const five = Array.from({ length: 5 }, (_, index) => ({
+        ...question().questions[0]!,
+        question: `${COLOUR} (${index + 1})`,
+      }));
+
+      const batch = await turnCall(turn, 'questions', { toolUseId: 'ask_questions', questions: five, batch: {} });
+      const call = await turnCall(turn, 'questions', { toolUseId: 'toolu_ask_5', questions: five });
+
+      expect(batch.status).toBe(200);
+      expect(batch.body).toMatchObject({ state: 'refused', stop: false });
+      expect(call.body).toEqual({ state: 'refused', reason: 'One call asks at most 4 questions.', stop: false });
+      const after = await detail(run.id);
+      expect(after.status).toBe('running');
+      expect(after.questions).toEqual([]);
+    });
+
     it('a lease that expires after the turn parked a question completes the turn as paused', async () => {
       const run = await startRun();
       const turn = await claimTurn();
@@ -658,7 +677,10 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       expect(slack.sent[0].userId).toBe('U_MEMBER');
       expect(slack.sent[0].text).toMatch(/has questions and waits for your answers: /);
       expect(slack.sent[0].text).toContain(`${issueKey} `);
-      expect(slack.sent[0].text.endsWith(`/w/carq-${RUN}/agent-runs/${run.id}`)).toBe(true);
+      const [line, waiting, ...rest] = slack.sent[0].text.split('\n');
+      expect(line!.endsWith(`/w/carq-${RUN}/agent-runs/${run.id}`)).toBe(true);
+      expect(waiting).toBe('Questions waiting: 2.');
+      expect(rest).toEqual([]);
       expect(slack.sent[0].text).not.toContain(COLOUR);
 
       await answer(run.id, requestId, goodAnswers).expect(200);
