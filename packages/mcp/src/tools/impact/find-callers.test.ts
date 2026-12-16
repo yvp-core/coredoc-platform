@@ -842,20 +842,26 @@ describe('get_callers Tool Handler', () => {
       expect(result.data).toContain('not found');
     });
 
-    it('names the declaring class when the qualifier is a subclass, and does not pick it as the target', async () => {
-      const findFunction = vi.fn(async (_name: string, _hashes: string[], _hint?: string, className?: string) =>
-        className
-          ? null
-          : {
-              id: 'h:method:base.ts:BaseRepo.save',
-              name: 'save',
-              className: 'BaseRepo',
-              filePath: 'src/base.ts',
-              startLine: 12,
-            },
+    it('lists every same-named function for a qualifier that declares none, and picks no target', async () => {
+      const findFunction = vi.fn().mockResolvedValue(null);
+      const fn = (id: string, name: string, filePath: string, startLine: number) => ({
+        id,
+        name,
+        type: NodeType.Function,
+        filePath,
+        startLine,
+      });
+      const findCode = vi.fn(async (params: { pattern: string }) =>
+        params.pattern === 'save'
+          ? [
+              fn('h:method:src/base.ts:BaseRepo.save', 'save', 'src/base.ts', 12),
+              fn('h:method:src/orders.ts:OrderService.save', 'save', 'src/orders.ts', 40),
+              fn('h:function:src/util.ts:saveAll', 'saveAll', 'src/util.ts', 3),
+            ]
+          : [],
       );
       const findCallers = vi.fn();
-      const mockRepo = createMockRepository({ findFunction, findCode: vi.fn().mockResolvedValue([]), findCallers });
+      const mockRepo = createMockRepository({ findFunction, findCode, findCallers });
       getRepository.mockResolvedValue(mockRepo);
 
       const result = await handleFindCallers(
@@ -868,7 +874,9 @@ describe('get_callers Tool Handler', () => {
       );
 
       expect(result.data).toContain("no class named 'UserRepo' declares it");
-      expect(result.data).toContain('`BaseRepo.save` is declared at src/base.ts:12');
+      expect(result.data).toContain('`BaseRepo.save` (src/base.ts:12), `OrderService.save` (src/orders.ts:40).');
+      expect(result.data).not.toContain('saveAll');
+      expect(result.data).toContain("only if 'UserRepo' inherits from it");
       expect(findCallers).not.toHaveBeenCalled();
     });
 
