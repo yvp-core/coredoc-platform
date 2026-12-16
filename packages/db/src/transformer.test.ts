@@ -3,7 +3,7 @@
  * containment edges for type_alias/enum/variable, and USES_TYPE edges.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { calleeNameTail, normalizeMetadataForParsedRepo, transformParsedRepo } from './transformer.js';
 import type {
   ClassNode,
@@ -717,6 +717,22 @@ describe('containment edges for previously-orphan node kinds', () => {
     const props = (name: string) => result.nodes.find((n) => n.name === name)!.properties;
     expect(props('SHORT').initializerText).toBe("'tok'");
     expect(props('LONG').initializerText).toBe(`${long.slice(0, 200)}…`);
+  });
+
+  it('keeps a long initializer whole, up to 4000 characters, where bodies are stored too', () => {
+    vi.stubEnv('ALLOW_SOURCES_IN_GRAPH', 'true');
+    try {
+      const select = `'${'a, '.repeat(300)}z'`;
+      const huge = `'${'b, '.repeat(1500)}z'`;
+      const result = transformParsedRepo(
+        createMinimalParsedRepo({ variables: [variable('SELECT_LIST', select), variable('HUGE', huge)] }),
+      );
+      const props = (name: string) => result.nodes.find((n) => n.name === name)!.properties;
+      expect(props('SELECT_LIST').initializerText).toBe(select);
+      expect(props('HUGE').initializerText).toBe(`${huge.slice(0, 4000)}…`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.each([

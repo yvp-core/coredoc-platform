@@ -841,6 +841,57 @@ describe('get_callers Tool Handler', () => {
       for (const [params] of findCode.mock.calls) expect(params.types).toEqual([NodeType.Function]);
       expect(result.data).toContain('not found');
     });
+
+    it('names the declaring class when the qualifier is a subclass, and does not pick it as the target', async () => {
+      const findFunction = vi.fn(async (_name: string, _hashes: string[], _hint?: string, className?: string) =>
+        className
+          ? null
+          : {
+              id: 'h:method:base.ts:BaseRepo.save',
+              name: 'save',
+              className: 'BaseRepo',
+              filePath: 'src/base.ts',
+              startLine: 12,
+            },
+      );
+      const findCallers = vi.fn();
+      const mockRepo = createMockRepository({ findFunction, findCode: vi.fn().mockResolvedValue([]), findCallers });
+      getRepository.mockResolvedValue(mockRepo);
+
+      const result = await handleFindCallers(
+        { functionName: 'UserRepo.save' },
+        mockScope,
+        'summary',
+        defaultDetailLevel,
+        defaultDetailConfig,
+        mockRepo,
+      );
+
+      expect(result.data).toContain("no class named 'UserRepo' declares it");
+      expect(result.data).toContain('`BaseRepo.save` is declared at src/base.ts:12');
+      expect(findCallers).not.toHaveBeenCalled();
+    });
+
+    it('resolves a nested qualifier by its last segment', async () => {
+      const findFunction = vi.fn(async (_name: string, _hashes: string[], _hint?: string, className?: string) =>
+        className === 'Inner'
+          ? { id: 'h:method:a.ts:Inner.run', name: 'run', className: 'Inner', filePath: 'a.ts', startLine: 3 }
+          : null,
+      );
+      const mockRepo = createMockRepository({ findFunction, findCode: vi.fn().mockResolvedValue([]) });
+      getRepository.mockResolvedValue(mockRepo);
+
+      const result = await handleFindCallers(
+        { functionName: 'Outer.Inner.run' },
+        mockScope,
+        'summary',
+        defaultDetailLevel,
+        defaultDetailConfig,
+        mockRepo,
+      );
+
+      expect(result.data).not.toContain('not found');
+    });
   });
 
   // ===========================================================================
@@ -918,7 +969,9 @@ describe('get_callers Tool Handler', () => {
         mockRepo,
       );
 
-      expect(result.data).toBe("Function 'ghostFn' not found in scope");
+      expect(result.data).toBe(
+        "Function 'ghostFn' not found in scope. If a library, an SDK or the platform declares it, its call sites are not indexed by name here — search the source",
+      );
     });
 
     it('leaves non-empty results untouched and never queries coverage (lazy)', async () => {

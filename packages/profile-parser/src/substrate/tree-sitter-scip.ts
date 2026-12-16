@@ -605,7 +605,31 @@ export class TreeSitterScipSubstrate implements Substrate {
     if (init && /^(['"`])[\s\S]*\1$/.test(init)) {
       return inlineConstInterpolations(init, (ident) => this.resolveConst(ident, file));
     }
-    return inlineConstInterpolations(raw, (ident) => this.resolveConstAt(ident, file, line));
+    // `const url = \`${HOST}/v1/items\`; client.post(url)`: one hop to the local's literal.
+    const local = bare && init === undefined ? this.localUrlLiteral(file, bare, line) : undefined;
+    return inlineConstInterpolations(local ?? raw, (ident) => this.resolveConstAt(ident, file, line));
+  }
+
+  /** Initializer of the never-reassigned local `name` visible at `line`, when it is a string or template literal. */
+  private localUrlLiteral(file: string, name: string, line: number): string | undefined {
+    if (!/^[A-Za-z_$][\w$]*$/.test(name)) return undefined;
+    const init = this.localBindingInitializer(file, name, line)?.trim();
+    return init && /^(['"`])[\s\S]*\1$/.test(init) ? init : undefined;
+  }
+
+  /**
+   * `{ uri, method }` / `{ uri: url }` in an options argument: write the local's literal in place
+   * of the name, so the object-property URL reader sees `uri: \`…\``. Anything else is untouched.
+   */
+  private inlineLocalUrlProperty(raw: string | undefined, key: string, file: string, line: number): string | undefined {
+    if (raw === undefined || !/^[A-Za-z_$][\w$]*$/.test(key)) return raw;
+    return raw.replace(
+      new RegExp(`([{,]\\s*)${key}(?:\\s*:\\s*([A-Za-z_$][\\w$]*))?(?=\\s*[,}])`),
+      (whole, lead: string, ident?: string) => {
+        const literal = this.localUrlLiteral(file, ident ?? key, line);
+        return literal ? `${lead}${key}: ${literal}` : whole;
+      },
+    );
   }
 
   /** `resolveConst`, unless a parameter or local enclosing 1-based `line` shadows the name. */
@@ -3393,7 +3417,12 @@ export class TreeSitterScipSubstrate implements Substrate {
         // dropped by templateTailRoute (see inlineStringConstInterpolations).
         const rawUrlArg = m.url
           ? this.inlineStringConstInterpolations(
-              this.inlineRouteConstMembers(call.arguments?.[m.url.arg], file),
+              this.inlineRouteConstMembers(
+                m.url.as === 'object-property'
+                  ? this.inlineLocalUrlProperty(call.arguments?.[m.url.arg], m.url.key, file, call.startLine)
+                  : call.arguments?.[m.url.arg],
+                file,
+              ),
               file,
               call.startLine,
             )

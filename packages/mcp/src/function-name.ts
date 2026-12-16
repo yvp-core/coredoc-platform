@@ -105,6 +105,12 @@ export async function findFunctionByName(
   const { lookupName, requestedClassName } = parseFunctionName(input);
   const exact = await repository.findFunction(lookupName, repoHashes, fileHint, requestedClassName);
   if (exact) return exact;
+  // `Outer.Inner.method` / `pkg.Class.method`: a class node carries its simple name.
+  const simpleClass = requestedClassName?.split('.').pop();
+  if (simpleClass && simpleClass !== requestedClassName) {
+    const nested = await repository.findFunction(lookupName, repoHashes, fileHint, simpleClass);
+    if (nested) return nested;
+  }
   const { names, filePaths, truncated } = await canonicalFunctionCandidates(repository, input, repoHashes, fileHint);
   return names.length === 1 && !truncated ? repository.findFunction(names[0]!, repoHashes, filePaths[0]) : null;
 }
