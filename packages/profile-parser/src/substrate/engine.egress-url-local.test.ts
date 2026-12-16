@@ -37,6 +37,10 @@ class ItemsRepository {
     if (flag) uri = \`\${HOST}/v1/b\`
     return this.performRequest({ uri, method: "GET" })
   }
+  async wrapper(path, body) {
+    const url = \`\${HOST}\${path}\`
+    return axios.post(url, body)
+  }
   async computed(id) {
     const url = buildUrl(id)
     return axios.post(url)
@@ -81,6 +85,7 @@ describe('http egress URL held in a local variable (plain JS)', () => {
       '15:GET /v2/companies/{companyUuid}/items/{id}',
       '20:undefined undefined',
       '24:undefined undefined',
+      '28:undefined undefined',
       '7:POST /v1/companies/{companyUuid}/items',
     ]);
   });

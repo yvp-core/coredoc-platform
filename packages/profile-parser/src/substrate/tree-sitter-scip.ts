@@ -610,11 +610,16 @@ export class TreeSitterScipSubstrate implements Substrate {
     return inlineConstInterpolations(local ?? raw, (ident) => this.resolveConstAt(ident, file, line));
   }
 
-  /** Initializer of the never-reassigned local `name` visible at `line`, when it is a string or template literal. */
+  /**
+   * Initializer of the never-reassigned local `name` visible at `line`, when it is a string or
+   * template literal that spells at least one path segment. A wrapper's `\`${BASE}${path}\`` is all
+   * interpolation: it would read as a one-parameter route and match any endpoint, so it is refused.
+   */
   private localUrlLiteral(file: string, name: string, line: number): string | undefined {
     if (!/^[A-Za-z_$][\w$]*$/.test(name)) return undefined;
     const init = this.localBindingInitializer(file, name, line)?.trim();
-    return init && /^(['"`])[\s\S]*\1$/.test(init) ? init : undefined;
+    if (!init || !/^(['"`])[\s\S]*\1$/.test(init)) return undefined;
+    return /\/[\w-]/.test(init.replace(/\$\{[^}]*\}/g, '')) ? init : undefined;
   }
 
   /**
