@@ -112,10 +112,15 @@ export async function findFunctionByName(
   if (simpleClass && simpleClass !== requestedClassName) {
     // A method id ends in `<Class>.<method>`, after the path's `:` or an outer class's `.`.
     const tail = `${simpleClass}.${lookupName}`;
-    const owned = (
-      await repository.findCode({ pattern: lookupName, types: [NodeType.Function], limit: CANDIDATE_LIMIT }, repoHashes)
-    ).filter((c) => c.name === lookupName && (c.id.endsWith(`:${tail}`) || c.id.endsWith(`.${tail}`)));
-    if (owned.length === 1) {
+    const sameName = await repository.findCode(
+      { pattern: lookupName, types: [NodeType.Function], limit: CANDIDATE_LIMIT },
+      repoHashes,
+    );
+    const owned = sameName.filter(
+      (c) => c.name === lookupName && (c.id.endsWith(`:${tail}`) || c.id.endsWith(`.${tail}`)),
+    );
+    // A full window may hide a second owner past the cap, so nothing is picked from it.
+    if (owned.length === 1 && sameName.length < CANDIDATE_LIMIT) {
       const nested = await repository.findFunction(lookupName, repoHashes, owned[0]!.filePath, simpleClass);
       if (nested) return nested;
     }

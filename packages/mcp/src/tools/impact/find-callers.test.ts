@@ -913,6 +913,15 @@ describe('get_callers Tool Handler', () => {
       // Two classes named Inner declare it: the outer segment cannot tell them apart, so neither is picked.
       const two = [...one, node('h:method:b.ts:Inner.run', 'b.ts')];
       expect((await call(vi.fn().mockResolvedValue(two))).data).toContain('not found');
+
+      // A window cut at the cap may hide another Inner past it: one visible owner is not proof of one.
+      const capped = [
+        ...one,
+        ...Array.from({ length: 48 }, (_, i) => node(`h:method:o${i}.ts:Other${i}.run`, `o${i}.ts`)),
+      ];
+      findFunction.mockClear();
+      await call(vi.fn().mockResolvedValue(capped));
+      expect(findFunction).not.toHaveBeenCalledWith('run', mockScope.repoHashes, 'a.ts', 'Inner');
     });
   });
 
