@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { CloudAgentRunQuestion } from '../../generated/prisma/client.js';
 import {
+  batchOf,
+  closedBatchText,
   consultantText,
   decidedAnswers,
   projectAsked,
   projectQuestion,
+  recordQuestion,
+  resumeText,
   savedAnswers,
   sdkAnswers,
   teamEventPayload,
@@ -209,5 +213,127 @@ describe("the team's pieces of a question's text", () => {
     const other = { name: 'Read', summary: '[team] 3 lines', isError: false };
     expect(teamEventPayload('tool', other)).toBe(other);
     expect(teamEventPayload('message', { text: '[team]x[/team]' })).toEqual({ text: '[team]x[/team]' });
+  });
+});
+
+describe('a request made through ask_questions', () => {
+  const asked = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({ ...QUESTIONS[0]!, question: `Which layout for ${index + 1}?` }));
+  const batch = (toolUseId: string, count: number, answers: unknown = null) =>
+    ({ ...row(answers ? 'answered' : 'open', answers), toolUseId, questions: asked(count) }) as CloudAgentRunQuestion;
+
+  it('is told from an AskUserQuestion call by its tool use id, which carries its label', () => {
+    expect(batchOf(row('open', null))).toBeNull();
+    expect(batchOf(batch('ask_questions', 2))).toEqual({ label: null });
+    expect(batchOf(batch('ask_questions:Round 2: second pass', 2))).toEqual({ label: 'Round 2: second pass' });
+    expect(projectQuestion(batch('ask_questions:Round 2', 2)).label).toBe('Round 2');
+    expect(projectQuestion(batch('ask_questions', 2)).label).toBeNull();
+    expect(projectQuestion(row('open', null)).label).toBeNull();
+  });
+
+  it('resumes with the answers alone, one numbered line per question in the order asked', () => {
+    const answers = [
+      { labels: ['Compact'], ...STAMP },
+      { labels: [], other: 'Neither:\nsee the second page', ...STAMP },
+      { labels: ['Compact', 'Detailed'], other: 'and a summary', ...STAMP },
+    ];
+    expect(resumeText(batch('ask_questions:Round 2', 3, answers))).toBe(
+      [
+        'These are the answers to the 3 questions of Round 2, in the order of the file:',
+        '1. Compact',
+        '2. Neither: see the second page',
+        '3. Compact, Detailed, and a summary',
+        'Continue where you stopped.',
+      ].join('\n'),
+    );
+    expect(resumeText(batch('ask_questions', 1, [answers[0]])).split('\n')[0]).toBe(
+      'These are the answers to the 1 question, in the order of the file:',
+    );
+  });
+
+  it('keeps the questions in the resume text of an AskUserQuestion call', () => {
+    const answered = row('answered', [{ labels: ['Compact'] }, { labels: ['CSV'] }]);
+    expect(resumeText(answered)).toContain('- Which layout? Compact');
+  });
+
+  it('tells a continued run the answers saved on a batch closed before all were answered, keeping every number', () => {
+    const closed = (toolUseId: string, answers: unknown) =>
+      ({ ...batch(toolUseId, 4), state: 'cancelled', answers }) as CloudAgentRunQuestion;
+    const saved = [
+      { labels: ['Compact'], ...STAMP },
+      null,
+      { labels: [], other: 'Neither:\u2029see page two', ...STAMP },
+      null,
+    ];
+
+    expect(closedBatchText(closed('ask_questions:Round 2', saved))).toBe(
+      [
+        'The questions of Round 2 were closed before all were answered. These are the answers saved, in the order of the file:',
+        '1. Compact',
+        '2.',
+        '3. Neither: see page two',
+        '4.',
+      ].join('\n'),
+    );
+    expect(closedBatchText(closed('ask_questions', saved))!.split('\n')[0]).toBe(
+      'The questions were closed before all were answered. These are the answers saved, in the order of the file:',
+    );
+    // Nothing saved, still open, answered, or not a batch: nothing to tell.
+    expect(closedBatchText(closed('ask_questions', null))).toBeNull();
+    expect(closedBatchText(closed('ask_questions', [null, null, null, null]))).toBeNull();
+    expect(closedBatchText({ ...closed('ask_questions', saved), state: 'open' } as CloudAgentRunQuestion)).toBeNull();
+    expect(closedBatchText(closed('toolu_1', saved))).toBeNull();
+  });
+
+  it('refuses a call that is not a batch under the marker a batch is stored with', async () => {
+    const run = {
+      workflowShape: {
+        id: 'review',
+        title: 'Review',
+        repositories: 'none',
+        delivery: 'none',
+        phases: [{ id: 'questions', gate: 'none' }],
+        questionBatches: true,
+      },
+    } as never;
+    for (const toolUseId of ['ask_questions', 'ask_questions:Round 2']) {
+      expect(await recordQuestion({} as never, run, 'turn-1', { toolUseId, questions: asked(2) }, new Date())).toEqual({
+        state: 'refused',
+        reason: 'That tool use id is kept for ask_questions.',
+        stop: false,
+      });
+    }
+  });
+
+  it('is refused, before anything is stored, without the workflow’s switch; so are five questions in one call', async () => {
+    const shape = { id: 'review', title: 'Review', repositories: 'none', delivery: 'none', phases: [] };
+    const run = (questionBatches: boolean) =>
+      ({
+        workflowShape: {
+          ...shape,
+          phases: [{ id: 'questions', gate: 'none' }],
+          ...(questionBatches ? { questionBatches } : {}),
+        },
+      }) as never;
+    const nothing = {} as never;
+    const at = new Date('2026-11-30T09:00:00.000Z');
+
+    const withoutSwitch = await recordQuestion(
+      nothing,
+      run(false),
+      'turn-1',
+      { toolUseId: 'ask_questions', questions: asked(2), batch: {} },
+      at,
+    );
+    const fiveInACall = await recordQuestion(
+      nothing,
+      run(true),
+      'turn-1',
+      { toolUseId: 'toolu_1', questions: asked(5) },
+      at,
+    );
+
+    expect(withoutSwitch).toMatchObject({ state: 'refused', stop: false });
+    expect(fiveInACall).toEqual({ state: 'refused', reason: 'One call asks at most 4 questions.', stop: false });
   });
 });

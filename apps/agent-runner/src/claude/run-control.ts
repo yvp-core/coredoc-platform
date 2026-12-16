@@ -1,14 +1,21 @@
 /** No "coredoc" segment in the server name: the plugin counts calls to any "coredoc" server as Coredoc MCP writes. */
-import { lstat, readFile } from 'node:fs/promises';
+import { lstat, readFile, stat } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import {
+  ASK_QUESTIONS_TOOL,
+  type AskedQuestion,
+  AskedQuestionSchema,
   type AssignedRepository,
   AttachIssueRequestSchema,
+  MAX_QUESTION_BATCH_BYTES,
+  MAX_QUESTIONS_PER_BATCH,
   MAX_SPEC_MARKDOWN_CHARS,
+  numberedAnswers,
   PhaseGate,
   ProposeScopeRequestSchema,
+  QuestionBatchLabelSchema,
   ReadRepoRequestSchema,
   RequestRepoRequestSchema,
   SetRunTitleRequestSchema,
@@ -16,7 +23,8 @@ import {
 } from '@coredoc/core/agent-runner';
 import type { TurnIO } from '../runner.js';
 import { type ReadImage, readDocumentImages } from './document-images.js';
-import { type DriveFiles, mimeTypeOf, PathRefused, readForStore, writeFetched } from './drive-files.js';
+import { confinedPath, type DriveFiles, mimeTypeOf, PathRefused, readForStore, writeFetched } from './drive-files.js';
+import { documentAt } from './question-bridge.js';
 
 export const RUN_CONTROL_SERVER = 'agent_run';
 
@@ -52,6 +60,10 @@ export interface RunControlState {
   cloneRepository?: (repository: AssignedRepository) => Promise<string>;
   /** Workflows with Google read access: files move between the run's directories and Drive by path. */
   driveFiles?: DriveFiles;
+  /** Workflows with question batches: the directories a batch's file is read from, and what a parked batch tells the turn. */
+  questionBatches?: { roots: string[]; parked: (requestId: string) => void };
+  /** A batch is recorded and waits for people: like a proposal or a result, it outlives a late session error. */
+  questionsAsked?: boolean;
   /** Further tool calls are refused with the reason; a session that does not end itself within `graceMs` is stopped. */
   endTurn?: (reason: string, graceMs?: number) => void;
 }
@@ -64,6 +76,15 @@ const TURN_OVER_WITHOUT_REPOSITORIES =
 
 export const TURN_OVER_AFTER_REQUEST =
   'Your repository request is recorded and a person decides whether to add it; your turn is over. The runner now commits and pushes your changes, and the decision arrives when your session resumes. Do not call any more tools; end your turn now.';
+
+export const TURN_OVER_AFTER_QUESTIONS =
+  'Your questions are recorded and people answer them; your turn is over. The answers arrive, numbered in the order of the file, when your session resumes. Do not call any more tools; end your turn now.';
+
+const TURN_OVER_QUESTION_WAITING =
+  'A request is already recorded and waits for people’s answers; your turn is over. The answers arrive when your session resumes. Do not call any more tools; end your turn now.';
+
+/** The server's refusal of a second question while one waits, when the report carries no flag for it. */
+const ALREADY_WAITING = 'already-waiting';
 
 function rejected(name: string, errors: string[]) {
   return {
@@ -345,6 +366,61 @@ export function runControlServer(
       }
     },
   );
+  const askQuestions = tool(
+    ASK_QUESTIONS_TOOL,
+    `Ask people a whole round of questions as one request, read from a JSON file inside the run’s directories: an array of 1 to ${MAX_QUESTIONS_PER_BATCH} questions, each with a question, a short header, 2 to 4 options with a label and a description, and optionally multiSelect. It ends your turn; the answers arrive when your session resumes, one numbered line per question in the order of the file. Errors name the questions to fix.`,
+    {
+      path: LOCAL_PATH.describe('Absolute; the JSON file holding the questions'),
+      label: QuestionBatchLabelSchema.optional().describe('A short heading for the request, such as "Round 2"'),
+    },
+    async (args) => {
+      const refusal = skipped(ASK_QUESTIONS_TOOL);
+      if (refusal) return refusal;
+      const batch = state.questionBatches!;
+      const park = (requestId: string, over: string) => {
+        batch.parked(requestId);
+        state.questionsAsked = true;
+        state.endTurn?.(over);
+        return { content: [{ type: 'text' as const, text: over }] };
+      };
+      let read: { questions: AskedQuestion[] } | { errors: string[] };
+      try {
+        read = await readQuestions(args.path, batch.roots);
+      } catch (error) {
+        if (!(error instanceof PathRefused)) throw error;
+        return rejected(ASK_QUESTIONS_TOOL, [error.message]);
+      }
+      if ('errors' in read) return rejected(ASK_QUESTIONS_TOOL, read.errors);
+      const documentMarkdown = state.resultPath ? await documentAt(state.resultPath) : undefined;
+      let answer: Awaited<ReturnType<TurnIO['reportQuestion']>>;
+      try {
+        answer = await io.reportQuestion({
+          toolUseId: ASK_QUESTIONS_TOOL,
+          questions: read.questions,
+          batch: args.label ? { label: args.label } : {},
+          ...(documentMarkdown ? { documentMarkdown } : {}),
+        });
+      } catch {
+        return rejected(ASK_QUESTIONS_TOOL, ['The questions were not delivered to anyone. Call again.']);
+      }
+      if (answer.state === 'refused') {
+        if (!answer.waiting) return rejected(ASK_QUESTIONS_TOOL, [answer.reason]);
+        // Most likely this very request, recorded by a report whose answer was lost: the turn ends as after it.
+        return park(ALREADY_WAITING, TURN_OVER_QUESTION_WAITING);
+      }
+      if (answer.state === 'auto_answered') {
+        const count = `${read.questions.length} question${read.questions.length === 1 ? '' : 's'}`;
+        const given = read.questions.map((question) => answer.answers[question.question] ?? '');
+        // One sentence for all when every answer is the same, as the assume policy's are.
+        const text = given.every((one) => one === given[0])
+          ? `No person answers the ${count}. For each of them: ${given[0]}`
+          : [`These are the answers to the ${count}, in the order of the file:`, ...numberedAnswers(given)].join('\n');
+        return { content: [{ type: 'text' as const, text }] };
+      }
+      return park(answer.requestId, TURN_OVER_AFTER_QUESTIONS);
+    },
+  );
+  const asking = state.questionBatches ? [askQuestions] : [];
   const transferring = state.driveFiles ? [fetchDriveFile, ...(state.driveFiles.store ? [storeDriveFile] : [])] : [];
   const starting = state.startsFromInput ? [attachIssue, setRunTitle] : [];
   const reading = state.readRepository ? [readRepo] : [];
@@ -357,13 +433,64 @@ export function runControlServer(
     alwaysLoad: true,
     tools:
       gate === PhaseGate.None
-        ? [...starting, ...reading, ...transferring, ...feedback, ...saving, ...requesting, submitResult]
-        : [...starting, ...reading, ...transferring, proposeScope],
+        ? [...starting, ...reading, ...transferring, ...asking, ...feedback, ...saving, ...requesting, submitResult]
+        : [...starting, ...reading, ...transferring, ...asking, proposeScope],
   });
 }
 
 function transferred(result: Record<string, unknown>) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
+}
+
+/** The questions of a batch's file, or what to fix in it, each problem naming its question from 1. */
+async function readQuestions(
+  path: string,
+  roots: readonly string[],
+): Promise<{ questions: AskedQuestion[] } | { errors: string[] }> {
+  const target = await confinedPath(path, roots);
+  const info = await stat(target).catch(() => null);
+  if (!info?.isFile()) throw new PathRefused(`${path} is not a file.`);
+  // Twice the limit of the questions themselves, so an indented file is not refused for its spaces.
+  if (info.size > 2 * MAX_QUESTION_BATCH_BYTES) {
+    throw new PathRefused(
+      `${path} is ${info.size} bytes, and a file of questions holds at most ${2 * MAX_QUESTION_BATCH_BYTES}.`,
+    );
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(await readFile(target, 'utf8'));
+  } catch (error) {
+    return { errors: [`${path} is not JSON: ${(error as Error).message}`] };
+  }
+  if (!Array.isArray(json) || json.length < 1 || json.length > MAX_QUESTIONS_PER_BATCH) {
+    return { errors: [`${path} must hold a JSON array of 1 to ${MAX_QUESTIONS_PER_BATCH} questions.`] };
+  }
+  const errors: string[] = [];
+  const questions: AskedQuestion[] = [];
+  const firstAt = new Map<string, number>();
+  json.forEach((entry, index) => {
+    const parsed = AskedQuestionSchema.safeParse(entry);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        errors.push(`Question ${index + 1}${issue.path.length ? ` (${issue.path.join('.')})` : ''}: ${issue.message}`);
+      }
+      return;
+    }
+    const first = firstAt.get(parsed.data.question);
+    if (first !== undefined) errors.push(`Question ${index + 1} repeats the text of question ${first}.`);
+    else firstAt.set(parsed.data.question, index + 1);
+    questions.push(parsed.data);
+  });
+  if (errors.length) return { errors: errors.slice(0, 50) };
+  const bytes = Buffer.byteLength(JSON.stringify(questions));
+  if (bytes > MAX_QUESTION_BATCH_BYTES) {
+    return {
+      errors: [
+        `The questions are ${bytes} bytes together and a request holds at most ${MAX_QUESTION_BATCH_BYTES}: ask fewer or shorten them.`,
+      ],
+    };
+  }
+  return { questions };
 }
 
 async function readSpec(path: string): Promise<string | null> {

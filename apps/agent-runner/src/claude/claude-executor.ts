@@ -324,7 +324,10 @@ export class ClaudeExecutor implements TurnExecutor {
         return { spend, outcome: await keep(failed(cloneFailure)), repositories: turnGit.untouchedReports(clones) };
       }
       // Classified from the runner's own state: a recorded result outlives a late SDK error.
-      if (session.failure && (session.failure.code !== RunFailureCode.AgentError || !control.submitted)) {
+      if (
+        session.failure &&
+        (session.failure.code !== RunFailureCode.AgentError || !(control.submitted || control.questionsAsked))
+      ) {
         return {
           spend,
           outcome: await keep(sessionFailureOutcome(session.failure)),
@@ -508,7 +511,8 @@ export class ClaudeExecutor implements TurnExecutor {
     if (io.signal.aborted) return { spend };
     const lastMessage = lastMessageOf(session.result);
 
-    const closed = control.proposedVersion !== null || control.submitted;
+    // A recorded batch of questions closes the turn as a proposal or a result does: people are already answering it.
+    const closed = control.proposedVersion !== null || control.submitted || control.questionsAsked === true;
     if (session.failure && (session.failure.code !== RunFailureCode.AgentError || !closed)) {
       // Classified from the runner's own state: a recorded proposal or result outlives a late SDK error.
       return {
@@ -664,7 +668,10 @@ export class ClaudeExecutor implements TurnExecutor {
         if (message.type === 'result') {
           outcome.result = message;
           // A parked question ends the session by design, whatever subtype the SDK gives it.
-          const parked = message.terminal_reason === TOOL_DEFERRED && questions.state.parkedQuestion !== null;
+          // So does a recorded batch: an error of the call that only ends the turn neither fails nor restarts it.
+          const parked =
+            control.questionsAsked === true ||
+            (message.terminal_reason === TOOL_DEFERRED && questions.state.parkedQuestion !== null);
           // The SDK turn cap is a runaway guard, not a failure: a checkpoint like the duration limit.
           if (message.subtype === 'error_max_turns') outcome.checkpoint = true;
           else if (!parked && message.terminal_reason === 'api_error') {
@@ -827,6 +834,17 @@ export class ClaudeExecutor implements TurnExecutor {
             write: workflow.tools.google.includes(ToolAccess.Write),
             timeoutMs: MCP_TOOL_TIMEOUT_MS,
           })
+        : undefined;
+    // Both the run's copy of the workflow and this image's: the server refuses a batch the run did not start with.
+    control.questionBatches =
+      workflow.questionBatches && turn.workflow.questionBatches
+        ? {
+            // Not the turn's tmp directory: a file there is gone when the answers arrive.
+            roots: [paths.work, paths.state],
+            parked: (requestId) => {
+              questions.state.parkedQuestion = requestId;
+            },
+          }
         : undefined;
     const mcpServers: Options['mcpServers'] = {
       [RUN_CONTROL_SERVER]: runControlServer(io, control, phase.gate, entrySkill),

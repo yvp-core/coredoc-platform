@@ -1941,7 +1941,8 @@ model CloudAgentRunQuestion {
   phase         String    @db.VarChar(16)
   /// `open`, `answered`, `auto_answered` or `cancelled`.
   state         String    @db.VarChar(16)
-  /// The AskUserQuestion call; the resume turn re-runs it with the answers.
+  /// The AskUserQuestion call; the resume turn re-runs it with the answers. For a request made
+  /// through `ask_questions`, that name, then `:` and the request's label when it has one.
   toolUseId     String?   @map("tool_use_id") @db.VarChar(255)
   /// The repository a `repository_request` question decides; null for clarifications.
   repositoryKey String?   @map("repository_key") @db.VarChar(255)

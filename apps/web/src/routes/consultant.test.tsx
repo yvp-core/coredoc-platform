@@ -1144,6 +1144,106 @@ describe('consultant page without the product name', () => {
   });
 });
 
+describe('a round of questions asked as one request', () => {
+  const DONE_FOR_NOW =
+    'All current questions are answered. More may follow once the answers are processed; you can close this page.';
+  /** 40 questions of the consultant's own, the first twelve saved. */
+  const round = (saved = 12) => ({
+    requestId: 'r-round',
+    state: 'open',
+    label: 'Round 2',
+    questions: Array.from({ length: 40 }, (_, index) => ({
+      question: `Which layout suits section ${index + 1}?`,
+      header: `Section ${index + 1}`,
+      options: [
+        { label: 'Compact', description: 'One line per item' },
+        { label: 'Detailed', description: 'One section per item' },
+      ],
+      multiSelect: false,
+    })),
+    answers: Array.from({ length: 40 }, (_, index) => (index < saved ? { labels: ['Compact'] } : null)),
+    otherOpen: 25,
+    askedAt: hoursAgo(2),
+    answeredAt: null,
+  });
+  const going = (active: boolean) => {
+    listPages[0]!.runs = listPages[0]!.runs.map((run) => (run.id === RUN_A ? { ...run, active } : run));
+  };
+
+  it('heads the request with its label, counts the consultant’s own answers, and filters to the unanswered', async () => {
+    records[RUN_A] = [round(), ANSWERED_RECORD];
+    going(true);
+    mount(`/consultant/acme?run=${RUN_A}`);
+
+    expect(await screen.findByRole('heading', { level: 2, name: 'Round 2' })).toBeInTheDocument();
+    expect(screen.getByText('12 of 40 answered')).toBeInTheDocument();
+    expect(screen.getAllByRole('article')).toHaveLength(42);
+    expect(screen.queryByText(DONE_FOR_NOW)).toBeNull();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Unanswered only' }));
+    expect(screen.getAllByRole('article')).toHaveLength(28);
+    expect(tile('r-round', 0)).toBeNull();
+    expect(tile('r-round', 12)).toHaveAttribute('aria-label', 'Waiting for an answer: Section 13');
+    // The earlier, answered request has nothing left to answer.
+    expect(tile('r-answered', 0)).toBeNull();
+
+    // An answer saved under the filter leaves the list, and the count follows.
+    fireEvent.click(within(tile('r-round', 12)).getByRole('radio', { name: 'Detailed' }));
+    fireEvent.click(within(tile('r-round', 12)).getByRole('button', { name: 'Submit answer' }));
+    expect(await screen.findByText('13 of 40 answered')).toBeInTheDocument();
+    expect(tile('r-round', 12)).toBeNull();
+    expect(screen.getAllByRole('article')).toHaveLength(27);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Unanswered only' }));
+    expect(screen.getAllByRole('article')).toHaveLength(42);
+  });
+
+  it('shows neither a count nor the filter for requests of four questions or fewer', async () => {
+    mount(`/consultant/acme?run=${RUN_A}`);
+    await screen.findByRole('link', { name: '1 question waits for an answer' });
+    expect(screen.queryByRole('checkbox', { name: 'Unanswered only' })).toBeNull();
+    expect(screen.queryByText(/of \d+ answered/)).toBeNull();
+  });
+
+  it('says the person is done for now once everything asked is answered while the run goes on', async () => {
+    // Saved, with the team still answering its part of the request.
+    records[RUN_A] = [round(40)];
+    going(true);
+    mount(`/consultant/acme?run=${RUN_A}`);
+    expect(await screen.findByText(DONE_FOR_NOW)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '40 saved' })).toBeInTheDocument();
+    expect(screen.queryByText('No open questions')).toBeNull();
+
+    // Answered, and the run processes the answers.
+    cleanup();
+    records[RUN_A] = [ANSWERED_RECORD];
+    mount(`/consultant/acme?run=${RUN_A}`);
+    expect(await screen.findByText(DONE_FOR_NOW)).toBeInTheDocument();
+    expect(screen.queryByText('No open questions')).toBeNull();
+  });
+
+  it('keeps the plain words when the run has ended, when a question still waits, and when none was asked', async () => {
+    records[RUN_A] = [ANSWERED_RECORD];
+    going(false);
+    mount(`/consultant/acme?run=${RUN_A}`);
+    expect(await screen.findByText('No open questions')).toBeInTheDocument();
+    expect(screen.queryByText(DONE_FOR_NOW)).toBeNull();
+
+    cleanup();
+    going(true);
+    records[RUN_A] = [OPEN_RECORD, ANSWERED_RECORD];
+    mount(`/consultant/acme?run=${RUN_A}`);
+    await screen.findByRole('link', { name: '1 question waits for an answer' });
+    expect(screen.queryByText(DONE_FOR_NOW)).toBeNull();
+
+    cleanup();
+    records[RUN_A] = [];
+    mount(`/consultant/acme?run=${RUN_A}`);
+    expect(await screen.findByText('No questions for you on this run yet.')).toBeInTheDocument();
+    expect(screen.queryByText(DONE_FOR_NOW)).toBeNull();
+  });
+});
+
 describe('consultant view entry point', () => {
   it('shows the Consultant view button to an admin and to product on the agent runs page, not to a member', async () => {
     otherReadsAllowed = true;

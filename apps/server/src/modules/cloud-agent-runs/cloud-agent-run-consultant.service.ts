@@ -23,6 +23,7 @@ import {
 import {
   cloudAgentRunError,
   CloudAgentRunErrorCode,
+  isTerminalRunStatus,
   QuestionAudience,
   QuestionKind,
   QuestionState,
@@ -57,6 +58,7 @@ const RUN_FIELDS = {
   issueTitle: true,
   issueKey: true,
   workflowShape: true,
+  status: true,
   createdAt: true,
   updatedAt: true,
 } as const;
@@ -81,13 +83,13 @@ function shownAnswer(answer: QuestionAnswer, toShown: Map<string, string>): Ques
 
 /**
  * A record as the consultant sees it, open or closed: only the consultant's questions, each with
- * its index in the record, answers aligned to them, and how many of the record's other questions
- * are still open. The team's questions and answers are never shown, nor the team's pieces of a
+ * its index in the record, answers aligned to them, and whether any of the record's other questions
+ * is still open (`otherOpen` 1 or 0). The team's questions and answers are never shown, nor the team's pieces of a
  * question's text (`consultantText`). Options are mixed and unmarked (consultant-options.ts), answers
  * in the same labels.
  */
 export function projectRecord(row: CloudAgentRunQuestion) {
-  const { requestId, state, questions, askedAt, answeredAt } = projectQuestion(row);
+  const { requestId, state, label, questions, askedAt, answeredAt } = projectQuestion(row);
   const stored = asQuestions(row);
   const indexes = consultantIndexes(row);
   const answers = savedAnswers(row);
@@ -95,6 +97,7 @@ export function projectRecord(row: CloudAgentRunQuestion) {
   return {
     requestId,
     state,
+    label,
     questions: indexes.map((index, i) => {
       const { audience: _audience, ...question } = questions[index]!;
       return { index, ...question, question: consultantText(stored[index]!.question), options: views[i]!.options };
@@ -105,7 +108,8 @@ export function projectRecord(row: CloudAgentRunQuestion) {
         const answer = answers[index];
         return answer ? shownAnswer(answer, views[i]!.toShown) : null;
       }),
-    otherOpen: openSlotsOutside(row, indexes),
+    // 1 or 0: whether the team still answers, never how many of the record's questions are its own.
+    otherOpen: Math.min(1, openSlotsOutside(row, indexes)),
     askedAt,
     answeredAt,
   };
@@ -170,7 +174,11 @@ export class CloudAgentRunConsultantService {
       where: { ...VISIBLE_RECORDS, workspaceId, runId },
       orderBy: [{ askedAt: 'desc' }, { id: 'desc' }],
     });
-    return { run: projectRun(run), records: rows.map(projectRecord) };
+    // `active` is false once the run has ended: no further questions follow.
+    return {
+      run: { ...projectRun(run), active: !isTerminalRunStatus(run.status) },
+      records: rows.map(projectRecord),
+    };
   }
 
   /**

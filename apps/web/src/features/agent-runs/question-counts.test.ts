@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { questionCounts } from './question-counts.js';
+import { isLargeRequest, progressText, questionCounts, requestProgress, requestTimes } from './question-counts.js';
 import type { AgentRunAnswerSlot, AgentRunQuestion } from './types.js';
 
 const asked = (header: string, audience?: 'consultant' | 'team') => ({
@@ -90,5 +90,58 @@ describe('questionCounts', () => {
     );
     expect(counts.team).toEqual({ asked: 2, open: 0, answered: 2 });
     expect(counts.answeredBy).toEqual([]);
+  });
+});
+
+describe('one request’s progress', () => {
+  const round = (total: number, consultantEvery: number) =>
+    Array.from({ length: total }, (_, index) =>
+      asked(`Section ${index + 1}`, consultantEvery > 0 && index % consultantEvery === 0 ? 'consultant' : 'team'),
+    );
+
+  it('is shown only for a request with more than four questions', () => {
+    expect([1, 4, 5, 200].map(isLargeRequest)).toEqual([false, false, true, true]);
+  });
+
+  it('counts the saved answers of an open request by who answers them', () => {
+    const open = card({
+      state: 'open',
+      questions: round(65, 5),
+      slots: Array.from({ length: 65 }, (_, index) => (index < 10 ? by('u1') : null)),
+    });
+    const progress = requestProgress(open);
+    expect(progress).toEqual({ consultant: { answered: 2, total: 13 }, team: { answered: 8, total: 52 } });
+    expect(progressText(progress)).toBe('Consultant 2 of 13 · Team 8 of 52');
+  });
+
+  it('reads without the split when no question is the consultant’s, and counts an answered request whole', () => {
+    const answered = card({ questions: round(6, 0), slots: null });
+    expect(progressText(requestProgress(answered))).toBe('6 of 6 answered');
+    const onlyConsultant = card({ state: 'open', questions: round(5, 1), slots: null });
+    expect(progressText(requestProgress(onlyConsultant))).toBe('Consultant 0 of 5');
+  });
+});
+
+describe('the times of a request', () => {
+  const saved = (answeredAt: string | null): AgentRunAnswerSlot => ({ labels: ['A'], answeredBy: null, answeredAt });
+  const now = new Date('2026-11-01T12:30:00.000Z');
+
+  it('an open request waits until now, and tells when its last answer was saved', () => {
+    const open = card({
+      state: 'open',
+      slots: [saved('2026-11-01T10:20:00.000Z'), null, saved('2026-11-01T11:40:00.000Z'), saved(null)],
+    });
+    expect(requestTimes(open, now)).toEqual({
+      askedAt: '2026-11-01T10:00:00.000Z',
+      lastSavedAt: '2026-11-01T11:40:00.000Z',
+      waitedSeconds: 9_000,
+    });
+    expect(requestTimes(card({ state: 'open', slots: null }), now).lastSavedAt).toBeNull();
+  });
+
+  it('an answered request waited until it was answered; one closed without an answer tells no wait', () => {
+    const answered = card({ answeredAt: '2026-11-01T11:00:00.000Z', slots: [saved('2026-11-01T11:00:00.000Z')] });
+    expect(requestTimes(answered, now).waitedSeconds).toBe(3_600);
+    expect(requestTimes(card({ state: 'cancelled' }), now).waitedSeconds).toBeNull();
   });
 });

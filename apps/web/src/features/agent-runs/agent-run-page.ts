@@ -7,6 +7,7 @@ import {
   statusTone,
   waitingForRunnerSince,
 } from './agent-run-presentation.js';
+import { isLargeRequest, progressText, requestProgress } from './question-counts.js';
 import type {
   AgentRunDetail,
   AgentRunEvent,
@@ -446,7 +447,13 @@ export function runStatusLine(
         team > 0 ? `${team} for the team` : null,
         consultant > 0 ? `${consultant} for the consultant` : null,
       ].filter(Boolean);
-      parts.push(waiting.length > 0 ? `open questions: ${waiting.join(', ')}` : 'every answer is saved');
+      parts.push(
+        waiting.length === 0
+          ? 'every answer is saved'
+          : isLargeRequest(run.openQuestion.questions.length)
+            ? progressText(requestProgress(run.openQuestion))
+            : `open questions: ${waiting.join(', ')}`,
+      );
     }
   }
   if (waitingForRunnerSince(run)) parts.push('waiting for an agent runner');

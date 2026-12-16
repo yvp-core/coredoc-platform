@@ -279,7 +279,12 @@ function Item({
       }
       return (
         <Message id={item.id} tone="ask" avatar="?">
-          <Who label={item.question.kind === 'repository_request' ? 'Repository request' : 'Question'} at={item.at} />
+          <Who
+            label={
+              item.question.kind === 'repository_request' ? 'Repository request' : item.question.label || 'Question'
+            }
+            at={item.at}
+          />
           <AnsweredQuestion question={item.question} onOpenDraft={(version) => onOpen({ kind: 'spec', version })} />
         </Message>
       );

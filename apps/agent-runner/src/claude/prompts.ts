@@ -19,6 +19,7 @@ const MIB = 1024 * 1024;
 export const PROPOSE_SCOPE_TOOL = 'mcp__agent_run__propose_scope';
 export const SUBMIT_RESULT_TOOL = 'mcp__agent_run__submit_result';
 export const REQUEST_REPO_TOOL = 'mcp__agent_run__request_repo';
+export const ASK_QUESTIONS_TOOL = 'mcp__agent_run__ask_questions';
 export const READ_REPO_TOOL = 'mcp__agent_run__read_repo';
 export const READ_PR_FEEDBACK_TOOL = 'mcp__agent_run__read_pr_feedback';
 export const SAVE_PROGRESS_TOOL = 'mcp__agent_run__save_progress';
@@ -275,6 +276,13 @@ export function runPreamble(turn: TurnAssignment, entrySkill?: string, methodOwn
     run.questionsPolicy === 'pause'
       ? '- A question parks this session for a person in Coredoc; their answer arrives when the session resumes. Ask everything you need in one AskUserQuestion call.'
       : '- No one answers questions during this run: an AskUserQuestion call is answered at once, and you decide on stated assumptions that you list in your run-control call.',
+    ...(turn.workflow.questionBatches
+      ? [
+          run.questionsPolicy === 'pause'
+            ? `- A whole round of prepared questions goes to people as one request: write them to a JSON file and call ${ASK_QUESTIONS_TOOL} with its path. It ends your turn, and the answers arrive numbered in the order of the file. AskUserQuestion keeps its four questions a call.`
+            : `- A whole round of prepared questions is one request: write them to a JSON file and call ${ASK_QUESTIONS_TOOL} with its path; it is answered at once with one answer for all of them, as an AskUserQuestion call is.`,
+        ]
+      : []),
     ...(run.questionsPolicy === 'pause'
       ? [
           final

@@ -1,11 +1,12 @@
 import { type UseQueryResult, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { ChevronLeft, Info, LogOut, TriangleAlert } from 'lucide-react';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react';
 
 import { ApiError } from '@/api/client';
 import {
   CONSULTANT_RUN_LIST_LIMIT,
+  type ConsultantQuestionRecord,
   type ConsultantRunList,
   type ConsultantRunQuestions,
   consultantRunQuestionsQueryOptions,
@@ -17,6 +18,7 @@ import { EmptyNote } from '@/components/empty-note';
 import { QueryBoundary } from '@/components/query-boundary';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { isLargeRequest } from '@/features/agent-runs/question-counts';
 import { QuestionRecord, When } from '@/features/consultant/QuestionRecord';
 import { type PageStore, createPageStore } from '@/features/consultant/page-store';
 import { canPreviewConsultantView } from '@/lib/roles';
@@ -147,6 +149,26 @@ function RunsPanel({
   );
 }
 
+/** The heading of a round of questions and how many of the consultant's own it has answered. */
+function RecordHeading({ record }: { record: ConsultantQuestionRecord }) {
+  const large = isLargeRequest(record.questions.length);
+  if (!record.label && !large) return null;
+  const answered =
+    record.state === 'answered'
+      ? record.questions.length
+      : record.questions.filter((_, position) => record.answers?.[position]).length;
+  return (
+    <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      {record.label && <h2 className="text-[16px] font-semibold text-ink-1">{record.label}</h2>}
+      {large && (
+        <output className="num text-[13.5px] text-ink-2">
+          {answered} of {record.questions.length} answered
+        </output>
+      )}
+    </div>
+  );
+}
+
 function RunView({ data, wsId, pageStore }: { data: ConsultantRunQuestions; wsId: string; pageStore: PageStore }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const runId = data.run.id;
@@ -209,6 +231,11 @@ function RunView({ data, wsId, pageStore }: { data: ConsultantRunQuestions; wsId
   const saved = tiles.filter((tile) => tile.state === 'saved');
   const unanswered = tiles.filter((tile) => tile.state === 'cancelled').length;
   const target = waiting[0] ?? saved[0];
+  const filterable = data.records.some((record) => isLargeRequest(record.questions.length));
+  const [unansweredOnly, setUnansweredOnly] = useState(false);
+  // Everything asked so far has an answer and the run goes on: more may come, nothing is left to do now.
+  const doneForNow =
+    data.run.active === true && waiting.length === 0 && tiles.some((tile) => tile.state !== 'cancelled');
 
   return (
     <>
@@ -219,6 +246,11 @@ function RunView({ data, wsId, pageStore }: { data: ConsultantRunQuestions; wsId
         <p className="text-[13.5px] text-ink-2">
           Started <When iso={data.run.createdAt} />
         </p>
+        {doneForNow && (
+          <p className="mt-1.5 text-[13.5px] font-medium text-ink-1">
+            All current questions are answered. More may follow once the answers are processed; you can close this page.
+          </p>
+        )}
         {data.records.length > 0 &&
           (target ? (
             <p className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[13.5px] font-medium">
@@ -234,9 +266,19 @@ function RunView({ data, wsId, pageStore }: { data: ConsultantRunQuestions; wsId
               <TriangleAlert className="size-3.5 shrink-0" aria-hidden="true" />
               {plural(unanswered, 'question was', 'questions were')} closed without an answer
             </p>
-          ) : (
+          ) : doneForNow ? null : (
             <p className="mt-1.5 text-[13.5px] font-medium text-ink-2">No open questions</p>
           ))}
+        {filterable && (
+          <label className="mt-1.5 flex min-h-11 items-center gap-2 self-start text-[13.5px] text-ink-2 sm:min-h-0">
+            <input
+              type="checkbox"
+              checked={unansweredOnly}
+              onChange={(event) => setUnansweredOnly(event.target.checked)}
+            />
+            Unanswered only
+          </label>
+        )}
         <div aria-live="polite" className="mt-1.5 empty:mt-0">
           {returned.map((header, i) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: a plain list of messages, appended only.
@@ -271,14 +313,17 @@ function RunView({ data, wsId, pageStore }: { data: ConsultantRunQuestions; wsId
         <EmptyBox>No questions for you on this run yet.</EmptyBox>
       ) : (
         data.records.map((record) => (
-          <QuestionRecord
-            key={record.requestId}
-            record={record}
-            wsId={wsId}
-            runId={data.run.id}
-            pageStore={pageStore}
-            onReturned={onReturned}
-          />
+          <Fragment key={record.requestId}>
+            <RecordHeading record={record} />
+            <QuestionRecord
+              record={record}
+              wsId={wsId}
+              runId={data.run.id}
+              pageStore={pageStore}
+              unansweredOnly={unansweredOnly}
+              onReturned={onReturned}
+            />
+          </Fragment>
         ))
       )}
     </>
