@@ -16,11 +16,13 @@ import {
   PhaseGate,
   ProposeScopeRequestSchema,
   QuestionBatchLabelSchema,
+  ListBranchesRequestSchema,
   ReadRepoRequestSchema,
   RequestRepoRequestSchema,
   SetRunTitleRequestSchema,
   SubmitResultRequestSchema,
 } from '@coredoc/core/agent-runner';
+import type { RepositoryRead } from '../git/read-repo.js';
 import type { TurnIO } from '../runner.js';
 import { type ReadImage, readDocumentImages } from './document-images.js';
 import { confinedPath, type DriveFiles, mimeTypeOf, PathRefused, readForStore, writeFetched } from './drive-files.js';
@@ -51,7 +53,8 @@ export interface RunControlState {
   /** Gated phases with a branch scan: repositories with an epic branch, each to be included or dropped. */
   candidateKeys?: string[];
   /** Turns with a branch scan; throws with the reason the agent should see. */
-  readRepository?: (key: string, branch?: string) => Promise<string>;
+  readRepository?: (key: string, branch?: string) => Promise<RepositoryRead>;
+  listBranches?: (key: string, contains?: string) => Promise<string>;
   /** The last phase of a workflow with repositories; throws with the reason the agent should see. */
   readPullFeedback?: () => Promise<string>;
   /** The last phase of a workflow with repositories: commits and pushes the work so far; throws with the reason the agent should see. */
@@ -110,7 +113,7 @@ export function runControlServer(
       : null;
   const proposeScope = tool(
     'propose_scope',
-    'Propose the scope of this run: the specification and the repositories it affects. Errors list the rules to fix.',
+    'Propose the scope of this run: the specification and the repositories it affects, or noCodeChange with no repositories when the finding is that none needs a change. Errors list the rules to fix.',
     ProposeScopeRequestSchema.shape,
     async (args) => {
       const refusal = skipped('propose_scope');
@@ -220,19 +223,31 @@ export function runControlServer(
   );
   const readRepo = tool(
     'read_repo',
-    'Read a workspace repository at a branch (its default branch when omitted) as a shallow read-only clone in this turn; it answers with the path.',
+    'Read a workspace repository at a branch (its default branch when omitted) as a shallow read-only clone in this turn; it answers with the path and how many more repositories this turn may read. Reading a repository again replaces its clone and is not counted. Find branch names with list_branches, not by trying them.',
     ReadRepoRequestSchema.shape,
     async (args) => {
       try {
-        const path = await state.readRepository!(args.key, args.branch);
+        const { path, readsLeft } = await state.readRepository!(args.key, args.branch);
         return {
           content: [
             {
               type: 'text' as const,
-              text: `Repository ${args.key} (${args.branch ?? 'default branch'}) is cloned at ${path} read-only: nothing in it is pushed.`,
+              text: `Repository ${args.key} (${args.branch ?? 'default branch'}) is cloned at ${path} read-only: nothing in it is pushed. This turn may read ${readsLeft} more ${readsLeft === 1 ? 'repository' : 'repositories'}.`,
             },
           ],
         };
+      } catch (error) {
+        return { isError: true, content: [{ type: 'text' as const, text: (error as Error).message }] };
+      }
+    },
+  );
+  const listBranches = tool(
+    'list_branches',
+    'List the branches of a workspace repository, with its default branch, without cloning it; contains keeps the names holding that text, such as an issue key.',
+    ListBranchesRequestSchema.shape,
+    async (args) => {
+      try {
+        return { content: [{ type: 'text' as const, text: await state.listBranches!(args.key, args.contains) }] };
       } catch (error) {
         return { isError: true, content: [{ type: 'text' as const, text: (error as Error).message }] };
       }
@@ -423,7 +438,7 @@ export function runControlServer(
   const asking = state.questionBatches ? [askQuestions] : [];
   const transferring = state.driveFiles ? [fetchDriveFile, ...(state.driveFiles.store ? [storeDriveFile] : [])] : [];
   const starting = state.startsFromInput ? [attachIssue, setRunTitle] : [];
-  const reading = state.readRepository ? [readRepo] : [];
+  const reading = [...(state.readRepository ? [readRepo] : []), ...(state.listBranches ? [listBranches] : [])];
   const saving = state.saveProgress ? [saveProgress] : [];
   const feedback = state.readPullFeedback ? [readPrFeedback] : [];
   const requesting = state.cloneRepository ? [requestRepo] : [];

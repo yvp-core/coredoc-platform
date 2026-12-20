@@ -944,6 +944,12 @@ branch must build on that branch, not the default one.
 - The scope agent can read any of them with `read_repo` (a shallow read-only
   clone), and proposes a `baseBranch` per repository with the reason. The
   person's notes come first.
+- For a branch named after something else, `list_branches` names a
+  repository's branches without cloning it. A turn clones at most 20
+  repositories with `read_repo`, apart from the run's repository cap.
+- A scope that finds no repository needs a change sets `noCodeChange` and
+  lists none. Accepting it ends the run with the specification as its
+  outcome: no implement phase, no pull request.
 - The runner also offers the run branches of the epic's other stories, in the
   repositories that have them. A story that builds on another story's work in
   a repository bases that repository on the story's branch, and its pull

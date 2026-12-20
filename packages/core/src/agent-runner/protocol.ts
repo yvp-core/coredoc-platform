@@ -474,7 +474,7 @@ export const TurnAssignmentSchema = z.object({
     .object({
       epicKey: z.string().nullable(),
       repositories: z.array(z.object({ key: z.string(), cloneUrl: z.string().min(1) })),
-      /** `read_repo` clones at most this many distinct repositories per turn: the run's repository cap. */
+      /** `read_repo` clones at most this many distinct repositories per turn. */
       maxReads: z.number().int().positive(),
       /** Scope turns: the run branches of the epic's other stories, offered as bases where they exist. */
       siblings: z.array(z.object({ issueKey: z.string(), branch: z.string() })).default([]),
@@ -706,6 +706,11 @@ export const ProposeScopeRequestSchema = z.object({
       }),
     )
     .max(50),
+  /**
+   * True when the finding is that no repository needs a change: the proposal then lists none, and
+   * accepting it ends the run with the proposal as its outcome.
+   */
+  noCodeChange: z.boolean().default(false),
   /** Repository keys in the order their pull requests should merge; defaults to the listed order. */
   mergeOrder: z.array(z.string().trim().min(1).max(255)).max(50).default([]),
   risks: z.array(shortText).max(50).default([]),
@@ -891,6 +896,13 @@ export const ReadRepoRequestSchema = z.object({
   key: z.string().trim().min(1).max(255),
   /** The default branch when omitted. */
   branch: z.string().trim().min(1).max(255).optional(),
+});
+
+/** Runner-local, scope and implement: the branches of a workspace repository, without cloning it. */
+export const ListBranchesRequestSchema = z.object({
+  key: z.string().trim().min(1).max(255),
+  /** Only branches whose name contains this text, whatever its case: an issue key, for example. */
+  contains: z.string().trim().min(1).max(255).optional(),
 });
 
 /** Validated like proposal repositories and against the repository cap. */

@@ -114,6 +114,8 @@ export const LEASE_MS = 2 * 60_000;
 const MCP_TOKEN_GRACE_MS = 15 * 60_000;
 /** Claim attempts per request when a claimed turn's run fails its run-level re-check. */
 const MAX_CLAIM_ATTEMPTS = 5;
+/** Reference clones a turn may make with `read_repo`: more than the repositories a run may change, since checking who else uses a thing takes more reads than changing it. */
+const MAX_REPOSITORY_READS = 20;
 interface ClaimedRow {
   id: string;
   run_id: string;
@@ -284,7 +286,7 @@ export class CloudAgentTurnService {
           acceptedSpec,
           // For read_repo only: the final phase never lists base-branch candidates.
           branchScan: withRepositories
-            ? { epicKey: null, repositories: readable, maxReads: run.maxRepositories, siblings: [] }
+            ? { epicKey: null, repositories: readable, maxReads: MAX_REPOSITORY_READS, siblings: [] }
             : null,
         };
       }
@@ -307,7 +309,7 @@ export class CloudAgentTurnService {
           ? {
               epicKey: prd?.epicKey ?? null,
               repositories: readable,
-              maxReads: run.maxRepositories,
+              maxReads: MAX_REPOSITORY_READS,
               siblings: await this.scope.siblingBranches(run),
             }
           : null,
