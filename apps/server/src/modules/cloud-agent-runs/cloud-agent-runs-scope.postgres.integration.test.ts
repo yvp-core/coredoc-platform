@@ -493,6 +493,26 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: scope phase (PostgreSQL i
     });
   });
 
+  it('a proposal that changes no repository lists none, and accepting it ends the run without an implement phase', async () => {
+    const run = await startRun();
+    const turn = await claimTurn();
+
+    const both = await turnCall(turn, 'propose-scope', proposal({ noCodeChange: true })).expect(200);
+    expect(both.body.errors.join('\n')).toMatch(/list no repositories/);
+
+    await turnCall(turn, 'propose-scope', proposal({ noCodeChange: true, repositories: [] })).expect(200);
+    await complete(turn).expect(200);
+    expect(await detail(run.id)).toMatchObject({
+      status: 'awaiting_scope_acceptance',
+      latestSpec: { version: 1, status: 'proposed', repositories: [] },
+    });
+
+    await api().post(`${runsBase()}/${run.id}/specs/1/accept`).set('Authorization', human(MEMBER)).expect(200);
+    const accepted = await detail(run.id);
+    expect(accepted).toMatchObject({ status: 'delivering', latestSpec: { version: 1, status: 'accepted' } });
+    expect(await prisma.cloudAgentRunTurn.count({ where: { runId: run.id, state: 'queued' } })).toBe(0);
+  });
+
   it('change requests resume the scope session; a stale version is refused; accepting starts implementation', async () => {
     const run = await startRun();
     const first = await claimTurn();

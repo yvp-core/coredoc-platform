@@ -67,8 +67,8 @@ interface SessionScript {
   initSkills?: string[];
   /** Skills the agent invokes before proposing, through the PreToolUse hook as Claude Code does. */
   skills?: string[];
-  /** `read_repo` calls before proposing; each answer lands in the record's `reads`. */
-  readRepo?: Array<{ key: string; branch?: string }>;
+  /** `read_repo` calls (or `list_branches`, when `tool` says so) before proposing; each answer lands in the record's `reads`. */
+  readRepo?: Array<{ key: string; branch?: string; contains?: string; tool?: 'list_branches' }>;
   pluginErrors?: Array<{ plugin: string; type: string; message: string }>;
   /** Run-control calls before the proposals; each answer lands in the record's `control`. */
   control?: ControlCalls | ((cwd: string) => ControlCalls);
@@ -210,8 +210,8 @@ function fakeQuery(
         await server.instance.connect(serverTransport);
         const client = new Client({ name: 'fake-claude-code-reads', version: '0' });
         await client.connect(clientTransport);
-        for (const call of script.readRepo) {
-          const answer = await client.callTool({ name: 'read_repo', arguments: call });
+        for (const { tool = 'read_repo', ...call } of script.readRepo) {
+          const answer = await client.callTool({ name: tool, arguments: call });
           const content = answer.content as Array<{ text: string }>;
           const text = content.map((part) => part.text).join('\n');
           record.reads.push({ isError: Boolean(answer.isError), text });
@@ -1408,7 +1408,32 @@ describe('Claude executor in the runner loop', () => {
       ]);
       expect(unknown!.text).toContain('nope-api');
       expect(missing!.text).toContain('missing');
-      expect(overCap!.text).toMatch(/at most 1/);
+      expect(cloned!.text).toContain('may read 0 more repositories');
+      expect(missing!.text).toContain('list_branches');
+      expect(overCap!.text).toMatch(/at most 1 repositories and has read orders-api/);
+    });
+
+    it("list_branches names a repository's branches without cloning it or using up a read", async () => {
+      const { done, seen } = runTurn(scanTurn(1), {
+        readRepo: [
+          { tool: 'list_branches', key: 'orders-api', contains: 'proj-1' },
+          { tool: 'list_branches', key: 'billing-api' },
+          { tool: 'list_branches', key: 'nope-api' },
+          { key: 'orders-api' },
+        ],
+        propose: [proposal],
+      });
+      await expect(done).resolves.toBe('completed');
+      const [filtered, all, unknown, read] = seen[0]!.reads;
+      expect(filtered!.text.split('\n').slice(1)).toEqual([
+        '- feat/PROJ-1-exports',
+        '- feat/PROJ-12-other-epic',
+        '- feat/SUBPROJ-1-x',
+      ]);
+      expect(all!.text).toMatch(/^billing-api: default branch \S+; 2 branches\.\n/);
+      expect(all!.text).toContain('- feature/other');
+      expect(unknown).toMatchObject({ isError: true, text: expect.stringContaining('nope-api') });
+      expect(read!.isError).toBe(false);
     });
   });
 

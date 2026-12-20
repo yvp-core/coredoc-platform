@@ -26,7 +26,7 @@ import {
 import { Git, gitEnvironment } from '../git/git.js';
 import { SecretScanner } from '../git/secret-scan.js';
 import { listBaseCandidates } from '../git/branch-scan.js';
-import { repositoryReader } from '../git/read-repo.js';
+import { branchLister, repositoryReader } from '../git/read-repo.js';
 import { type Clone, TurnGit } from '../git/turn-git.js';
 import { type BotGithubOptions, botGithub, checkBotPermissions, requireBot } from '../github/bot-github.js';
 import { pullFeedback } from '../github/pull-feedback.js';
@@ -263,7 +263,10 @@ export class ClaudeExecutor implements TurnExecutor {
       resultPath: join(paths.work, RESULT_FILE),
       startsFromInput: startsFromInput(turn),
     };
-    if (turn.branchScan) control.readRepository = repositoryReader(git, turn.branchScan, paths.work);
+    if (turn.branchScan) {
+      control.readRepository = repositoryReader(git, turn.branchScan, paths.work);
+      control.listBranches = branchLister(git, turn.branchScan, paths.work);
+    }
     control.readPullFeedback = () =>
       pullFeedback(
         botGithub(this.options),
@@ -503,7 +506,10 @@ export class ClaudeExecutor implements TurnExecutor {
           candidateKeys: candidates?.listings.map(({ key }) => key) ?? [],
         };
     control.startsFromInput = startsFromInput(turn);
-    if (branchScan) control.readRepository = repositoryReader(git, branchScan, paths.work);
+    if (branchScan) {
+      control.readRepository = repositoryReader(git, branchScan, paths.work);
+      control.listBranches = branchLister(git, branchScan, paths.work);
+    }
     const questions = new QuestionBridge(turn, io, control.resultPath);
     if (io.checkpoint.aborted) throw new TurnAbandoned();
     const session = await this.runSession(turn, io, paths, prompt, resume, control, questions);

@@ -35,7 +35,7 @@ import {
 } from './run-states.js';
 import { CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock, type Tx } from './run-store.js';
 import { endWithoutDelivery, lockRun, queueTurn, setRunStatus } from './run-transitions.js';
-import { phaseAfter, workflowOf } from './run-workflow.js';
+import { phaseAfter, usesRepositories, workflowOf } from './run-workflow.js';
 
 /** In bytes; the contract caps characters. */
 export const MAX_SPEC_MARKDOWN_BYTES = 256 * 1024;
@@ -263,7 +263,12 @@ export class CloudAgentRunScopeService {
     }
     const keys = proposal.repositories.map((repository) => repository.key);
     if (!context.usesRepositories && keys.length) errors.push('This workflow uses no repositories; propose none.');
-    if (context.usesRepositories && keys.length === 0) errors.push('Propose at least one repository.');
+    if (context.usesRepositories && keys.length === 0 && !proposal.noCodeChange) {
+      errors.push('Propose at least one repository, or set noCodeChange when no repository needs a change.');
+    }
+    if (proposal.noCodeChange && keys.length) {
+      errors.push('noCodeChange proposes no repository change; list no repositories with it.');
+    }
     const duplicates = [...new Set(keys.filter((key, index) => keys.indexOf(key) !== index))];
     if (duplicates.length) errors.push(`List each repository once: ${duplicates.join(', ')}.`);
     if (new Set(keys).size > context.maxRepositories) {
@@ -975,7 +980,8 @@ export class CloudAgentRunScopeService {
         },
       },
     ];
-    if (next === null) {
+    // A proposal that changes no repository leaves the later phases nothing to do.
+    if (next === null || (usesRepositories(run) && repositories.length === 0)) {
       await endWithoutDelivery(tx, run, at, data, accepted);
       return;
     }

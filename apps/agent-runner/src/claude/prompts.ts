@@ -21,6 +21,7 @@ export const SUBMIT_RESULT_TOOL = 'mcp__agent_run__submit_result';
 export const REQUEST_REPO_TOOL = 'mcp__agent_run__request_repo';
 export const ASK_QUESTIONS_TOOL = 'mcp__agent_run__ask_questions';
 export const READ_REPO_TOOL = 'mcp__agent_run__read_repo';
+export const LIST_BRANCHES_TOOL = 'mcp__agent_run__list_branches';
 export const READ_PR_FEEDBACK_TOOL = 'mcp__agent_run__read_pr_feedback';
 export const SAVE_PROGRESS_TOOL = 'mcp__agent_run__save_progress';
 export const ATTACH_ISSUE_TOOL = 'mcp__agent_run__attach_issue';
@@ -333,14 +334,16 @@ function runControlLines(turn: TurnAssignment, final: boolean, repositories: boo
   }
   if (!final) {
     return [
-      `- ${READ_REPO_TOOL}: read a workspace repository at a branch (its default branch when omitted), as a shallow read-only clone in this turn; it answers with the path. Nothing from this phase is pushed.`,
-      `- ${PROPOSE_SCOPE_TOOL}: propose the scope — the specification markdown, a title and summary, every affected repository by its durable repository key with the reason and what changes there, the merge order, risks, intent references, assumptions, seed repositories you leave out with a reason, and candidates for the PRD (each open product question with what it blocks). It answers with errors when a rule is broken; fix them and call it again. A recorded proposal is published to reviewers when your turn ends.`,
+      `- ${READ_REPO_TOOL}: read a workspace repository at a branch (its default branch when omitted), as a shallow read-only clone in this turn; it answers with the path and how many more repositories this turn may read. Nothing from this phase is pushed.`,
+      `- ${LIST_BRANCHES_TOOL}: list a workspace repository's branches without cloning it; use it to find a branch name, never guess one.`,
+      `- ${PROPOSE_SCOPE_TOOL}: propose the scope — the specification markdown, a title and summary, every affected repository by its durable repository key with the reason and what changes there, the merge order, risks, intent references, assumptions, seed repositories you leave out with a reason, and candidates for the PRD (each open product question with what it blocks). When the finding is that no repository needs a change, set noCodeChange and list no repositories: accepting that proposal ends the run with the specification as its outcome, so the specification must carry everything a person needs, and no implement phase follows. It answers with errors when a rule is broken; fix them and call it again. A recorded proposal is published to reviewers when your turn ends.`,
     ];
   }
   return [
     ...(turn.branchScan
       ? [
           `- ${READ_REPO_TOOL}: read a workspace repository at a branch (its default branch when omitted), as a shallow read-only clone for reference; it answers with the path. Nothing in it is pushed: ask with ${REQUEST_REPO_TOOL} for a repository the change must modify.`,
+          `- ${LIST_BRANCHES_TOOL}: list a workspace repository's branches without cloning it.`,
         ]
       : []),
     `- ${READ_PR_FEEDBACK_TOOL}: reads the checks and the review feedback on this run's pull requests.`,
