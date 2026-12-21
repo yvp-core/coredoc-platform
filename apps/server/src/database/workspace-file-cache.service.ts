@@ -6,6 +6,7 @@ import { join, parse, resolve } from 'node:path';
 import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import {
   GRAPH_FILE_FORMAT_COMPATIBILITY,
+  READABLE_GRAPH_FILE_ENGINE_VERSIONS,
   openGraphFile,
   type GraphFileBudgets,
   type GraphFileHandle,
@@ -680,6 +681,7 @@ export class WorkspaceFileCacheService implements OnModuleInit, OnModuleDestroy 
     for (const [key, expected] of Object.entries(GRAPH_FILE_COMPATIBILITY_METADATA)) {
       const actual = metadata.get(key);
       if (actual === expected) continue;
+      if (key === 'engineversion' && actual !== undefined && READABLE_GRAPH_FILE_ENGINE_VERSIONS.has(actual)) continue;
       throw new WorkspaceFileCacheError(
         'UNSUPPORTED_FORMAT',
         `Graph object compatibility mismatch for ${key}: expected ${expected}, got ${actual ?? 'missing'}`,

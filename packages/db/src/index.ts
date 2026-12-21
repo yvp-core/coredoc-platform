@@ -209,6 +209,7 @@ export {
 
 export {
   GRAPH_FILE_FORMAT_COMPATIBILITY,
+  READABLE_GRAPH_FILE_ENGINE_VERSIONS,
   heritageIdentityIsVerifiable,
   withHeritageIdentityDowngrade,
 } from './graph-format.js';
