@@ -589,6 +589,26 @@ describe('Claude executor in the runner loop', () => {
       expect(seen[0]!.prompt).not.toMatch(/coredoc-workflows|get_intent_context|interview/);
     });
 
+    it('with a development Coredoc server, reads the graph and intent there and keeps Jira on the turn token', async () => {
+      const { done, seen } = runTurn(
+        assignment(),
+        { ...acmeInit, skills: ['acme-agent-run:scope'], propose: [proposal] },
+        { manifest: acmeManifest, coredocMcp: { url: 'https://coredoc.example.com/mcp', token: 'cdt_read_only' } },
+      );
+      await expect(done).resolves.toBe('completed');
+      const servers = seen[0]!.options.mcpServers!;
+      expect(servers.coredoc).toEqual({
+        type: 'http',
+        url: 'https://coredoc.example.com/mcp',
+        headers: { Authorization: 'Bearer cdt_read_only' },
+        timeout: 120_000,
+      });
+      expect(servers.jira).toMatchObject({
+        url: `${api.baseUrl}/api/v1/workspaces/${WORKSPACE}/mcp?toolset=agent-jira`,
+        headers: { Authorization: 'Bearer cdt_turn_token' },
+      });
+    });
+
     it.each([
       { grant: ['read', 'write'], google: true, transfers: ['fetch_drive_file', 'store_drive_file'] },
       { grant: ['read'], google: true, transfers: ['fetch_drive_file'] },

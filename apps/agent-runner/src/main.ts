@@ -23,6 +23,10 @@ const SUBSCRIPTION_TOKENS =
 const PLAN_USAGE_READ_TIMEOUT_MS = 30_000;
 const PLAN_USAGE_REFRESH_MS = 10 * 60_000;
 const DEV_SUBSCRIPTION = process.env.COREDOC_RUNNER_DEV_SUBSCRIPTION === '1' && SUBSCRIPTION_TOKENS !== '';
+// Local development only: the session reads the graph and intent from another deployment with a
+// read-only token, while this runner's own server runs the turns. Both or neither.
+const DEV_MCP_URL = process.env.COREDOC_RUNNER_DEV_MCP_URL?.trim() || '';
+const DEV_MCP_TOKEN = process.env.COREDOC_RUNNER_DEV_MCP_TOKEN?.trim() || '';
 const REQUIRED = [
   'COREDOC_API_URL',
   'COREDOC_WORKSPACE_ID',
@@ -124,6 +128,12 @@ if (DEV_SUBSCRIPTION)
   log(
     `development mode: using ${subscriptionTokens.length} Claude subscription token(s) (${subscriptionTokens.map((key) => key.label).join(', ')}) instead of an API key; never use this outside local testing`,
   );
+if (DEV_MCP_URL && DEV_MCP_TOKEN)
+  log(`development mode: sessions read the graph and intent from ${DEV_MCP_URL}; never use this outside local testing`);
+else if (DEV_MCP_URL || DEV_MCP_TOKEN)
+  log(
+    'COREDOC_RUNNER_DEV_MCP_URL and COREDOC_RUNNER_DEV_MCP_TOKEN are used only together; ignoring the one that is set',
+  );
 let registries: PackageRegistry[] = [];
 // Reported through the start-up check, so settings show it; the runner claims nothing until it is fixed.
 let registryProblem: string | null = null;
@@ -158,6 +168,7 @@ const runner = new Runner({
     modelCredentialKind: DEV_SUBSCRIPTION ? 'subscription' : 'api_key',
     subscriptionKeys,
     modelBaseUrl: process.env.ANTHROPIC_BASE_URL?.trim() || undefined,
+    coredocMcp: DEV_MCP_URL && DEV_MCP_TOKEN ? { url: DEV_MCP_URL, token: DEV_MCP_TOKEN } : undefined,
     // A fine-grained token with the Write role only; commits use the bot's no-reply address.
     bot: botToken
       ? {
@@ -177,6 +188,7 @@ const runner = new Runner({
     ...subscriptionTokens.map((key) => key.token),
     botToken,
     runnerToken,
+    DEV_MCP_TOKEN,
     ...registries.map((registry) => registry.token ?? ''),
     ...loaded.secrets,
   ],

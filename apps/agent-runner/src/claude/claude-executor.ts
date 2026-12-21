@@ -118,6 +118,11 @@ export interface ClaudeExecutorOptions extends BotGithubOptions {
   /** Development only: the subscription tokens to rotate through; `modelApiKey` is then unused. */
   subscriptionKeys?: SubscriptionKeys;
   modelBaseUrl?: string;
+  /**
+   * Development only: the session's `coredoc` server is this one, on another deployment, with a
+   * read-only token. The turn's own server still answers Jira and Google.
+   */
+  coredocMcp?: { url: string; token: string };
   hostEnv: NodeJS.ProcessEnv;
   packageRegistries?: PackageRegistry[];
   maxArchiveBytes?: number;
@@ -871,6 +876,14 @@ export class ClaudeExecutor implements TurnExecutor {
       if (workflow.tools.google.includes(ToolAccess.Read)) {
         mcpServers.google = { ...server, url: `${server.url}?toolset=agent-google` };
       }
+    }
+    if (this.options.coredocMcp) {
+      mcpServers.coredoc = {
+        type: 'http',
+        url: this.options.coredocMcp.url,
+        headers: { Authorization: `Bearer ${this.options.coredocMcp.token}` },
+        timeout: MCP_TOOL_TIMEOUT_MS,
+      };
     }
     // A deployment's own servers: they learn which run is calling from these headers, not from the agent.
     const runContext = {
