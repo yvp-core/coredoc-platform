@@ -1192,6 +1192,15 @@ describe('WorkspaceFileCacheService', () => {
     expect(storage.downloadStream).not.toHaveBeenCalled();
   });
 
+  it('leases a graph the previous engine published', async () => {
+    const bytes = Buffer.from('graph from the previous engine');
+    const item = descriptor('previous-engine', bytes);
+    const service = createService(streamingStorage(new Map([[item.r2Key, bytes]]), { engineversion: '0.19.1' }));
+
+    const lease = await service.acquire(item);
+    await service.release(lease);
+  });
+
   it('rejects every graph compatibility mismatch before object GET', async () => {
     const bytes = Buffer.from('compatibility-checked graph');
     const cases: ReadonlyArray<{

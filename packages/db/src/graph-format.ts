@@ -3,7 +3,7 @@ import type { TypeUsage } from './types.js';
 /** Immutable identity shared by graph-file publishers and readers. */
 export const GRAPH_FILE_FORMAT_COMPATIBILITY = Object.freeze({
   engine: 'ladybug',
-  engineVersion: '0.19.1',
+  engineVersion: '0.20.4',
   graphSchemaVersion: 1,
   /**
    * Identity of the code that BUILT the payload. `graphSchemaVersion` describes the storage
@@ -25,6 +25,16 @@ export const GRAPH_FILE_FORMAT_COMPATIBILITY = Object.freeze({
   builderVersion: 'phase4-v1',
   storageFormatVersion: 1,
 } as const);
+
+/**
+ * Engine versions whose published graph files this engine opens read-only. A file is never
+ * rewritten, so the previous engine's files stay served until the next publication replaces them.
+ * 0.19.1: Ladybug removed its extension downloads, so no new image could be built on it.
+ */
+export const READABLE_GRAPH_FILE_ENGINE_VERSIONS: ReadonlySet<string> = new Set<string>([
+  GRAPH_FILE_FORMAT_COMPATIBILITY.engineVersion,
+  '0.19.1',
+]);
 
 // Why the added `UnresolvedCall` table bumped none of the versions above: it is
 // purely additive and no existing payload changed meaning. A reader that

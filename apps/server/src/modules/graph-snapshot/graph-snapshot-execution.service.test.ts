@@ -18,7 +18,7 @@ const MANIFEST: GraphSnapshotManifestV1 = {
   workspaceId: WORKSPACE_ID,
   parentVersionId: null,
   engine: 'ladybug',
-  engineVersion: '0.19.1',
+  engineVersion: '0.20.4',
   graphSchemaVersion: 1,
   builderVersion: GRAPH_FILE_FORMAT_COMPATIBILITY.builderVersion,
   storageFormatVersion: 1,
