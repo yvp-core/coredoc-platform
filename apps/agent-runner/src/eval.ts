@@ -82,7 +82,8 @@ if (phaseIndex < 0 || (phaseIndex > 0 && !evalCase.acceptedSpec)) {
 // what another runner or the image left there, some of it not this user's to remove.
 const scratchParent = process.env.COREDOC_RUNNER_SCRATCH?.trim() || '/scratch';
 mkdirSync(scratchParent, { recursive: true });
-const evalRoot = mkdtempSync(join(scratchParent, 'eval-'));
+// Nothing the session can read names an eval: a session that knows it is graded works differently.
+const evalRoot = mkdtempSync(join(scratchParent, 'w-'));
 const scratchRoot = join(evalRoot, 'scratch');
 mkdirSync(scratchRoot);
 
@@ -104,7 +105,7 @@ async function localCopy(entry: string, index: number): Promise<AssignedReposito
   await git.run(['update-ref', `refs/heads/${branch}`, base], { cwd: dir });
   return {
     key,
-    reason: 'Named by the eval case.',
+    reason: 'Named in the accepted scope.',
     mergeOrder: index,
     cloneUrl: dir,
     github: { apiBaseUrl: 'https://api.github.com', owner, name },
@@ -121,7 +122,7 @@ const server = new FakeCoredocApi();
 server.questionState = 'auto_answered';
 await server.listen();
 const first = assignment();
-const runBranch = `coredoc/eval-${first.run.id.slice(0, 8)}`;
+const runBranch = `coredoc/${evalCase.issueKey ?? first.run.id.slice(0, 8)}`;
 /** What the turn pushed to the copy, against the commit it started from; null when it pushed nothing. */
 function pushedPatch(repository: { cloneUrl: string; base: string }): string | null {
   const diff = spawnSync('git', ['diff', '--binary', repository.base, `refs/heads/${runBranch}`], {
