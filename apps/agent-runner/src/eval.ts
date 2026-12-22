@@ -14,9 +14,9 @@
  * Questions get the answer a run under automatic answers gets. Nothing a server checks is checked
  * here: a proposal the stand-in keeps is not one a server would accept.
  */
-import { readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { workflowShape } from '@coredoc/core/agent-runner';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { QuestionsPolicy, workflowShape } from '@coredoc/core/agent-runner';
 import { z } from 'zod';
 import { assignment, FakeCoredocApi, TOKEN, WORKSPACE } from './fake-coredoc-api.test-support.js';
 import { loadManifest } from './manifest.js';
@@ -66,6 +66,8 @@ server.queue.push(
       issueKey: evalCase.issueKey,
       input: evalCase.input,
       notes: evalCase.notes,
+      // What the stand-in does with a question, so the prompt says the same.
+      questionsPolicy: QuestionsPolicy.Assume,
       seeds: evalCase.seeds ?? evalCase.repositories,
       branch: `coredoc/eval-${first.run.id.slice(0, 8)}`,
     },
@@ -81,6 +83,12 @@ server.queue.push(
     mcp: null,
   }),
 );
+
+// A scratch directory of its own: the runner wipes its scratch root between turns, and the root may
+// hold what another runner or the image left there, some of it not this user's to remove.
+const scratchParent = process.env.COREDOC_RUNNER_SCRATCH?.trim() || '/scratch';
+mkdirSync(scratchParent, { recursive: true });
+const scratchRoot = mkdtempSync(join(scratchParent, 'eval-'));
 
 const startedAt = Date.now();
 const output = resolve(outputPath);
@@ -106,18 +114,24 @@ process.on('exit', () => {
     )}\n`,
   );
   console.log(`[eval] wrote ${output}`);
+  rmSync(scratchRoot, { recursive: true, force: true });
+  if (!server.completions.length) {
+    console.error('[eval] the turn did not complete');
+    process.exitCode = 1;
+  }
 });
 // The runner retries a failed start-up check for ever, and waits for ever for a setting it lacks,
-// without a request; an eval has nobody to fix either meanwhile.
+// without a claim; an eval has nobody to fix either meanwhile.
 const SILENT_RUNNER_MS = 5 * 60_000;
 setInterval(() => {
   const problem = server.startupProblems.find((report) => report.code);
-  const silent = server.startupProblems.length === 0 && Date.now() - startedAt > SILENT_RUNNER_MS;
+  // A runner that passed the check reports nothing and claims at once, so only a claim shows it started.
+  const silent = server.claims.length === 0 && Date.now() - startedAt > SILENT_RUNNER_MS;
   if (!problem && !silent) return;
   console.error(
     problem
       ? `[eval] the runner cannot start: ${problem.code}${problem.detail ? `: ${problem.detail}` : ''}`
-      : '[eval] the runner asked the server for nothing; its log above names what it lacks',
+      : '[eval] the runner claimed nothing; its log above names what it lacks',
   );
   process.exit(1);
 }, 1000).unref();
@@ -127,5 +141,6 @@ Object.assign(process.env, {
   COREDOC_WORKSPACE_ID: WORKSPACE,
   COREDOC_RUNNER_TOKEN: TOKEN,
   COREDOC_RUNNER_ONCE: '1',
+  COREDOC_RUNNER_SCRATCH: scratchRoot,
 });
 await import('./main.js');
