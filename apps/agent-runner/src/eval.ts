@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Local testing only: one scope turn of a case file, with no Coredoc server.
+ * Local testing only: one turn of a case file, with no Coredoc server.
  *
  *   node dist/eval.js <case.json> [<output.json>]
  *
@@ -11,14 +11,21 @@
  * deployment named by COREDOC_RUNNER_DEV_MCP_URL and COREDOC_RUNNER_DEV_MCP_TOKEN; without them
  * the session has no `coredoc` server.
  *
+ * Each repository is a local copy, at the commit the case names or the default branch's head: the
+ * session reads no other branch, and a phase that writes pushes its run branch to the copy, never
+ * to GitHub. The output holds that branch as a patch.
+ *
  * Questions get the answer a run under automatic answers gets. Nothing a server checks is checked
  * here: a proposal the stand-in keeps is not one a server would accept.
  */
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { QuestionsPolicy, workflowShape } from '@coredoc/core/agent-runner';
+import { type AssignedRepository, QuestionsPolicy, workflowShape } from '@coredoc/core/agent-runner';
 import { z } from 'zod';
 import { assignment, FakeCoredocApi, TOKEN, WORKSPACE } from './fake-coredoc-api.test-support.js';
+import { Git, gitEnvironment } from './git/git.js';
 import { loadManifest } from './manifest.js';
 
 const CaseSchema = z.strictObject({
@@ -30,9 +37,16 @@ const CaseSchema = z.strictObject({
   /** For a workflow started from an input: its values by field name. */
   input: z.record(z.string(), z.string()).nullable().default(null),
   notes: z.string().nullable().default(null),
-  /** GitHub repositories the session may read, as `owner/name`; the first ones named are the starting points. */
-  repositories: z.array(z.string().regex(/^[^/\s]+\/[^/\s]+$/)).default([]),
+  /**
+   * GitHub repositories as `owner/name`, or `owner/name@<commit>` to read it as it was at that
+   * commit. A scope phase may read them; a later phase works in all of them.
+   */
+  repositories: z.array(z.string().regex(/^[^/\s@]+\/[^/\s@]+(@[0-9a-f]{7,40})?$/)).default([]),
   seeds: z.array(z.string()).optional(),
+  /** A phase of the workflow by id; its first when absent. A later phase needs `acceptedSpec`. */
+  phase: z.string().optional(),
+  /** The scope the earlier phase's reviewer accepted, in Markdown. */
+  acceptedSpec: z.string().optional(),
 });
 
 const [casePath, outputPath = 'eval-output.json'] = process.argv.slice(2);
@@ -54,13 +68,72 @@ if (!workflow) {
   process.exit(2);
 }
 
+const phaseIndex = evalCase.phase ? workflow.phases.findIndex((candidate) => candidate.id === evalCase.phase) : 0;
+if (phaseIndex < 0 || (phaseIndex > 0 && !evalCase.acceptedSpec)) {
+  console.error(
+    phaseIndex < 0
+      ? `eval: no phase ${evalCase.phase}; the workflow has ${workflow.phases.map((p) => p.id).join(', ')}`
+      : `eval: the phase ${evalCase.phase} works from an accepted scope; give the case an acceptedSpec`,
+  );
+  process.exit(2);
+}
+
+// The eval's own directory: the runner wipes its scratch root between turns, and the root may hold
+// what another runner or the image left there, some of it not this user's to remove.
+const scratchParent = process.env.COREDOC_RUNNER_SCRATCH?.trim() || '/scratch';
+mkdirSync(scratchParent, { recursive: true });
+const evalRoot = mkdtempSync(join(scratchParent, 'eval-'));
+const scratchRoot = join(evalRoot, 'scratch');
+mkdirSync(scratchRoot);
+
+const botToken = process.env.COREDOC_GITHUB_TOKEN?.trim() || null;
+const git = new Git(gitEnvironment({ hostEnv: process.env, home: evalRoot }), botToken);
+/** A bare copy with one branch, the default one, at the named commit or at its head. */
+async function localCopy(entry: string, index: number): Promise<AssignedRepository & { base: string }> {
+  const [key, commit] = entry.split('@') as [string, string | undefined];
+  const [owner, name] = key.split('/') as [string, string];
+  const url = `https://github.com/${key}.git`;
+  const dir = join(evalRoot, 'repositories', `${owner}_${name}.git`);
+  mkdirSync(dir, { recursive: true });
+  const head = await git.run(['ls-remote', '--symref', url, 'HEAD'], { cwd: evalRoot, authUrl: url });
+  const branch = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(head.stdout)?.[1];
+  if (!branch) throw new Error(`eval: ${key} names no default branch`);
+  await git.run(['init', '--quiet', '--bare', `--initial-branch=${branch}`, dir], { cwd: evalRoot });
+  await git.run(['fetch', '--quiet', '--no-tags', url, commit ?? `refs/heads/${branch}`], { cwd: dir, authUrl: url });
+  const base = await git.output(['rev-parse', 'FETCH_HEAD^{commit}'], dir);
+  await git.run(['update-ref', `refs/heads/${branch}`, base], { cwd: dir });
+  return {
+    key,
+    reason: 'Named by the eval case.',
+    mergeOrder: index,
+    cloneUrl: dir,
+    github: { apiBaseUrl: 'https://api.github.com', owner, name },
+    branchCreated: false,
+    baseBranch: null,
+    withheldPaths: [],
+    base,
+  };
+}
+const repositories = await Promise.all(evalCase.repositories.map(localCopy));
+const keys = repositories.map((repository) => repository.key);
+
 const server = new FakeCoredocApi();
 server.questionState = 'auto_answered';
 await server.listen();
 const first = assignment();
+const runBranch = `coredoc/eval-${first.run.id.slice(0, 8)}`;
+/** What the turn pushed to the copy, against the commit it started from; null when it pushed nothing. */
+function pushedPatch(repository: { cloneUrl: string; base: string }): string | null {
+  const diff = spawnSync('git', ['diff', '--binary', repository.base, `refs/heads/${runBranch}`], {
+    cwd: repository.cloneUrl,
+    encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  return diff.status === 0 ? diff.stdout : null;
+}
 server.queue.push(
   assignment({
-    turn: { ...first.turn, kind: workflow.phases[0]!.id },
+    turn: { ...first.turn, kind: workflow.phases[phaseIndex]!.id, ordinal: phaseIndex + 1 },
     run: {
       ...first.run,
       issueKey: evalCase.issueKey,
@@ -68,14 +141,26 @@ server.queue.push(
       notes: evalCase.notes,
       // What the stand-in does with a question, so the prompt says the same.
       questionsPolicy: QuestionsPolicy.Assume,
-      seeds: evalCase.seeds ?? evalCase.repositories,
-      branch: `coredoc/eval-${first.run.id.slice(0, 8)}`,
+      seeds: evalCase.seeds ?? keys,
+      branch: runBranch,
     },
     workflow: workflowShape(workflow),
     prd: evalCase.prd === null ? null : { markdown: evalCase.prd },
+    acceptedSpec: evalCase.acceptedSpec
+      ? {
+          version: 1,
+          title: null,
+          markdown: evalCase.acceptedSpec,
+          acceptedBy: null,
+          acceptedAt: new Date().toISOString(),
+          digest: createHash('sha256').update(evalCase.acceptedSpec).digest('hex'),
+        }
+      : null,
+    // The first phase reads repositories as it finds a need; a later one works in all of them.
+    repositories: phaseIndex > 0 ? repositories.map(({ base: _base, ...repository }) => repository) : [],
     branchScan: {
       epicKey: null,
-      repositories: evalCase.repositories.map((key) => ({ key, cloneUrl: `https://github.com/${key}.git` })),
+      repositories: repositories.map(({ key, cloneUrl }) => ({ key, cloneUrl })),
       maxReads: 20,
       siblings: [],
     },
@@ -83,12 +168,6 @@ server.queue.push(
     mcp: null,
   }),
 );
-
-// A scratch directory of its own: the runner wipes its scratch root between turns, and the root may
-// hold what another runner or the image left there, some of it not this user's to remove.
-const scratchParent = process.env.COREDOC_RUNNER_SCRATCH?.trim() || '/scratch';
-mkdirSync(scratchParent, { recursive: true });
-const scratchRoot = mkdtempSync(join(scratchParent, 'eval-'));
 
 const startedAt = Date.now();
 const output = resolve(outputPath);
@@ -100,7 +179,13 @@ process.on('exit', () => {
         case: evalCase,
         workflow: workflow.id,
         durationSeconds: Math.round((Date.now() - startedAt) / 1000),
+        phase: workflow.phases[phaseIndex]!.id,
         completion: server.completions[0]?.body ?? null,
+        repositories: repositories.map((repository) => ({
+          key: repository.key,
+          base: repository.base,
+          patch: pushedPatch(repository),
+        })),
         proposals: server.proposals,
         results: server.results,
         questions: server.questions,
@@ -114,7 +199,7 @@ process.on('exit', () => {
     )}\n`,
   );
   console.log(`[eval] wrote ${output}`);
-  rmSync(scratchRoot, { recursive: true, force: true });
+  rmSync(evalRoot, { recursive: true, force: true });
   if (!server.completions.length) {
     console.error('[eval] the turn did not complete');
     process.exitCode = 1;
