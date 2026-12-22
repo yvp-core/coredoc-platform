@@ -144,8 +144,8 @@ docker compose run --rm --no-deps -v "$PWD/case.json:/case.json:ro" -v "$PWD:/ou
 
 The case file names the task: `{"issueKey": "PROJ-1", "prd": "<the issue in
 Markdown>", "repositories": ["owner/name"]}`. `workflow` picks a workflow other
-than the manifest's first. `owner/name@<commit>` reads a repository as it was
-at that commit. `phase` with `acceptedSpec` (the accepted scope in Markdown)
+than the manifest's first. `owner/name@<commit>`, with the full commit, reads a repository as it
+was at that commit. `phase` with `acceptedSpec` (the accepted scope in Markdown)
 runs a later phase, such as implement.
 
 A stand-in server hands the runner that turn and answers its questions as a run

@@ -39,9 +39,14 @@ const CaseSchema = z.strictObject({
   notes: z.string().nullable().default(null),
   /**
    * GitHub repositories as `owner/name`, or `owner/name@<commit>` to read it as it was at that
-   * commit. A scope phase may read them; a later phase works in all of them.
+   * commit, named in full: a remote gives out no abbreviated one. Each repository once. A scope phase may read them; a later phase works in all of them.
    */
-  repositories: z.array(z.string().regex(/^[^/\s@]+\/[^/\s@]+(@[0-9a-f]{7,40})?$/)).default([]),
+  repositories: z
+    .array(z.string().regex(/^[^/\s@]+\/[^/\s@]+(@[0-9a-f]{40})?$/))
+    .refine((entries) => new Set(entries.map((entry) => entry.split('@')[0])).size === entries.length, {
+      error: 'a repository is named twice',
+    })
+    .default([]),
   seeds: z.array(z.string()).optional(),
   /** A phase of the workflow by id; its first when absent. A later phase needs `acceptedSpec`. */
   phase: z.string().optional(),
@@ -94,7 +99,7 @@ async function localCopy(entry: string, index: number): Promise<AssignedReposito
   const [key, commit] = entry.split('@') as [string, string | undefined];
   const [owner, name] = key.split('/') as [string, string];
   const url = `https://github.com/${key}.git`;
-  const dir = join(evalRoot, 'repositories', `${owner}_${name}.git`);
+  const dir = join(evalRoot, 'repositories', String(index), `${name}.git`);
   mkdirSync(dir, { recursive: true });
   const head = await git.run(['ls-remote', '--symref', url, 'HEAD'], { cwd: evalRoot, authUrl: url });
   const branch = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(head.stdout)?.[1];
@@ -115,7 +120,12 @@ async function localCopy(entry: string, index: number): Promise<AssignedReposito
     base,
   };
 }
-const repositories = await Promise.all(evalCase.repositories.map(localCopy));
+const repositories = await Promise.all(evalCase.repositories.map(localCopy)).catch((error: unknown) => {
+  // Before the exit handler below exists: it reads the copies, so it cannot be the one to remove them.
+  rmSync(evalRoot, { recursive: true, force: true });
+  console.error(`eval: could not copy the repositories: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+});
 const keys = repositories.map((repository) => repository.key);
 
 const server = new FakeCoredocApi();
