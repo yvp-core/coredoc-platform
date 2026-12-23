@@ -94,16 +94,17 @@ export class AgentRunsTools {
     name: 'agent_run_list',
     annotations: toolAnnotations('agent_run_list'),
     description:
-      'List the workspace’s agent runs, newest first: id, workflow, issue, status, phase and owner. The list is every run of the workspace, other people’s too: with `mine`, only the runs the user owns. With `waiting`, only the runs waiting at a gate the user may respond to, each marked `yours` when the user owns it; `truncated` says the workspace has more runs at a gate than were looked at, so older ones may be missing.',
+      'List the workspace’s agent runs, newest first: id, workflow, title, issue, status, phase, owner, branch, failure and spend; agent_run_get has the rest of a run. The list is every run of the workspace, other people’s too: with `mine`, only the runs the user owns. With `waiting`, only the runs waiting at a gate the user may respond to, each marked `yours` when the user owns it; `truncated` says the workspace has more runs at a gate than were looked at, so older ones may be missing.',
     parameters: ListSchema,
   })
   agentRunList(args: unknown, _context: Context, request: Request) {
     const { limit, offset, waiting, mine } = ListSchema.parse(args);
-    return this.respond(request, ({ workspaceId, actor }) =>
-      waiting
-        ? this.runs.waitingOn(workspaceId, actor, limit, offset, mine)
-        : this.runs.list(workspaceId, { limit, offset }, mine ? actor.id : undefined),
-    );
+    return this.respond(request, async ({ workspaceId, actor }) => {
+      const page = waiting
+        ? await this.runs.waitingOn(workspaceId, actor, limit, offset, mine)
+        : await this.runs.list(workspaceId, { limit, offset }, mine ? actor.id : undefined);
+      return { ...page, runs: page.runs.map(listed) };
+    });
   }
 
   @Tool({
@@ -285,6 +286,31 @@ export class AgentRunsTools {
       return { isError: true, content: [{ type: 'text' as const, text: error.message }] };
     }
   }
+}
+
+/**
+ * A run as the list shows it: what tells the runs apart and where each stands. The workflow's whole
+ * definition and the run's input are the same text on every row of a workflow, so they stay in
+ * agent_run_get and agent_run_workflows.
+ */
+function listed(run: Awaited<ReturnType<CloudAgentRunService['list']>>['runs'][number] & { yours?: boolean }) {
+  return {
+    id: run.id,
+    workflow: run.workflow.id,
+    title: run.displayTitle,
+    issueKey: run.issueKey,
+    status: run.status,
+    phase: run.phase,
+    owner: run.runOwner.email,
+    ...(run.yours === undefined ? {} : { yours: run.yours }),
+    branch: run.branch,
+    failureCode: run.failureCode,
+    failureReason: run.failureReason,
+    spendUsd: run.spend.usd,
+    currentTurn: run.currentTurn && { kind: run.currentTurn.kind, state: run.currentTurn.state },
+    createdAt: run.createdAt,
+    finishedAt: run.finishedAt,
+  };
 }
 
 /**
