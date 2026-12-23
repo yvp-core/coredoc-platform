@@ -44,6 +44,12 @@ export enum PhaseGate {
   None = 'none',
 }
 
+/** Whether a proposal waits for a person (`required`) or is accepted as soon as it is made (`automatic`). */
+export enum ScopeAcceptancePolicy {
+  Required = 'required',
+  Automatic = 'automatic',
+}
+
 export const MAX_WORKFLOWS = 20;
 
 /** What a workflow's sessions may do with one tool family; `write` is granted only together with `read`. */
@@ -198,6 +204,11 @@ export const WorkflowShapeSchema = z.object({
    * Absent from runners before it and from workflows that ask through AskUserQuestion only.
    */
   questionBatches: z.literal(true).optional(),
+  /**
+   * Whether a run of the workflow waits for a person at its proposals, in place of the workspace's
+   * setting. Absent from runners before it and from workflows that follow the setting.
+   */
+  acceptance: z.enum(ScopeAcceptancePolicy).optional(),
 });
 export type WorkflowShape = z.infer<typeof WorkflowShapeSchema>;
 
@@ -217,11 +228,6 @@ export const DEFAULT_WORKFLOW_SHAPE: WorkflowShape = {
 export enum QuestionsPolicy {
   Pause = 'pause',
   Assume = 'assume',
-}
-
-export enum ScopeAcceptancePolicy {
-  Required = 'required',
-  Automatic = 'automatic',
 }
 
 const versionString = z.string().trim().min(1).max(64);

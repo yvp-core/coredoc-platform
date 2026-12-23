@@ -127,7 +127,9 @@ export class CloudAgentRunService {
         implementQuestionsPolicy:
           input.questionsPolicy ?? fromColumn(QuestionsPolicy, settings.implementQuestionsPolicy),
         scopeAcceptancePolicy:
-          input.scopeAcceptancePolicy ?? fromColumn(ScopeAcceptancePolicy, settings.scopeAcceptancePolicy),
+          input.scopeAcceptancePolicy ??
+          workflow.acceptance ??
+          fromColumn(ScopeAcceptancePolicy, settings.scopeAcceptancePolicy),
         seeds,
         notes: input.notes,
       });
@@ -225,7 +227,7 @@ export class CloudAgentRunService {
           scopeAcceptancePolicy:
             trigger === RunTrigger.JiraStatus
               ? ScopeAcceptancePolicy.Required
-              : fromColumn(ScopeAcceptancePolicy, settings.scopeAcceptancePolicy),
+              : (workflow.acceptance ?? fromColumn(ScopeAcceptancePolicy, settings.scopeAcceptancePolicy)),
           ...outcome,
         });
         return true;
