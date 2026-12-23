@@ -35,7 +35,7 @@ function tools(faults: { responder?: Error } = {}) {
     start: record('start'),
     reviseScope: record('reviseScope'),
   };
-  const questions = { answer: record('answer') };
+  const questions = { answer: record('answer'), saveAnswer: record('saveAnswer') };
   const workflows = {
     assertResponder: async (...args: unknown[]) => {
       calls.push(['assertResponder', ...args]);
@@ -99,6 +99,14 @@ describe('agent run tools', () => {
     const [name, , actor, body] = calls.at(-1)!;
     expect([name, body]).toEqual(['start', { workflow: 'review', input: { link: 'https://example.com/doc' } }]);
     expect(actor).toMatchObject({ id: expect.any(String) });
+  });
+
+  it('saves an answer past the fourth question of a batch', async () => {
+    const { subject, calls } = tools();
+    const args = { runId: RUN, requestId: QUESTION, index: 4, labels: ['Yes'], final: true };
+    const result = await subject.agentRunAnswerOne(args, {} as never, session());
+    expect(result).not.toHaveProperty('isError');
+    expect(calls.find(([name]) => name === 'saveAnswer')!.slice(0, 5)).toEqual(['saveAnswer', WS, RUN, QUESTION, 4]);
   });
 
   it('answers a refusal with its message and changes nothing', async () => {
