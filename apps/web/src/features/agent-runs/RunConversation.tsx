@@ -1,4 +1,6 @@
 /** Only what a person needs to follow the run; raw agent activity stays in the trace. */
+import { useCallback, useState } from 'react';
+
 import { Button } from '@/components/ui/button';
 import { plural } from '@coredoc/core/browser/format';
 import { IntentMarkdown } from '@/features/intent/intent-markdown';
@@ -8,7 +10,7 @@ import { cn } from '@/lib/utils';
 import { type ConversationItem, durationText } from './agent-run-page';
 import { type AgentTask, isGatedPhase, TASK_STATUS_LABELS, workflowLabels } from './agent-run-presentation';
 import { clockTime } from './agent-run-trace';
-import { AnsweredQuestion, QuestionCard } from './QuestionCard';
+import { AnsweredQuestion, type ClosedUnsaved, QuestionCard } from './QuestionCard';
 import type { ActivityDrawer } from './RunActivityDrawers';
 import { editedVersionLabel } from './ScopeReview';
 import type { AgentRunDetail, AgentRunTurnActivity } from './types';
@@ -140,6 +142,8 @@ function Item({
   item,
   now,
   focus,
+  unsaved,
+  onClosedUnsaved,
   onOpen,
 }: {
   wsId: string;
@@ -147,6 +151,9 @@ function Item({
   item: ConversationItem;
   now: Date;
   focus: boolean;
+  /** By request: the topics of answers typed in its card and not saved when it closed. */
+  unsaved: Record<string, string[]>;
+  onClosedUnsaved: ClosedUnsaved;
   onOpen: (drawer: ActivityDrawer) => void;
 }) {
   switch (item.kind) {
@@ -272,6 +279,7 @@ function Item({
                 run={run}
                 question={item.question}
                 onOpenDraft={(version) => onOpen({ kind: 'spec', version })}
+                onClosedUnsaved={onClosedUnsaved}
               />
             </div>
           </li>
@@ -285,7 +293,11 @@ function Item({
             }
             at={item.at}
           />
-          <AnsweredQuestion question={item.question} onOpenDraft={(version) => onOpen({ kind: 'spec', version })} />
+          <AnsweredQuestion
+            question={item.question}
+            onOpenDraft={(version) => onOpen({ kind: 'spec', version })}
+            unsaved={unsaved[item.question.requestId]}
+          />
         </Message>
       );
     case 'withheld':
@@ -384,6 +396,12 @@ function Item({
           <span className={item.status === 'failed' ? 'text-danger-text' : undefined}>{item.text}</span>
         </Event>
       );
+    case 'fallback':
+      return (
+        <Event id={item.id} at={item.at} tone="warn">
+          {item.text}
+        </Event>
+      );
     case 'continued':
       return (
         <Message id={item.id} tone="you" avatar={item.automatic ? 'CI' : 'YOU'}>
@@ -418,6 +436,11 @@ export function RunConversation({
   focus?: boolean;
   onOpen: (drawer: ActivityDrawer) => void;
 }) {
+  const [unsaved, setUnsaved] = useState<Record<string, string[]>>({});
+  const onClosedUnsaved = useCallback<ClosedUnsaved>(
+    (requestId, topics) => setUnsaved((all) => ({ ...all, [requestId]: topics })),
+    [],
+  );
   // The same list either way, so an answer being typed stays in its card when the view changes.
   const shown = focus ? items.filter((item) => item.kind === 'question' && item.open) : items;
   return (
@@ -425,7 +448,17 @@ export function RunConversation({
       {!focus && <span aria-hidden className="absolute top-2 bottom-2 left-[17px] w-0.5 bg-border" />}
       <ol className="relative flex flex-col gap-3">
         {shown.map((item) => (
-          <Item key={item.id} wsId={wsId} run={run} item={item} now={now} focus={focus} onOpen={onOpen} />
+          <Item
+            key={item.id}
+            wsId={wsId}
+            run={run}
+            item={item}
+            now={now}
+            focus={focus}
+            unsaved={unsaved}
+            onClosedUnsaved={onClosedUnsaved}
+            onOpen={onOpen}
+          />
         ))}
         {focus && shown.length === 0 && (
           <li className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-[13.5px] text-ink-3">

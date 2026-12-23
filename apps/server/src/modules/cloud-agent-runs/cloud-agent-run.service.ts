@@ -603,7 +603,8 @@ export class CloudAgentRunService {
           },
         ],
       );
-      // A batch closed with the run keeps the answers people saved: the agent gets them with the continuation.
+      // The answers people saved on a batch that was closed with the run, or handed over in a turn that never ran:
+      // the agent gets them with the continuation.
       const closed = phase === RunPhase.Delivery ? null : await undeliveredClosedBatch(tx, run);
       const input =
         phase === RunPhase.Delivery ? null : continuationInput(run, isGatedPhase(run, phase), text, by === null);

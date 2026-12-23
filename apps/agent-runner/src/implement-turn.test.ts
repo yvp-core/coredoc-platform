@@ -15,6 +15,7 @@ import {
 } from '@coredoc/core/agent-runner';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeExecutor, type QueryFn } from './claude/claude-executor.js';
+import { SubscriptionKeys } from './claude/subscription-keys.js';
 import { FakeCoredocApi, TOKEN, WORKSPACE } from './fake-coredoc-api.test-support.js';
 import {
   BOT_TOKEN,
@@ -78,6 +79,7 @@ describe('implement turns in the runner loop', () => {
     shutdown?: AbortSignal,
     manifest: ResolvedManifest = resolveManifest(undefined, plugin.path),
     wrap: (query: QueryFn) => QueryFn = (query) => query,
+    executorOptions: Partial<ConstructorParameters<typeof ClaudeExecutor>[0]> = {},
   ) {
     const seen: SeenSession[] = [];
     api.queue.push(turn);
@@ -96,6 +98,7 @@ describe('implement turns in the runner loop', () => {
         hostEnv: { PATH: process.env.PATH },
         bot: { token: BOT_TOKEN, name: 'Coredoc Bot', email: 'bot@users.noreply.example.com' },
         retryDelay: () => 0,
+        ...executorOptions,
       }),
     });
     return { done: runner.runOnce(shutdown), seen };
@@ -942,6 +945,67 @@ describe('implement turns in the runner loop', () => {
       expect(outcome).toMatchObject({ kind: 'failed', code: RunFailureCode.SecretScanBlocked });
       expect(JSON.stringify(outcome)).toContain('billing-api: keys.ts');
       expect(JSON.stringify(api.completions[0])).not.toContain(SECRET_MARKER);
+    });
+
+    it('a session on its phase’s fallback model is resumed on it after a block, with one line about it', async () => {
+      const { orders: o, billing: b } = await twoRepositories();
+      const manifest = resolveManifest(
+        JSON.stringify({
+          version: 2,
+          workflows: {
+            default: {
+              title: 'Story to pull request',
+              repositories: 'write',
+              delivery: 'pull-request',
+              plugins: [{ path: plugin.path }],
+              phases: [
+                { id: 'scope', gate: 'acceptance', entrySkill: 'coredoc-workflows:scope' },
+                {
+                  id: 'implement',
+                  gate: 'none',
+                  entrySkill: 'coredoc-workflows:implement',
+                  model: 'claude-opus-5-5',
+                  fallback: { model: 'claude-sonnet-5-5' },
+                },
+              ],
+            },
+          },
+        }),
+        plugin.path,
+      );
+      const keys = new SubscriptionKeys([{ label: 'a', token: 'tok-a' }]);
+      keys.recordUsage('a', {
+        models: [{ name: 'Opus', utilization: 100, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }],
+      });
+      const { done, seen } = runTurn(
+        implementAssignment([o.repo, b.repo]),
+        [
+          {
+            skills: ['coredoc-workflows:implement'],
+            act: async (cwd) => {
+              await editOrders(cwd);
+              await leak(cwd);
+            },
+            submit: RESULT,
+          },
+          { act: (cwd) => writeFile(join(cwd, 'billing-api', 'keys.ts'), 'export const key = process.env.KEY;\n') },
+        ],
+        60_000,
+        undefined,
+        manifest,
+        undefined,
+        { modelCredentialKind: 'subscription', subscriptionKeys: keys },
+      );
+      await expect(done).resolves.toBe('completed');
+
+      expect(seen.map(({ options }) => [options.model, options.resume !== undefined])).toEqual([
+        ['claude-sonnet-5-5', false],
+        ['claude-sonnet-5-5', true],
+      ]);
+      expect(api.events.filter((event) => event.type === 'raw' && event.text.startsWith('[fallback] '))).toHaveLength(
+        1,
+      );
+      expect(api.completions[0]!.body).toMatchObject({ outcome: { kind: 'ended' } });
     });
   });
 

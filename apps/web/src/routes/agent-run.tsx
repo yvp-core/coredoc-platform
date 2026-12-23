@@ -1,3 +1,4 @@
+import { DownloadIcon } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
@@ -42,6 +43,8 @@ import {
   waitingForRunnerSince,
 } from '@/features/agent-runs/agent-run-presentation';
 import { type ActivityDrawer, RunActivityDrawer } from '@/features/agent-runs/RunActivityDrawers';
+import { isBatch } from '@/features/agent-runs/question-counts';
+import { downloadQuestionsCsv } from '@/features/agent-runs/questions-csv';
 import { RunConsultants } from '@/features/agent-runs/RunConsultants';
 import { RunConversation } from '@/features/agent-runs/RunConversation';
 import { RunStatusStrip } from '@/features/agent-runs/RunStatusStrip';
@@ -275,6 +278,18 @@ function RenameAction({ wsId, run }: { wsId: string; run: AgentRunDetail }) {
   );
 }
 
+/** Only for a run that asked a round of questions as one request: every question asked in the run, with its answer. */
+function DownloadQuestionsAction({ run }: { run: AgentRunDetail }) {
+  const questions = run.questions ?? [];
+  if (!questions.some(isBatch)) return null;
+  return (
+    <Button size="sm" variant="outline" onClick={() => downloadQuestionsCsv(run, questions)}>
+      <DownloadIcon aria-hidden="true" />
+      Download questions and answers
+    </Button>
+  );
+}
+
 /** Any member can cancel; a runner working on the run stops at its next heartbeat. */
 function CancelAction({ wsId, run }: { wsId: string; run: AgentRun }) {
   const queryClient = useQueryClient();
@@ -477,6 +492,7 @@ function RunPage({
         right={
           <>
             {canManage && <RenameAction wsId={wsId} run={run} />}
+            <DownloadQuestionsAction run={run} />
             <CancelAction wsId={wsId} run={run} />
             <RerunAction wsId={wsId} slug={slug} run={run} />
           </>

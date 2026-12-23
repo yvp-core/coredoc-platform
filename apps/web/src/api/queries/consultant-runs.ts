@@ -30,12 +30,23 @@ export interface ConsultantQuestionRecord {
   label?: string | null;
   /** Only the consultant's questions of the record. */
   questions: ConsultantQuestion[];
-  /** One entry per question; on an open record null marks a question with no saved answer yet. */
+  /**
+   * One entry per question; on an open record null marks a question with no saved answer yet, on an
+   * answered one a question the record was closed without (`leftUnanswered`).
+   */
   answers: (QuestionAnswer | null)[] | null;
   /** 1 while any of the record's other questions, answered by the team, has no saved answer yet; else 0. */
   otherOpen: number;
   askedAt: string;
   answeredAt: string | null;
+}
+
+/**
+ * The team handed the record's saved answers on before this question had one. It is not open any
+ * more: the run asks it again, in a record of its own, if it still needs the answer.
+ */
+export function leftUnanswered(record: Pick<ConsultantQuestionRecord, 'state' | 'answers'>, position: number): boolean {
+  return record.state === 'answered' && record.answers?.[position] == null;
 }
 
 export interface ConsultantRunQuestions {

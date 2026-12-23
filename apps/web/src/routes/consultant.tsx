@@ -11,6 +11,7 @@ import {
   type ConsultantRunQuestions,
   consultantRunQuestionsQueryOptions,
   consultantRunsQueryOptions,
+  leftUnanswered,
 } from '@/api/queries/consultant-runs';
 import { meQueryOptions } from '@/api/queries/me';
 import type { Workspace } from '@/api/types';
@@ -153,13 +154,13 @@ function RunsPanel({
 function RecordHeading({ record }: { record: ConsultantQuestionRecord }) {
   const large = isLargeRequest(record.questions.length);
   if (!record.label && !large) return null;
-  const answered =
-    record.state === 'answered'
-      ? record.questions.length
-      : record.questions.filter((_, position) => record.answers?.[position]).length;
+  const answered = record.questions.filter((_, position) => record.answers?.[position]).length;
   return (
     <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
       {record.label && <h2 className="text-[16px] font-semibold text-ink-1">{record.label}</h2>}
+      {record.questions.some((_, position) => leftUnanswered(record, position)) && (
+        <span className="text-[13.5px] text-ink-3">handed on before every question was answered</span>
+      )}
       {large && (
         <output className="num text-[13.5px] text-ink-2">
           {answered} of {record.questions.length} answered
@@ -224,7 +225,14 @@ function RunView({ data, wsId, pageStore }: { data: ConsultantRunQuestions; wsId
   const tiles = data.records.flatMap((record) =>
     record.questions.map((question, position) => ({
       id: `q-${record.requestId}-${question.index}`,
-      state: record.state === 'open' ? (record.answers?.[position] ? 'saved' : 'waiting') : record.state,
+      state:
+        record.state === 'open'
+          ? record.answers?.[position]
+            ? 'saved'
+            : 'waiting'
+          : leftUnanswered(record, position)
+            ? 'skipped'
+            : record.state,
     })),
   );
   const waiting = tiles.filter((tile) => tile.state === 'waiting');
@@ -248,7 +256,9 @@ function RunView({ data, wsId, pageStore }: { data: ConsultantRunQuestions; wsId
         </p>
         {doneForNow && (
           <p className="mt-1.5 text-[13.5px] font-medium text-ink-1">
-            All current questions are answered. More may follow once the answers are processed; you can close this page.
+            {tiles.some((tile) => tile.state === 'skipped')
+              ? 'Nothing waits for your answer now. More questions may follow once the answers are processed; you can close this page.'
+              : 'All current questions are answered. More may follow once the answers are processed; you can close this page.'}
           </p>
         )}
         {data.records.length > 0 &&

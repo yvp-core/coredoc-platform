@@ -50,6 +50,57 @@ describe('advertised workflow labels', () => {
   });
 });
 
+describe('who may hand a run the answers saved so far', () => {
+  const ADMINS = { minRole: 'admin' };
+  /** A run of `doc-review`, under the given rules on who starts the workflow and who answers its runs. */
+  const check = (rules: { workflowAccess?: unknown; workflowResponders?: unknown }, actor = MEMBER, run = true) => {
+    const prisma = {
+      cloudAgentRun: { findFirst: async () => (run ? { workflow: 'doc-review' } : null) },
+      agentRunSettings: { findUnique: async () => rules },
+    } as unknown as PrismaService;
+    return new CloudAgentRunWorkflows(prisma, {} as ConnectorsConfig).assertMayHandOver('ws-1', 'run-1', actor);
+  };
+  const refused = {
+    status: 403,
+    response: {
+      code: 'WORKFLOW_NOT_ALLOWED',
+      message:
+        'Your workspace access does not allow handing a run of workflow "doc-review" its saved answers: that takes both the access to start the workflow and the access to answer its questions',
+    },
+  };
+
+  it('admits whoever may both start the workflow and answer its runs, and anyone while neither is limited', async () => {
+    await expect(check({})).resolves.toBeUndefined();
+    await expect(
+      check({
+        workflowAccess: { 'doc-review': { members: ['user-1'] } },
+        workflowResponders: { 'doc-review': { members: ['user-1', 'user-2'] } },
+      }),
+    ).resolves.toBeUndefined();
+    const admin = { id: 'user-3', role: 'admin' };
+    await expect(
+      check({ workflowAccess: { 'doc-review': ADMINS }, workflowResponders: { 'doc-review': ADMINS } }, admin),
+    ).resolves.toBeUndefined();
+    // A rule on another workflow does not reach this run.
+    await expect(check({ workflowAccess: { other: ADMINS }, workflowResponders: { other: ADMINS } })).resolves.toBe(
+      undefined,
+    );
+  });
+
+  it.each([
+    ['may answer but not start', { workflowAccess: { 'doc-review': ADMINS } }],
+    ['may start but not answer', { workflowResponders: { 'doc-review': ADMINS } }],
+    ['may do neither', { workflowAccess: { 'doc-review': ADMINS }, workflowResponders: { 'doc-review': ADMINS } }],
+    ['is not among the named members who answer', { workflowResponders: { 'doc-review': { members: ['user-2'] } } }],
+  ])('refuses a member who %s, in words of its own', async (_name, rules) => {
+    await expect(check(rules)).rejects.toMatchObject(refused);
+  });
+
+  it('leaves a run that does not exist to its 404', async () => {
+    await expect(check({ workflowAccess: { 'doc-review': ADMINS } }, MEMBER, false)).resolves.toBeUndefined();
+  });
+});
+
 describe('a run’s stored workflow', () => {
   it('reads a shape stored before labels without any', () => {
     expect(workflowOf({ workflowShape: DEFAULT_WORKFLOW_SHAPE })).not.toHaveProperty('labels');

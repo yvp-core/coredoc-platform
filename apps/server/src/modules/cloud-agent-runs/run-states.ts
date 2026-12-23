@@ -158,6 +158,8 @@ export enum CloudAgentRunErrorCode {
   QuestionSlotSaved = 'QUESTION_SLOT_SAVED',
   RunUsesRepositories = 'RUN_USES_REPOSITORIES',
   QuestionAnswerBySlot = 'QUESTION_ANSWER_BY_SLOT',
+  QuestionNotBatch = 'QUESTION_NOT_BATCH',
+  QuestionNothingSaved = 'QUESTION_NOTHING_SAVED',
   ArchiveTooLarge = 'ARCHIVE_TOO_LARGE',
   ArchiveNotFound = 'ARCHIVE_NOT_FOUND',
   TranscriptNotFound = 'TRANSCRIPT_NOT_FOUND',

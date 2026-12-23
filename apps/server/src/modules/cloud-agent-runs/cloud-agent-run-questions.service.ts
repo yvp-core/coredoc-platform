@@ -29,6 +29,7 @@ import {
   QuestionState,
   RunStatus,
   ServerEventType,
+  TurnState,
 } from './run-states.js';
 import { appendRunEvents, CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock, type Tx } from './run-store.js';
 import { lockRun, queueTurn, setRunStatus } from './run-transitions.js';
@@ -127,18 +128,30 @@ export function plainAnswer({ labels, other }: { labels: string[]; other?: strin
   return { labels, other };
 }
 
-/** A decided question's answers; null while it is open or once it was closed without an answer. */
+/**
+ * A decided question's answers; null while it is open or once it was closed without an answer. A
+ * question that a round saved in part left unanswered has an empty one.
+ */
 export function decidedAnswers(row: CloudAgentRunQuestion): QuestionAnswer[] | null {
   if (row.state !== QuestionState.Answered && row.state !== QuestionState.AutoAnswered) return null;
   return asSlots(row).map((slot) => plainAnswer(slot ?? { labels: [] }));
 }
 
 /**
- * What a question has saved: its answers once decided, else one entry per question, null where
- * nothing was saved (before an open question is answered, or before a cancelled one closed).
+ * A round of questions handed to the run before every question had an answer: it is answered, and
+ * the slots of the questions nobody answered stay empty.
+ */
+export function savedInPart(row: CloudAgentRunQuestion): boolean {
+  if (row.state !== QuestionState.Answered || !batchOf(row)) return false;
+  const slots = asSlots(row);
+  return asQuestions(row).some((_, index) => !slots[index]);
+}
+
+/**
+ * What a question has saved: one entry per question, null where nothing was saved (before an open
+ * question is answered, before a cancelled one closed, or before a round was saved in part).
  */
 export function savedAnswers(row: CloudAgentRunQuestion): (QuestionAnswer | null)[] | null {
-  if (row.state !== QuestionState.Open && row.state !== QuestionState.Cancelled) return decidedAnswers(row);
   if (row.answers === null) return null;
   const slots = asSlots(row);
   return asQuestions(row).map((_, index) => {
@@ -166,7 +179,8 @@ export function sdkAnswers(row: CloudAgentRunQuestion): Record<string, string> {
 
 /**
  * Repeats the answers in case the deferred call is not re-run. A batch has no call to re-run and its
- * agent holds the questions in a file, so it gets the answers alone, one numbered line per question.
+ * agent holds the questions in a file, so it gets the answers alone, one numbered line per question;
+ * one saved in part says so, and a question nobody answered keeps its bare number.
  */
 export function resumeText(row: CloudAgentRunQuestion): string {
   if (row.kind === QuestionKind.RepositoryRequest) return repositoryDecisionText(row);
@@ -174,6 +188,16 @@ export function resumeText(row: CloudAgentRunQuestion): string {
   if (batch) {
     const answers = decidedAnswers(row) ?? [];
     const asked = asQuestions(row);
+    if (savedInPart(row)) {
+      return [
+        batch.label
+          ? `The answers of ${batch.label} were saved before all its questions were answered. These are the answers saved so far to its ${asked.length} questions, in the order of the file:`
+          : `The answers were saved before all the questions were answered. These are the answers saved so far to the ${asked.length} questions, in the order of the file:`,
+        ...numberedAnswers(asked.map((_, index) => answerText(answers[index] ?? { labels: [] }))),
+        'A number with nothing after it has no answer yet.',
+        'Continue where you stopped.',
+      ].join('\n');
+    }
     return [
       `These are the answers to the ${asked.length} question${asked.length === 1 ? '' : 's'}${batch.label ? ` of ${batch.label}` : ''}, in the order of the file:`,
       ...numberedAnswers(asked.map((_, index) => answerText(answers[index] ?? { labels: [] }))),
@@ -204,8 +228,10 @@ export function closedBatchText(row: CloudAgentRunQuestion): string | null {
 }
 
 /**
- * The closed batch a continuation turn has still to tell the agent of: the run's latest batch, when
- * it was closed with a saved answer and no turn carried those answers yet.
+ * The answers of the run's latest batch that a continuation turn has still to hand the agent: those
+ * saved on a batch closed with the run, or those of an answered batch, whole or in part, whose resume
+ * turn never ran. A turn that was abandoned handed nothing over. One that completed did, also when it
+ * failed, and so did one whose row is gone: turns are pruned only long after they ended.
  */
 export async function undeliveredClosedBatch(
   tx: Tx,
@@ -220,8 +246,14 @@ export async function undeliveredClosedBatch(
     },
     orderBy: [{ askedAt: 'desc' }, { id: 'desc' }],
   });
-  const text = row && row.resumeTurnId === null ? closedBatchText(row) : null;
-  return row && text ? { id: row.id, text } : null;
+  if (!row) return null;
+  const text = row.state === QuestionState.Answered ? resumeText(row) : closedBatchText(row);
+  if (!text) return null;
+  if (row.resumeTurnId !== null) {
+    const turn = await tx.cloudAgentRunTurn.findUnique({ where: { id: row.resumeTurnId }, select: { state: true } });
+    if (turn?.state !== TurnState.Abandoned) return null;
+  }
+  return { id: row.id, text };
 }
 
 function questionEvent(row: CloudAgentRunQuestion) {
@@ -366,7 +398,8 @@ export function projectQuestion(
     kind: row.kind,
     phase: row.phase,
     state: row.state,
-    /** The heading a batch was given; null for any other request. */
+    /** A round of questions asked as one request, and the heading it was given; false and null for any other. */
+    batch: batchOf(row) !== null,
     label: batchOf(row)?.label ?? null,
     questions: asQuestions(row).map(projectAsked),
     answers: decidedAnswers(row),
@@ -562,6 +595,36 @@ export class CloudAgentRunQuestionService {
     });
   }
 
+  /**
+   * Hands the answers saved so far on an open round of questions to the run, which resumes with them
+   * as it does once every question is answered. The questions nobody answered stay without an answer
+   * in the record, for the agent to ask again. Every save holds the run lock, so one that comes first
+   * is part of what is handed over and one that comes after finds the request closed.
+   */
+  async saveInPart(workspaceId: string, runId: string, requestId: string, actorId: string) {
+    await this.prisma.$transaction(async (tx) => {
+      const { run, row } = await openQuestion(tx, workspaceId, runId, requestId);
+      if (!batchOf(row)) {
+        throw cloudAgentRunError(
+          CloudAgentRunErrorCode.QuestionNotBatch,
+          'Only a round of questions asked as one request can be saved before all of it is answered.',
+        );
+      }
+      if (run.status !== RunStatus.AwaitingAnswer) {
+        throw cloudAgentRunError(CloudAgentRunErrorCode.RunStateConflict, 'The run is not waiting for answers');
+      }
+      const saved = asSlots(row);
+      const slots = asQuestions(row).map((_, index) => saved[index] ?? null);
+      if (slots.every((slot) => slot === null)) {
+        throw cloudAgentRunError(
+          CloudAgentRunErrorCode.QuestionNothingSaved,
+          'No answer is saved yet, so there is nothing to hand to the run.',
+        );
+      }
+      await completeAnswer(tx, run, row, slots, actorId, this.now());
+    });
+  }
+
   async forRun(workspaceId: string, runId: string) {
     const rows = await this.prisma.cloudAgentRunQuestion.findMany({
       where: { workspaceId, runId },
@@ -602,16 +665,16 @@ async function openQuestion(
   if (isTerminalRunStatus(run.status)) {
     throw cloudAgentRunError(CloudAgentRunErrorCode.RunTerminal, 'The run has already ended');
   }
-  if (row.state !== QuestionState.Open) throw alreadyAnswered();
+  if (row.state !== QuestionState.Open) throw alreadyAnswered(row);
   return { run, row };
 }
 
-/** Answers an open question with every slot filled and resumes the run. */
+/** Answers an open question and resumes the run: every slot filled, or `saveInPart`'s with some left empty. */
 async function completeAnswer(
   tx: Tx,
   run: CloudAgentRun,
   row: CloudAgentRunQuestion,
-  slots: AnswerSlot[],
+  slots: (AnswerSlot | null)[],
   actorId: string,
   at: Date,
 ): Promise<void> {
@@ -624,7 +687,7 @@ async function completeAnswer(
       answeredBy: actorId,
     },
   });
-  if (claimed.count !== 1) throw alreadyAnswered();
+  if (claimed.count !== 1) throw alreadyAnswered(row);
   const answered = await tx.cloudAgentRunQuestion.findUniqueOrThrow({ where: { id: row.id } });
 
   const resumed = await setRunStatus(tx, run, activeStatusOf(row.phase), at, {}, [
@@ -642,6 +705,11 @@ function questionNotFound() {
   return cloudAgentRunError(CloudAgentRunErrorCode.QuestionNotFound, 'Question not found', HttpStatus.NOT_FOUND);
 }
 
-function alreadyAnswered() {
-  return cloudAgentRunError(CloudAgentRunErrorCode.QuestionAlreadyAnswered, 'This question has already been answered');
+function alreadyAnswered(row: CloudAgentRunQuestion) {
+  return cloudAgentRunError(
+    CloudAgentRunErrorCode.QuestionAlreadyAnswered,
+    savedInPart(row)
+      ? 'The answers saved so far were already handed to the run, and this request takes no more. A question left without an answer returns when the run asks it again.'
+      : 'This question has already been answered',
+  );
 }
