@@ -1041,6 +1041,43 @@ describe('implement turns in the runner loop', () => {
       expect(git(b.bare, 'show', `${BRANCH}:keys.ts`)).toBe('export const key = process.env.KEY;');
       expect(api.completions[0]!.body).toMatchObject({ outcome: { kind: 'ended' } });
     });
+
+    it('a repair that hands its result in again is over: a usage limit after that does not continue it under the next key', async () => {
+      const { orders: o, billing: b } = await twoRepositories();
+      const keys = new SubscriptionKeys([
+        { label: 'a', token: 'tok-a' },
+        { label: 'b', token: 'tok-b' },
+      ]);
+      const { done, seen } = runTurn(
+        implementAssignment([o.repo, b.repo]),
+        [
+          {
+            act: async (cwd) => {
+              await editOrders(cwd);
+              await leak(cwd);
+            },
+            submit: RESULT,
+          },
+          {
+            act: (cwd) => writeFile(join(cwd, 'billing-api', 'keys.ts'), 'export const key = process.env.KEY;\n'),
+            submit: RESULT,
+            apiError: { error: 'rate_limit', status: 429, text: "You've hit your session limit · resets 3pm" },
+          },
+          {},
+        ],
+        60_000,
+        undefined,
+        undefined,
+        undefined,
+        { modelCredentialKind: 'subscription', subscriptionKeys: keys },
+      );
+      await expect(done).resolves.toBe('completed');
+
+      expect(seen.map(({ options }) => options.env!.CLAUDE_CODE_OAUTH_TOKEN)).toEqual(['tok-a', 'tok-a']);
+      expect(git(b.bare, 'show', `${BRANCH}:keys.ts`)).toBe('export const key = process.env.KEY;');
+      expect(api.completions[0]!.body).toMatchObject({ outcome: { kind: 'ended' } });
+      expect(keys.report()).toMatchObject([{ label: 'a', active: false }, { label: 'b' }]);
+    });
   });
 
   describe('a hostile clone', () => {
