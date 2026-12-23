@@ -12,7 +12,7 @@ import {
 } from './cloud-agent-run-archive.store.js';
 import type { SpecContent } from './cloud-agent-run-scope.service.js';
 import { CloudAgentRunErrorCode, cloudAgentRunError, RunPhase, SpecStatus } from './run-states.js';
-import { findTranscript, MAX_TRANSCRIPT_BYTES, redactTranscript } from './run-transcript.js';
+import { findTranscript, MAX_TRANSCRIPT_BYTES, redactTranscript, transcriptPage } from './run-transcript.js';
 import { firstPhase, sessionIdOf, workflowOf } from './run-workflow.js';
 
 interface ActivityRow {
@@ -38,6 +38,7 @@ export interface IntentRef {
 }
 
 export interface TranscriptDownload {
+  phase: string;
   filename: string;
   stream: Readable;
 }
@@ -212,7 +213,16 @@ export class CloudAgentRunActivityService {
     const redacted = redactTranscript();
     // Ending or destroying the download releases the archive (see findTranscript).
     pipeline(found.stream, redacted).catch(() => undefined);
-    return { filename: `${name}-${chosen}-transcript.jsonl`, stream: redacted };
+    return { phase: chosen, filename: `${name}-${chosen}-transcript.jsonl`, stream: redacted };
+  }
+
+  /**
+   * The same transcript a page at a time, for a reader that cannot take the download.
+   * ponytail: every page reads the archive again up to the transcript; cache the extracted file if paging gets slow.
+   */
+  async transcriptLines(workspaceId: string, runId: string, phase: string | undefined, after: number, limit: number) {
+    const download = await this.transcript(workspaceId, runId, phase);
+    return { phase: download.phase, ...(await transcriptPage(download.stream, after, limit)) };
   }
 
   /** One image a result document names, by its hash: never an object the document does not list. */

@@ -200,7 +200,7 @@ describe('?toolset= on the MCP transports', () => {
     expect(response.status).toBe(400);
     const body = (await response.json()) as { error: string; validToolsets: string[] };
     expect(body.error).toMatch(/^Unknown toolset '.*'\. Valid values: /);
-    expect(body.validToolsets).toEqual(['intent', 'agent-jira', 'agent-google']);
+    expect(body.validToolsets).toEqual(['intent', 'agent-jira', 'agent-google', 'agent-runs']);
   });
 });
 

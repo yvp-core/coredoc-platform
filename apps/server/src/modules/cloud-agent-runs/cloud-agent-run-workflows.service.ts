@@ -180,6 +180,15 @@ export class CloudAgentRunWorkflows {
     }
   }
 
+  /** Whether the actor may respond on runs of a workflow, by `assertResponder`'s rule, for many runs at once. */
+  async responds(workspaceId: string, actor: WorkflowActor): Promise<(workflowId: string) => boolean> {
+    const settings = await this.prisma.agentRunSettings.findUnique({
+      where: { workspaceId },
+      select: { workflowResponders: true },
+    });
+    return (workflowId) => allowed(accessOf(settings?.workflowResponders, workflowId), actor);
+  }
+
   /**
    * Handing a run the answers saved so far on a round of questions: it closes the round, which is a
    * responder's act, and sets the run going again, as a continuation does, so both rules must admit

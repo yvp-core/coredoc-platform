@@ -25,6 +25,7 @@ export enum McpToolset {
   Intent = 'intent',
   AgentJira = 'agent-jira',
   AgentGoogle = 'agent-google',
+  AgentRuns = 'agent-runs',
 }
 
 export const TOOLSET_QUERY_PARAM = 'toolset';
@@ -63,10 +64,23 @@ export const TOOLSET_TOOLS: Readonly<Record<McpToolset, ReadonlySet<string>>> = 
     'append_values',
     'update_values',
   ]),
+  [McpToolset.AgentRuns]: new Set([
+    'agent_run_list',
+    'agent_run_get',
+    'agent_run_events',
+    'agent_run_transcript',
+    'agent_run_answer',
+    'agent_run_answer_one',
+    'agent_run_request_changes',
+    'agent_run_accept',
+    'agent_run_revise',
+    'agent_run_continue',
+    'agent_run_cancel',
+  ]),
 };
 
 /** Toolsets whose tools are served only with the toolset selected, never in the every-tool default. */
-const EXCLUSIVE_TOOLSETS: readonly McpToolset[] = [McpToolset.AgentJira, McpToolset.AgentGoogle];
+const EXCLUSIVE_TOOLSETS: readonly McpToolset[] = [McpToolset.AgentJira, McpToolset.AgentGoogle, McpToolset.AgentRuns];
 
 const TOOLSET_ONLY_TOOLS: ReadonlyMap<string, McpToolset> = new Map(
   EXCLUSIVE_TOOLSETS.flatMap((toolset) => [...TOOLSET_TOOLS[toolset]].map((name) => [name, toolset] as const)),

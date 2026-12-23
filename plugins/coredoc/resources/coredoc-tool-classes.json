@@ -1,6 +1,10 @@
 {
   "version": 1,
   "read": [
+    "agent_run_events",
+    "agent_run_get",
+    "agent_run_list",
+    "agent_run_transcript",
     "analyze_change_impact",
     "describe_db_schema",
     "describe_repository",
@@ -28,6 +32,13 @@
     "trace_cross_repo_call"
   ],
   "write": [
+    "agent_run_accept",
+    "agent_run_answer",
+    "agent_run_answer_one",
+    "agent_run_cancel",
+    "agent_run_continue",
+    "agent_run_request_changes",
+    "agent_run_revise",
     "append_values",
     "create_file",
     "intent_propose",
