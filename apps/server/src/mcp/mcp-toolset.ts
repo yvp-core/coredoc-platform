@@ -76,6 +76,8 @@ export const TOOLSET_TOOLS: Readonly<Record<McpToolset, ReadonlySet<string>>> = 
     'agent_run_revise',
     'agent_run_continue',
     'agent_run_cancel',
+    'agent_run_workflows',
+    'agent_run_start',
   ]),
 };
 

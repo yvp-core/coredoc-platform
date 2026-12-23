@@ -63,6 +63,7 @@ export const COREDOC_TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   agent_run_get: ToolAccess.Read,
   agent_run_list: ToolAccess.Read,
   agent_run_transcript: ToolAccess.Read,
+  agent_run_workflows: ToolAccess.Read,
   // Agent-run Jira reads, served only on the agent-jira toolset.
   jira_get_issue: ToolAccess.Read,
   jira_search: ToolAccess.Read,
@@ -93,6 +94,7 @@ export const COREDOC_TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   agent_run_continue: ToolAccess.Write,
   agent_run_request_changes: ToolAccess.Write,
   agent_run_revise: ToolAccess.Write,
+  agent_run_start: ToolAccess.Write,
 
   // State-changing.
   intent_propose: ToolAccess.Write,

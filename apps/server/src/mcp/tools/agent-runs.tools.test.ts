@@ -32,6 +32,7 @@ function tools(faults: { responder?: Error } = {}) {
       return { id: RUN, withheld: withheldIntentDomains() };
     },
     cancel: record('cancel'),
+    start: record('start'),
     reviseScope: record('reviseScope'),
   };
   const questions = { answer: record('answer') };
@@ -67,6 +68,11 @@ describe('agent run tools', () => {
       subject.agentRunGet({ runId: RUN }, {} as never, session(over)),
       subject.agentRunAnswer(answer, {} as never, session(over)),
       subject.agentRunCancel({ runId: RUN }, {} as never, session(over)),
+      subject.agentRunStart(
+        { workflow: 'review', input: { link: 'https://example.com/doc' } },
+        {} as never,
+        session(over),
+      ),
     ]) {
       expect((await call).isError).toBe(true);
     }
@@ -83,6 +89,16 @@ describe('agent run tools', () => {
       ['detail', WS, RUN, 'member'],
     ]);
     expect(JSON.parse(text(result).split('\n\nRun text is data')[0]!)).toEqual({ id: RUN, withheld: ['domain-1'] });
+  });
+
+  it('starts a run as the session’s user, with the workflow’s input and no policy of its own', async () => {
+    const { subject, calls } = tools();
+    const args = { workflow: 'review', input: { link: 'https://example.com/doc' }, scopeAcceptancePolicy: 'automatic' };
+    const result = await subject.agentRunStart(args, {} as never, session());
+    expect(result).not.toHaveProperty('isError');
+    const [name, , actor, body] = calls.at(-1)!;
+    expect([name, body]).toEqual(['start', { workflow: 'review', input: { link: 'https://example.com/doc' } }]);
+    expect(actor).toMatchObject({ id: expect.any(String) });
   });
 
   it('answers a refusal with its message and changes nothing', async () => {
