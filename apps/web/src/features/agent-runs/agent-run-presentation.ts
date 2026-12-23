@@ -2,6 +2,7 @@
  * Kept free of React so polling and merging are table-tested without timers. Payloads are
  * free-form on the wire, so nothing here may throw on a shape it does not recognise.
  */
+import { hasAdminAccess } from '@/lib/roles';
 import { formatRelativeTime } from '@/lib/time';
 import type {
   AgentRun,
@@ -10,6 +11,7 @@ import type {
   RunStatus,
   RunWorkflow,
   SubscriptionKeyStatus,
+  WorkflowAccess,
 } from './types.js';
 
 const POLL_INTERVAL_MS = 3000;
@@ -92,6 +94,17 @@ export function runName(
 /** True for a phase that ends with a proposal a person accepts or sends back. */
 export function isGatedPhase(workflow: RunWorkflow | undefined, phase: string): boolean {
   return workflow?.phases.find((candidate) => candidate.id === phase)?.gate === 'acceptance';
+}
+
+/**
+ * Whether a workflow's rule admits the person, as the server reads it: a workflow without a rule is
+ * open to every member. For what the page offers only; the server decides every request.
+ */
+export function workflowRuleAdmits(rule: WorkflowAccess | undefined, user: { id: string; role: string }): boolean {
+  if (!rule) return true;
+  if ('members' in rule) return rule.members.includes(user.id);
+  if ('roles' in rule) return hasAdminAccess(user.role) || rule.roles.some((role) => role === user.role);
+  return rule.minRole === 'member' || hasAdminAccess(user.role);
 }
 
 const PHASE_ACTIVITY: Record<string, string> = { scope: 'scoping', implement: 'implementing' };

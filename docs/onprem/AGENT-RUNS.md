@@ -323,9 +323,9 @@ manifest declares the workflows itself, and a person starting a run picks one:
 | `issue` | Optional, only `false`. A run of the workflow needs no Jira issue, neither to start nor to end: `propose_scope` and `submit_result` are accepted without one, the prompts do not ask for one, and the workflow starts in a workspace without a Jira connector (§2). A run that ends without an issue is `done` as soon as its result is recorded, or with `delivery: "pull-request"` as soon as its pull requests are, and nothing is written to Jira for it. `attach_issue` stays available: a run that attached an issue ends as a run of that issue, with the done comment and the status change, and attaching needs the Jira connector. Needs an `input`: a manifest that sets it on a workflow without one does not parse. Nor does one that also grants `tools.intent` `["read", "write"]`: product intent is sourced at an issue, so a run of such a workflow reads intent and proposes none, in any phase, also after it attached an issue. |
 | `browser` | Optional, only `true`. The image this manifest ships in has a headless browser, and the agent may use it: the rule that otherwise tells every session the machine has no browser and forbids browser tests is replaced by one that allows it. The platform installs no browser and names no browser tool; see *A browser in the image* below. |
 | `writePaths` | Optional; needs `repositories: write`. The only paths the runner pushes changes under, in every repository of a run: `"writePaths": ["e2e", "docs/qa"]`, one to sixteen entries. An entry is a file or directory relative to the repository root, at most 200 characters, with `/` between its parts; a leading `/`, an empty part, a `.` or `..` part, a backslash or a NUL is refused, and a trailing `/` is dropped. A path is allowed when it is an entry or lies under one, so `e2e` allows `e2e/login.spec.ts` and not `e2e-old/login.spec.ts`. A new, changed or deleted file anywhere else is withheld from the commit and listed on the run with the other withheld paths (the first 500 of a repository), and the session is told the paths at its start. Workflow files and credential-like files stay withheld inside an allowed path too. The session is told not to commit; if it did, and any commit that would be pushed changes a path outside the list (also one that a later commit removes again, since it would stay in the branch's history), nothing is pushed in any repository of the run and the session is resumed once to undo it, as after a secret-scan block; left in place, the run fails with `secret_scan_blocked`, naming the paths. Use it for a workflow whose sessions read text nobody in your deployment wrote (a page in a browser, `allowTools`) and write to a repository: without it only the skill's wording narrows what such a session may change. It limits what is pushed, not what the session does in the pod. |
-| `questionBatches` | Optional, `true` or `false`; needs `repositories: none`. The workflow's sessions get the run-control tool `ask_questions`, which asks a whole round of questions as one request: `{ "path": "<absolute path>", "label": "Round 2" }`. The path names a file in the run's working or state directory (not `$TMPDIR`, which is emptied when the turn ends) holding a JSON array of 1 to 500 questions, each in the shape AskUserQuestion takes (`question`, `header`, two to four `options` with a `label` and a `description`, optionally `multiSelect`), 512 KiB together at most and no two with the same text; `label` is an optional one-line heading of at most 64 characters, without control, line-separator or invisible formatting characters, shown on the run page and the consultant's page. Under the pause policy the request ends the turn, people answer it question by question, and the session resumes with the answers alone: a first line naming the count and the label, one line `<n>. <answer>` per question in the order of the file, then `Continue where you stopped.` A late model error after the request is recorded does not fail or repeat the turn. When the run is stopped (cancelled, failed or past its waiting limit) with only some answers saved, the turn that continues it carries those answers once, numbered the same way, an unanswered question keeping its bare number. Under the assume policy the tool answers at once, with the policy's one sentence for all the questions. AskUserQuestion keeps its four questions a call in every workflow, and a subagent cannot call the tool. A request of more than four questions shows its progress and an "Unanswered only" filter on both pages. |
+| `questionBatches` | Optional, `true` or `false`; needs `repositories: none`. The workflow's sessions get the run-control tool `ask_questions`, which asks a whole round of questions as one request: `{ "path": "<absolute path>", "label": "Round 2" }`. The path names a file in the run's working or state directory (not `$TMPDIR`, which is emptied when the turn ends) holding a JSON array of 1 to 500 questions, each in the shape AskUserQuestion takes (`question`, `header`, two to four `options` with a `label` and a `description`, optionally `multiSelect`), 512 KiB together at most and no two with the same text; `label` is an optional one-line heading of at most 64 characters, without control, line-separator or invisible formatting characters, shown on the run page and the consultant's page. Under the pause policy the request ends the turn, people answer it question by question, and the session resumes with the answers alone: a first line naming the count and the label, one line `<n>. <answer>` per question in the order of the file, then `Continue where you stopped.` A late model error after the request is recorded does not fail or repeat the turn. When the run is stopped (cancelled, failed or past its waiting limit) with only some answers saved, the turn that continues it carries those answers once, numbered the same way, an unanswered question keeping its bare number. While a request of more than one question waits, a member who may both start the workflow and answer its runs' questions can hand the run the answers saved so far, with **Save the answers so far** beside the request on the run page (`POST /api/v1/workspaces/<workspace-id>/cloud-agent-runs/<run-id>/questions/<request-id>/save-in-part`); it needs at least one saved answer. The request closes as answered, the questions nobody answered stay without an answer in it and are open on neither page, and the session resumes with `The answers of <label> were saved before all its questions were answered. These are the answers saved so far to its <N> questions, in the order of the file:` (without a label: `The answers were saved before all the questions were answered. These are the answers saved so far to the <N> questions, in the order of the file:`), the same numbered lines with a bare number for each unanswered question, then `A number with nothing after it has no answer yet.` and `Continue where you stopped.` The agent asks what it still needs again, as a new request. An answer saved at the same moment is either among those handed over or refused (`QUESTION_ALREADY_ANSWERED`). When the run stops before the turn that carries a request's answers has finished, whether all of them or those saved so far, the turn that continues the run carries them, in the same words, after the continuation's own text. A turn that was stopped part-way stored nothing of its session, so the answers it was given are carried again; answers a finished turn has carried are not repeated. Under the assume policy the tool answers at once, with the policy's one sentence for all the questions. AskUserQuestion keeps its four questions a call in every workflow, and a subagent cannot call the tool. A request of more than four questions shows its progress and an "Unanswered only" filter on both pages. The page of a run that asked such a request offers **Download questions and answers**: a CSV file with one row for each question of every clarification of the run: its number in its request, the request's label and when it was asked, who the question is for, its topic, text and options, its state (`answered`, `answered automatically` under the assume policy, `open` while its request waits, `not answered` once its request was closed without it), the answer, and when and by whom it was saved. A cell that a spreadsheet program could run as a formula starts with an apostrophe. |
 | `acceptance` | Optional, `"required"` or `"automatic"`: whether a run of this workflow waits for a person at its proposals, in place of the workspace's scope acceptance setting (§6). `"automatic"` accepts a proposal as soon as it is made, under the same conditions as the setting: every repository it names passes the checks, it holds no candidates and it lists no review decisions on intent; otherwise the run waits. Questions are not part of it: they follow the questions policy. Absent, the workflow follows the setting. A start through the API that names a policy keeps that policy, a re-run keeps its run's, and a run started from a Jira status always waits for a person. Needs a phase with gate `acceptance`. |
-| `phases` | One to eight, run in order, each in its own Claude Code session. Every phase needs an `entrySkill`; `model` and `effort` are optional, as in §3.1. A phase with gate `acceptance` ends with `propose_scope` and waits for a person to accept or send it back (or is accepted automatically under that policy). The last phase has gate `none` and ends with `submit_result`; every earlier phase has gate `acceptance`. A workflow with `delivery: none` may instead end on a phase with gate `acceptance`: accepting its proposal ends the run as done, with the proposal as its result (see *Planning an epic* below). Phase ids are at most 16 characters; `delivery` is reserved. A phase may limit what it calls on the workflow's own servers with `mcpTools`: `"mcpTools": { "<server>": ["<tool>", …] }` names the only tools of that `mcpServers` entry the phase's session, and its subagents, may call; every other tool of that server is refused there, an empty list refuses them all, and a server the phase does not name is not limited. Use it on every phase before the last when a server can write: such a phase reads text people wrote, and without the list only the entry skill's wording keeps it from writing before a person accepted the proposal. It is a list of what is allowed, so a tool the server adds later is refused until you name it. It limits tool calls, not the pod: a stdio server's credentials stay within reach of the agent's shell. |
+| `phases` | One to eight, run in order, each in its own Claude Code session. Every phase needs an `entrySkill`; `model` and `effort` are optional, as in §3.1. A phase that names a `model` may name a `fallback` for it (see *A fallback model for a phase* below). A phase with gate `acceptance` ends with `propose_scope` and waits for a person to accept or send it back (or is accepted automatically under that policy). The last phase has gate `none` and ends with `submit_result`; every earlier phase has gate `acceptance`. A workflow with `delivery: none` may instead end on a phase with gate `acceptance`: accepting its proposal ends the run as done, with the proposal as its result (see *Planning an epic* below). Phase ids are at most 16 characters; `delivery` is reserved. A phase may limit what it calls on the workflow's own servers with `mcpTools`: `"mcpTools": { "<server>": ["<tool>", …] }` names the only tools of that `mcpServers` entry the phase's session, and its subagents, may call; every other tool of that server is refused there, an empty list refuses them all, and a server the phase does not name is not limited. Use it on every phase before the last when a server can write: such a phase reads text people wrote, and without the list only the entry skill's wording keeps it from writing before a person accepted the proposal. It is a list of what is allowed, so a tool the server adds later is refused until you name it. It limits tool calls, not the pod: a stdio server's credentials stay within reach of the agent's shell. |
 | `labels` | Optional. The words the run page uses for what the workflow produces: `"labels": { "proposal": "…", "candidates": "…", "result": "…" }`, each optional and plain text on one line. `proposal`, at most 40 characters, names what a phase with gate `acceptance` proposes, in place of "Spec"; `candidates`, at most 80, is the heading over a proposal's candidates; `result`, at most 40, names the document a result hands in, in place of "Result" (see *The result file* below). An absent or empty label keeps the default wording. Any other key is refused. |
 
 The server learns a workspace's workflows from what its runner tokens report,
@@ -344,6 +344,9 @@ their next turn (`workflow_mismatch`); finish or cancel them first.
 In agent run settings an admin sets who may start each workflow: every member,
 admins only, or named members. A named list admits exactly those members.
 Answering questions, accepting and cancelling stay open to every member.
+Continuing a run follows the start rule. Handing a run the answers saved so far
+on an open round of questions (`questionBatches` below) takes both the start
+rule and the rule on who answers (§6).
 
 A run starts from a Jira issue, whichever workflow it runs, unless the workflow
 declares an `input` (below). A workflow with repositories gets them from its
@@ -618,6 +621,47 @@ run while it has no issue, so its pull requests are never opened. Upgrade the
 server first. Consultants, and the agent's own hand-off of a question to one
 (§6), remain for workflows with `repositories: "none"` only.
 
+#### A fallback model for a phase
+
+```json
+{ "id": "review", "gate": "none", "entrySkill": "review:run",
+  "model": "claude-opus-5-5", "effort": "high",
+  "fallback": { "model": "claude-sonnet-5-5", "effort": "high" } }
+```
+
+`fallback` is optional and acts only on a development runner that rotates
+through Claude subscription tokens, where a token that reached one model's own
+usage limit still runs the other models. When no token can run the phase's
+model, at the start of a session or when the last token reaches that model's
+limit in the middle of one, the session runs on the fallback model, or
+continues on it from where it stopped, instead of failing the run. `effort` is
+optional there: without it the fallback keeps the phase's effort.
+
+A session that moved to the fallback stays on it until the turn ends, also
+when a token can run the phase's model again; the next turn tries the phase's
+model first. The run page says so in the conversation, in one line naming both
+models and when the phase's model can run again, and the trace of the turn
+holds the same line. When no token can run the fallback either, the run fails
+as it does without a fallback, and the reason names both models and the
+earliest reset among them. A limit that is reached after the turn recorded
+its proposal, its result or its questions ends the turn with what it
+recorded, with or without a fallback.
+
+A subagent whose definition says `model: inherit`, or names no model, follows
+the session to the fallback. One that names the phase's model does not: while
+the session is on the fallback its request is refused, and the turn fails with
+a reason that says so. Let the helpers of such a phase inherit the session's
+model.
+
+The runner tells one model's limit from another's by the family in a full
+model id, so with a `fallback` the phase must name its `model`, both must be
+full ids of the form `claude-<family>-…`, not aliases such as `opus`, and
+they must be of different families. A phase that runs the workspace's model
+takes no fallback, and neither does a version 1 manifest.
+
+With a model API key (§2.1) there are no such limits: `fallback` is accepted
+and has no effect, and a limit there is handled as before.
+
 #### A browser in the image
 
 Every session is told that the machine has no Docker and no browser, and not to
@@ -666,6 +710,12 @@ is not found and lives until the pod restarts.
 `browser` came after `issue`: a runner image from before it refuses a manifest
 that sets it, and an older server drops it, so the sessions are still told
 there is no browser. Upgrade the server first.
+
+`fallback` on a phase came after `questionBatches`: a runner image from before
+it refuses a manifest that sets it at start-up and claims nothing. The runner
+acts on it from its own manifest: it is not reported to the server, and the
+server needs no upgrade for it. A server from before it shows the line about
+the fallback in the trace only, not in the conversation.
 
 `questionBatches` came after `writePaths`: a runner image from before it
 refuses a manifest that sets it, and an older server drops it from the
@@ -888,7 +938,9 @@ Then, under **Settings → Agent runs** (workspace admins):
    run's consultants it counts the questions asked, still open and answered,
    for the team and for the consultants, and how many each consultant
    answered; each question of a group counts, and questions answered
-   automatically do not. On a run that
+   automatically do not, nor does a question left unanswered when a round's
+   saved answers were handed to the run (§3.2, `questionBatches`): the run
+   asks it again. On a run that
    works on no repository, the agent hands a question to the consultant
    itself by ending its text with `[consultant]`. It can also wrap pieces of
    a question's text in `[team]…[/team]`, such as its own reference numbers:

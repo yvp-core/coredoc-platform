@@ -236,6 +236,69 @@ describe('resolveManifest', () => {
     );
   });
 
+  describe('a phase’s fallback', () => {
+    const [gated, record] = review.phases;
+    const withFallback = (fallback: unknown, phase: Record<string, unknown> = record!) =>
+      v2({ x: { ...review, phases: [gated, { ...phase, fallback }] } });
+
+    it('keeps the fallback model, with or without an effort, for the runner only', () => {
+      const [bare] = resolveManifest(withFallback({ model: 'claude-haiku-5-5' }), DEFAULT_PLUGIN).workflows;
+      expect(bare!.phases[1]!.fallback).toEqual({ model: 'claude-haiku-5-5' });
+      const [full] = resolveManifest(
+        withFallback({ model: 'claude-haiku-5-5', effort: 'high' }),
+        DEFAULT_PLUGIN,
+      ).workflows;
+      expect(full!.phases[1]!.fallback).toEqual({ model: 'claude-haiku-5-5', effort: 'high' });
+
+      const [absent] = resolveManifest(v2({ x: review }), DEFAULT_PLUGIN).workflows;
+      expect(absent!.phases[1]).not.toHaveProperty('fallback');
+      expect(workflowShape(full!)).toEqual(workflowShape(absent!));
+    });
+
+    it('refuses a fallback that names the phase’s own model, and one on a phase without a model', () => {
+      expect(() => resolveManifest(withFallback({ model: 'claude-sonnet-5-5' }), DEFAULT_PLUGIN)).toThrow(
+        "x: the fallback of phase record names the phase's own model",
+      );
+      const { model: _model, ...modelless } = record!;
+      expect(() => resolveManifest(withFallback({ model: 'claude-haiku-5-5' }, modelless), DEFAULT_PLUGIN)).toThrow(
+        'x: phase record names a fallback, so it must name its own model',
+      );
+    });
+
+    it('refuses a fallback of the phase’s own model family, whose usage limit it shares', () => {
+      expect(() => resolveManifest(withFallback({ model: 'claude-sonnet-5-6' }), DEFAULT_PLUGIN)).toThrow(
+        "x: the fallback of phase record is of the phase's own model family (sonnet), which has one usage limit",
+      );
+    });
+
+    it.each([
+      ['the fallback', { model: 'haiku' }, record!, 'haiku is not'],
+      ['the phase’s model', { model: 'claude-haiku-5-5' }, { ...record!, model: 'sonnet' }, 'sonnet is not'],
+      ['both', { model: 'haiku' }, { ...record!, model: 'sonnet' }, 'sonnet and haiku are not'],
+      ['an id of another form', { model: 'claude-3-5-haiku' }, record!, 'claude-3-5-haiku is not'],
+    ])('refuses an alias in place of a full model id: %s', (_case, fallback, phase, named) => {
+      expect(() => resolveManifest(withFallback(fallback, phase), DEFAULT_PLUGIN)).toThrow(
+        `x: phase record names a fallback, so its model and the fallback's must be full model ids (claude-<family>-…), which ${named}`,
+      );
+    });
+
+    it.each([
+      ['without a model', {}],
+      ['with an empty model', { model: ' ' }],
+      ['with an unknown effort', { model: 'claude-haiku-5-5', effort: 'extreme' }],
+      ['with an unknown key', { model: 'claude-haiku-5-5', gate: 'none' }],
+      ['that is a model name alone', 'claude-haiku-5-5'],
+    ])('refuses a fallback %s', (_case, fallback) => {
+      expect(() => resolveManifest(withFallback(fallback), DEFAULT_PLUGIN)).toThrow('The runner manifest is invalid');
+    });
+
+    it('refuses a fallback in a version 1 manifest', () => {
+      const manifest =
+        '{"version":1,"phases":{"scope":{"model":"claude-opus-5-5","fallback":{"model":"claude-sonnet-5-5"}}}}';
+      expect(() => resolveManifest(manifest, DEFAULT_PLUGIN)).toThrow('The runner manifest is invalid');
+    });
+  });
+
   it('keeps `browser: true` in the advertised shape, and refuses any other value of `browser`', () => {
     const [workflow] = resolveManifest(v2({ x: { ...review, browser: true } }), DEFAULT_PLUGIN).workflows;
     expect(workflowShape(workflow!).browser).toBe(true);

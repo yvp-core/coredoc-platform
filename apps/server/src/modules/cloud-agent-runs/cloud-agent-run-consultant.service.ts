@@ -210,7 +210,7 @@ export class CloudAgentRunConsultantService {
         reachable: this.reachable(workspaceId, runId, viewer),
       });
     } catch (error) {
-      throw (await this.closedWithoutAnswer(error, workspaceId, requestId)) ?? error;
+      throw (await this.closedRefusal(error, workspaceId, requestId, index)) ?? error;
     }
     return this.questions(workspaceId, viewer, runId);
   }
@@ -236,7 +236,7 @@ export class CloudAgentRunConsultantService {
         note,
       });
     } catch (error) {
-      throw (await this.closedWithoutAnswer(error, workspaceId, requestId)) ?? error;
+      throw (await this.closedRefusal(error, workspaceId, requestId, index)) ?? error;
     }
     return this.questions(workspaceId, viewer, runId);
   }
@@ -340,18 +340,27 @@ export class CloudAgentRunConsultantService {
     return run;
   }
 
-  /** The shared answer path reports a cancelled question as already answered; say what happened instead. */
-  private async closedWithoutAnswer(error: unknown, workspaceId: string, requestId: string) {
+  /**
+   * The shared answer path refuses a write to a closed record in the team's words, which tell whether
+   * any question of the record, the team's too, was left unanswered. The consultant is told what
+   * happened to the question at `index` alone, and only when it is its own.
+   */
+  private async closedRefusal(error: unknown, workspaceId: string, requestId: string, index: number) {
     if (!(error instanceof HttpException)) return null;
     const body = error.getResponse() as { code?: string };
     if (body.code !== CloudAgentRunErrorCode.QuestionAlreadyAnswered) return null;
-    const row = await this.prisma.cloudAgentRunQuestion.findFirst({
-      where: { workspaceId, requestId },
-      select: { state: true },
-    });
-    return row?.state === QuestionState.Cancelled
-      ? cloudAgentRunError(CloudAgentRunErrorCode.QuestionAlreadyAnswered, 'This question was closed without an answer')
-      : null;
+    const row = await this.prisma.cloudAgentRunQuestion.findFirst({ where: { workspaceId, requestId } });
+    if (!row) return null;
+    const leftUnanswered =
+      row.state === QuestionState.Answered && consultantIndexes(row).includes(index) && !savedAnswers(row)?.[index];
+    return cloudAgentRunError(
+      CloudAgentRunErrorCode.QuestionAlreadyAnswered,
+      row.state === QuestionState.Cancelled
+        ? 'This question was closed without an answer'
+        : leftUnanswered
+          ? 'The other answers of this group went on for processing before this question was answered. It returns as a new question if its answer is still needed.'
+          : 'This question has already been answered',
+    );
   }
 }
 

@@ -44,6 +44,7 @@ const RUN = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6)}`;
 const ADMIN = { id: `${RUN}-admin`, email: 'admin@example.com' };
 const MEMBER = { id: `${RUN}-member`, email: 'member@example.com' };
 const OUTSIDER = { id: `${RUN}-outsider`, email: 'outsider@example.com' };
+const CONSULTANT = { id: `${RUN}-consultant`, email: 'consultant@example.com' };
 const VERSIONS = advertising({ runner: '0.0.1-test', sdk: '0.3.285' });
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -131,6 +132,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
     await seedMembers(prisma, [
       { workspaceId, userId: ADMIN.id, email: ADMIN.email, role: 'admin' },
       { workspaceId, userId: MEMBER.id, email: MEMBER.email, role: 'member' },
+      { workspaceId, userId: CONSULTANT.id, email: CONSULTANT.email, role: 'consultant' },
     ]);
     const other = await prisma.workspace.create({ data: { name: `carq-other-${RUN}`, slug: `carq-other-${RUN}` } });
     otherWorkspaceId = other.id;
@@ -166,7 +168,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       },
     });
 
-    const users = new Map([ADMIN, MEMBER, OUTSIDER].map((user) => [user.id, user]));
+    const users = new Map([ADMIN, MEMBER, OUTSIDER, CONSULTANT].map((user) => [user.id, user]));
     const storage = configFromEnv().storage;
     const moduleRef = await Test.createTestingModule({
       controllers: [CloudAgentRunsController, CloudAgentRunnerController, TokensController],
@@ -446,6 +448,92 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
 
       await answer(run.id, reported.body.requestId, goodAnswers).expect(200);
       expect(await pendingTurns(run.id)).toEqual([expect.objectContaining({ state: 'queued' })]);
+    });
+
+    it('hands the answers saved so far on a round of questions to the run, for whoever may answer and continue it, and the turn that asked queues the one resume', async () => {
+      const run = await startRun();
+      const turn = await claimTurn();
+      const stamp = { answeredBy: MEMBER.id, answeredAt: now.toISOString() };
+      const round = await prisma.cloudAgentRunQuestion.create({
+        data: {
+          workspaceId,
+          runId: run.id,
+          kind: 'clarification',
+          phase: 'scope',
+          state: 'open',
+          toolUseId: 'ask_questions:Round 2',
+          questions: [1, 2, 3].map((n) => ({ ...question().questions[0]!, question: `${COLOUR} (${n})` })),
+          answers: [{ labels: ['Blue'], ...stamp }, null, { labels: [], other: 'Brand green', ...stamp }],
+          askedInTurnId: turn.id,
+          askedAt: now,
+        },
+      });
+      await prisma.cloudAgentRun.update({ where: { id: run.id }, data: { status: 'awaiting_answer' } });
+      const handOver = (user: { id: string }, inWorkspace = workspaceId) =>
+        api()
+          .post(
+            `/api/v1/workspaces/${inWorkspace}/cloud-agent-runs/${run.id}/questions/${round.requestId}/save-in-part`,
+          )
+          .set('Authorization', human(user));
+      const rules = (workflowAccess: object, workflowResponders: object) =>
+        api()
+          .put(`${runsBase()}/settings`)
+          .set('Authorization', human(ADMIN))
+          .send({ workflowAccess, workflowResponders })
+          .expect(200);
+      const ADMINS = { default: { minRole: 'admin' } };
+
+      await handOver(CONSULTANT).expect(403);
+      expect((await handOver(OUTSIDER, otherWorkspaceId).expect(404)).body.code).toBe('RUN_NOT_FOUND');
+      // It takes both the access to start the workflow and the access to answer its runs.
+      try {
+        for (const [access, responders] of [
+          [ADMINS, {}],
+          [{}, ADMINS],
+        ]) {
+          await rules(access!, responders!);
+          expect((await handOver(MEMBER).expect(403)).body).toMatchObject({
+            code: 'WORKFLOW_NOT_ALLOWED',
+            message: expect.stringContaining('handing a run of workflow "default" its saved answers'),
+          });
+        }
+      } finally {
+        await rules({}, {});
+      }
+      expect(await detail(run.id)).toMatchObject({ status: 'awaiting_answer', openQuestion: { state: 'open' } });
+
+      const handed = await handOver(MEMBER).expect(200);
+      expect(handed.body).toMatchObject({ status: 'running', openQuestion: null });
+      expect(handed.body.questions).toEqual([
+        expect.objectContaining({
+          state: 'answered',
+          batch: true,
+          label: 'Round 2',
+          answeredBy: MEMBER.id,
+          slots: [
+            expect.objectContaining({ labels: ['Blue'] }),
+            null,
+            expect.objectContaining({ other: 'Brand green' }),
+          ],
+        }),
+      ]);
+      // The turn that asked is still ending, so it queues the resume.
+      expect((await pendingTurns(run.id)).map((pending) => pending.id)).toEqual([turn.id]);
+      expect((await handOver(MEMBER).expect(409)).body.code).toBe('QUESTION_ALREADY_ANSWERED');
+
+      await complete(turn).expect(200);
+      const pending = await pendingTurns(run.id);
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.inputText).toBe(
+        [
+          'The answers of Round 2 were saved before all its questions were answered. These are the answers saved so far to its 3 questions, in the order of the file:',
+          '1. Blue',
+          '2.',
+          '3. Brand green',
+          'A number with nothing after it has no answer yet.',
+          'Continue where you stopped.',
+        ].join('\n'),
+      );
     });
 
     it('a member of another workspace cannot answer through it', async () => {

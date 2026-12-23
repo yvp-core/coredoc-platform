@@ -79,6 +79,8 @@ describe('traceTurns with an older runner’s lines', () => {
 
   it('keeps any other raw line as it is', () => {
     expect(rowsOf(raw(['[runner] no agent configured']))).toEqual([['line', '[runner] no agent configured']]);
+    const fallback = '[fallback] Ran on the backup model model-b: model-a was at its usage limit.';
+    expect(rowsOf(raw([fallback]))).toEqual([['line', fallback]]);
   });
 });
 

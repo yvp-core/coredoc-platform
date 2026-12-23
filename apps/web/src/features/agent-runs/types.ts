@@ -210,12 +210,17 @@ export interface AgentRunQuestion {
   kind: 'clarification' | 'repository_request';
   phase: TurnKind;
   state: 'open' | 'answered' | 'auto_answered' | 'cancelled';
+  /** A round of questions asked as one request; absent from servers that predate it. */
+  batch?: boolean;
   /** The heading the agent gave a round of questions asked as one request; absent from servers that predate it. */
   label?: string | null;
   /** `audience` says who answers each question; absent from servers that predate it. */
   questions: Array<AskedQuestion & { audience?: 'consultant' | 'team'; returnNote?: string }>;
   answers: QuestionAnswer[] | null;
-  /** Saved answers one per question, null where none; null when nothing is saved. Absent on older servers. */
+  /**
+   * Saved answers one per question, null where none; null when nothing is saved. Absent on older servers.
+   * An answered round with a null here was saved in part: handed to the run before that question had an answer.
+   */
   slots?: (AgentRunAnswerSlot | null)[] | null;
   askedAt: string;
   answeredAt: string | null;

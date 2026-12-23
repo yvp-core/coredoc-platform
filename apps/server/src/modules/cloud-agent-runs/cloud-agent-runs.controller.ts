@@ -308,6 +308,25 @@ export class CloudAgentRunsController {
     return this.runs.detail(workspaceId, runId, role);
   }
 
+  /**
+   * Hands the answers saved so far on an open round of questions to the run, which resumes with
+   * them: for whoever may both answer the run's questions and continue the run.
+   */
+  @Post(':runId/questions/:requestId/save-in-part')
+  @HttpCode(200)
+  @WorkspaceRole('code')
+  async saveAnswersInPart(
+    @Param('workspaceId') workspaceId: string,
+    @Param('runId', ParseUUIDPipe) runId: string,
+    @Param('requestId', ParseUUIDPipe) requestId: string,
+    @CurrentUser() user: AuthUser,
+    @WorkspaceRoleValue() role: string | undefined,
+  ) {
+    await this.workflows.assertMayHandOver(workspaceId, runId, { id: user.id, role });
+    await this.questions.saveInPart(workspaceId, runId, requestId, user.id);
+    return this.runs.detail(workspaceId, runId, role);
+  }
+
   @Put(':runId/questions/:requestId/audience/:index')
   @WorkspaceRole('code')
   async setAudience(

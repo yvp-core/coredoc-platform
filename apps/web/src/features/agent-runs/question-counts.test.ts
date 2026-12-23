@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { isLargeRequest, progressText, questionCounts, requestProgress, requestTimes } from './question-counts.js';
+import {
+  isBatch,
+  isLargeRequest,
+  progressText,
+  questionCounts,
+  requestProgress,
+  requestTimes,
+  savedInPart,
+} from './question-counts.js';
 import type { AgentRunAnswerSlot, AgentRunQuestion } from './types.js';
 
 const asked = (header: string, audience?: 'consultant' | 'team') => ({
@@ -81,6 +89,48 @@ describe('questionCounts', () => {
     expect(counts.team).toEqual({ asked: 0, open: 0, answered: 0 });
     expect(counts.consultants).toEqual({ asked: 2, open: 0, answered: 1 });
     expect(counts.answeredBy.find((row) => row.userId === 'c2')?.answered).toBe(1);
+  });
+
+  it('counts of a round saved in part only the questions that were answered: the run asks the others again', () => {
+    const inPart = card({
+      requestId: 'in-part',
+      questions: [asked('Layout'), asked('Scope', 'consultant'), asked('Depth', 'consultant'), asked('Order')],
+      answers: [{ labels: ['A'] }, { labels: [] }, { labels: ['A'] }, { labels: [] }],
+      slots: [by('m1'), null, by('c1'), null],
+    });
+    const askedAgain = card({
+      requestId: 'again',
+      state: 'open',
+      questions: [asked('Scope', 'consultant'), asked('Order')],
+      slots: null,
+    });
+
+    expect(savedInPart(inPart)).toBe(true);
+    expect(questionCounts([inPart], CONSULTANTS)).toMatchObject({
+      team: { asked: 1, open: 0, answered: 1 },
+      consultants: { asked: 1, open: 0, answered: 1 },
+    });
+    expect(questionCounts([inPart, askedAgain], CONSULTANTS)).toMatchObject({
+      team: { asked: 2, open: 1, answered: 1 },
+      consultants: { asked: 2, open: 1, answered: 1 },
+    });
+    // Its own line still tells how much of it was answered.
+    expect(progressText(requestProgress(inPart))).toBe('Consultant 1 of 2 · Team 1 of 2');
+  });
+
+  it('tells a round saved in part from an open one, a whole one and one closed without an answer', () => {
+    const slots = [by('m1'), null];
+    expect(savedInPart(card({ state: 'open', slots }))).toBe(false);
+    expect(savedInPart(card({ state: 'cancelled', slots }))).toBe(false);
+    expect(savedInPart(card({ slots: [by('m1'), by('m1')] }))).toBe(false);
+    expect(savedInPart(card({ slots: null, answers: [{ labels: ['A'] }] }))).toBe(false);
+  });
+
+  it('tells a round asked as one request by its flag, and by its heading on a server without the flag', () => {
+    expect(isBatch(card({ batch: true }))).toBe(true);
+    expect(isBatch(card({ batch: false, label: null }))).toBe(false);
+    expect(isBatch(card({ label: 'Round 2' }))).toBe(true);
+    expect(isBatch(card({}))).toBe(false);
   });
 
   it('counts a card answered before slots existed as answered, with nobody to credit', () => {

@@ -3,6 +3,8 @@
  * answer is saved slot by slot (answer-slots.ts), and open while its card is open and its slot is not.
  * Questions answered automatically under the assume policy were never put to a person and are not
  * counted; a question of a card closed without an answer counts as asked, neither open nor answered.
+ * A question that a round saved in part left unanswered is not counted: the run asks it again, in a
+ * card of its own.
  */
 import type { AgentRunQuestion, RunConsultant } from './types.js';
 
@@ -22,6 +24,16 @@ export interface RunQuestionCounts {
 
 const empty = (): QuestionCount => ({ asked: 0, open: 0, answered: 0 });
 
+/** A round of questions asked as one request; a server that predates the flag marks one only by its heading. */
+export function isBatch(card: Pick<AgentRunQuestion, 'batch' | 'label'>): boolean {
+  return card.batch ?? Boolean(card.label);
+}
+
+/** A round whose saved answers were handed to the run before every question had one. */
+export function savedInPart(card: Pick<AgentRunQuestion, 'state' | 'slots'>): boolean {
+  return card.state === 'answered' && (card.slots ?? []).some((slot) => slot === null);
+}
+
 export function questionCounts(
   questions: readonly AgentRunQuestion[],
   consultants: readonly RunConsultant[],
@@ -31,9 +43,11 @@ export function questionCounts(
   const byUser = new Map<string, number>();
   for (const card of questions) {
     if (card.state === 'auto_answered') continue;
+    const inPart = savedInPart(card);
     card.questions.forEach((asked, index) => {
       const count = asked.audience === 'consultant' ? shared : team;
       const slot = card.slots?.[index] ?? null;
+      if (inPart && slot === null) return;
       // Cards answered before answers were saved one by one have no slots, only their answers.
       const answered = slot !== null || (card.state === 'answered' && !card.slots);
       count.asked += 1;

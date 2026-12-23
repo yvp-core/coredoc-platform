@@ -1,11 +1,12 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { BookmarkCheck, Check, ChevronDown, Clock, Pencil, TriangleAlert } from 'lucide-react';
+import { BookmarkCheck, Check, ChevronDown, Clock, Minus, Pencil, TriangleAlert } from 'lucide-react';
 import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { ApiError } from '@/api/client';
 import {
   type ConsultantQuestionRecord,
   consultantRunQuestionsQueryOptions,
+  leftUnanswered,
   returnConsultantQuestion,
   saveConsultantAnswer,
 } from '@/api/queries/consultant-runs';
@@ -43,13 +44,15 @@ export function When({ iso }: { iso: string }) {
   );
 }
 
-type TileState = 'waiting' | 'editing' | 'saved' | 'answered' | 'cancelled';
+/** `skipped`: the record's answers were handed on before this question had one (`leftUnanswered`). */
+type TileState = 'waiting' | 'editing' | 'saved' | 'answered' | 'skipped' | 'cancelled';
 
 const PILL = {
   waiting: { label: 'Waiting for an answer', variant: 'warn', Icon: Clock },
   saved: { label: 'Saved', variant: 'info', Icon: BookmarkCheck },
   editing: { label: 'Saved, being changed', variant: 'info', Icon: Pencil },
   answered: { label: 'Answered', variant: 'ok', Icon: Check },
+  skipped: { label: 'Not answered', variant: 'neutral', Icon: Minus },
   cancelled: { label: 'Closed without an answer', variant: 'err', Icon: TriangleAlert },
 } as const;
 
@@ -402,6 +405,7 @@ function QuestionTile({
               {answerLine(answer)}
             </p>
           )}
+          {state === 'skipped' && <p className="text-[13px] text-ink-2">{HANDED_ON}</p>}
           {notice && <Notice text={notice} />}
           {state === 'saved' && !expanded && savedStrip}
           <div id={bodyId} hidden={!expanded}>
@@ -553,6 +557,11 @@ const RESOLVED_MEANWHILE = {
   answered: 'This question was answered meanwhile. Your unsaved answer was not used.',
   cancelled: 'This question was closed meanwhile. Your unsaved answer was not used.',
 } as const;
+
+const HANDED_ON =
+  'The other answers of this group went on for processing before this question was answered. It returns as a new question if its answer is still needed.';
+const HANDED_ON_MEANWHILE =
+  'The other answers of this group went on for processing meanwhile. Your unsaved answer was not used.';
 
 const SAVED_MEANWHILE =
   'An answer to this question was saved meanwhile. Keep the saved answer, or submit yours to replace it.';
@@ -794,12 +803,13 @@ export function QuestionRecord({
     if (wasOpen.current && record.state !== 'open') {
       pageStore.drafts.delete(record.requestId);
       if (!answeredByUs.current) {
-        const text = RESOLVED_MEANWHILE[record.state];
+        const { state } = record;
         setNotices((all) => {
           const next = { ...all };
-          for (const q of record.questions) {
-            if (!next[q.index] && (hasInput(draftOf(q.index)) || reopened[q.index])) next[q.index] = text;
-          }
+          record.questions.forEach((q, position) => {
+            if (next[q.index] || !(hasInput(draftOf(q.index)) || reopened[q.index])) return;
+            next[q.index] = leftUnanswered(record, position) ? HANDED_ON_MEANWHILE : RESOLVED_MEANWHILE[state];
+          });
           return next;
         });
       }
@@ -809,7 +819,9 @@ export function QuestionRecord({
 
   const states: TileState[] = record.questions.map((q, position) =>
     record.state !== 'open'
-      ? record.state
+      ? leftUnanswered(record, position)
+        ? 'skipped'
+        : record.state
       : savedOnServer[position]
         ? reopened[q.index]
           ? 'editing'

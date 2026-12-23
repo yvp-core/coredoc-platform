@@ -8,6 +8,7 @@ import {
   subscriptionKeyText,
   waitingForRunnerSince,
   workflowLabels,
+  workflowRuleAdmits,
 } from './agent-run-presentation.js';
 import type { AgentRun, AgentRunEvent, RunWorkflow } from './types.js';
 
@@ -190,5 +191,33 @@ describe('workflow labels', () => {
       'Awaiting acceptance',
     );
     expect(statusLabel('running', 'review', workflow({ proposal: 'Review' }))).toBe('Running review');
+  });
+});
+
+describe('whom a workflow rule admits, as the page reads it', () => {
+  const member = { id: 'u1', role: 'member' };
+  const role = (name: string) => ({ id: 'u9', role: name });
+
+  it('admits every member where the workflow has no rule, or one for members', () => {
+    expect(workflowRuleAdmits(undefined, member)).toBe(true);
+    expect(workflowRuleAdmits({ minRole: 'member' }, member)).toBe(true);
+  });
+
+  it('admits only admins and owners under an admin rule', () => {
+    expect(
+      ['member', 'product', 'admin', 'owner'].map((name) => workflowRuleAdmits({ minRole: 'admin' }, role(name))),
+    ).toEqual([false, false, true, true]);
+  });
+
+  it('admits exactly the named members, an admin among them or not', () => {
+    expect(workflowRuleAdmits({ members: ['u1'] }, member)).toBe(true);
+    expect(workflowRuleAdmits({ members: ['u2'] }, member)).toBe(false);
+    expect(workflowRuleAdmits({ members: ['u2'] }, role('admin'))).toBe(false);
+  });
+
+  it('admits product members, admins and owners under the product rule', () => {
+    expect(
+      ['member', 'product', 'admin', 'owner'].map((name) => workflowRuleAdmits({ roles: ['product'] }, role(name))),
+    ).toEqual([false, true, true, true]);
   });
 });

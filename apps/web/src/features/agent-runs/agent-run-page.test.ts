@@ -315,6 +315,41 @@ describe('conversationItems', () => {
     expect(items[2]).toMatchObject({ kind: 'continued', text: 'Push again.' });
   });
 
+  it('shows the runner’s line about a session on its backup model, by its tag, with the time in local words', () => {
+    const raw = (seq: number, line: string): AgentRunEvent => ({
+      seq,
+      turnId: 't3',
+      type: 'raw',
+      payload: { text: line },
+      truncated: false,
+      createdAt: at(14, 29),
+    });
+    const reset = '2026-10-12T08:00:00.000Z';
+    const items = conversationItems(finished, specs, turns, [
+      ...events,
+      raw(5, '[init] model=model-b'),
+      raw(4, `[fallback] Ran on the backup model model-b: model-a was at its usage limit until ${reset}.`),
+      raw(6, 'Ran on the backup model model-b: a line without the tag stays in the trace.'),
+    ]);
+
+    const local = new Date(reset).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    expect(items.filter((item) => item.kind === 'fallback')).toEqual([
+      {
+        kind: 'fallback',
+        id: 'fallback-4',
+        at: at(14, 29),
+        text: `Ran on the backup model model-b: model-a was at its usage limit until ${local}.`,
+      },
+    ]);
+    // After the line of the turn it happened in, before what that turn led to.
+    const ids = items.map((item) => item.id);
+    expect(ids.slice(ids.indexOf('turn-t3'), ids.indexOf('turn-t3') + 3)).toEqual([
+      'turn-t3',
+      'fallback-4',
+      'question-q1',
+    ]);
+  });
+
   it('reads a partial result as delivered work with unmet criteria, not as a bare failure code', () => {
     const partial = run({
       status: 'failed',

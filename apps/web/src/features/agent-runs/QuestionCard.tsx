@@ -1,19 +1,27 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 
 import { ApiError } from '@/api/client';
-import { answerAgentRunQuestion, saveAgentRunAnswer, setAgentRunQuestionAudience } from '@/api/queries/agent-runs';
+import {
+  agentRunSettingsQueryOptions,
+  answerAgentRunQuestion,
+  saveAgentRunAnswer,
+  saveAgentRunAnswersInPart,
+  setAgentRunQuestionAudience,
+} from '@/api/queries/agent-runs';
+import { meQueryOptions } from '@/api/queries/me';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHead } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { IntentMarkdown } from '@/features/intent/intent-markdown';
 import { formatRelativeTime } from '@/lib/time';
+import { plural } from '@coredoc/core/browser/format';
 
 import { durationText } from './agent-run-page';
-import { phaseActivity } from './agent-run-presentation';
+import { phaseActivity, workflowRuleAdmits } from './agent-run-presentation';
 import { blockingChanges, completesRecord } from './answer-slots';
-import { isLargeRequest, progressText, requestProgress, requestTimes } from './question-counts';
+import { isBatch, isLargeRequest, progressText, requestProgress, requestTimes, savedInPart } from './question-counts';
 import type { AgentRunAnswerSlot, AgentRunDetail, AgentRunQuestion, AskedQuestion, QuestionAnswer } from './types';
 
 /** One question's draft: chosen labels, free text, and (single choice) whether "Other" is the choice. */
@@ -228,6 +236,7 @@ const RELOAD_CODES = new Set([
   'RUN_TERMINAL',
   'QUESTION_ALREADY_ANSWERED',
   'RUN_USES_REPOSITORIES',
+  'RUN_STATE_CONFLICT',
 ]);
 
 /**
@@ -384,16 +393,117 @@ const QuestionForm = memo(function QuestionForm({
   );
 });
 
+/**
+ * Hands the answered questions of an open round to the run before the rest is answered. The person
+ * confirms it first: the open questions leave the page with it. The server admits whoever may both
+ * answer the workflow's runs and start the workflow; the button is not shown to a person the
+ * workspace's rules are known to refuse. When the rules cannot be read, the server's refusal says so.
+ */
+function SaveInPart({
+  wsId,
+  workflowId,
+  answered,
+  unanswered,
+  confirming,
+  busy,
+  pending,
+  error,
+  onConfirming,
+  onConfirm,
+}: {
+  wsId: string;
+  workflowId: string;
+  answered: number;
+  unanswered: number;
+  confirming: boolean;
+  busy: boolean;
+  pending: boolean;
+  error: string | null;
+  onConfirming: (confirming: boolean) => void;
+  onConfirm: () => void;
+}) {
+  const settings = useQuery(agentRunSettingsQueryOptions(wsId));
+  const { data: me } = useQuery(meQueryOptions);
+  // The buttons replace one another, so the keyboard's place moves with them: to the choice that changes
+  // nothing when the confirmation opens, and back to the button that opened it when it closes.
+  const opener = useRef<HTMLButtonElement>(null);
+  const keep = useRef<HTMLButtonElement>(null);
+  const wasConfirming = useRef(false);
+  const confirmationId = useId();
+  useEffect(() => {
+    if (confirming) keep.current?.focus();
+    else if (wasConfirming.current) opener.current?.focus();
+    wasConfirming.current = confirming;
+  }, [confirming]);
+  const role = me?.workspaces.find((workspace) => workspace.id === wsId)?.role;
+  if (settings.isPending || !me || role === undefined) return null;
+  const user = { id: me.user.id, role };
+  const refused =
+    settings.data &&
+    !(
+      workflowRuleAdmits(settings.data.workflowResponders[workflowId], user) &&
+      workflowRuleAdmits(settings.data.workflowAccess[workflowId], user)
+    );
+  if (refused) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[13px]">
+      {confirming ? (
+        <>
+          <span id={confirmationId} className="text-ink-2">
+            Hand the {plural(answered, 'answered question', 'answered questions')} to the run now?{' '}
+            {unanswered === 1
+              ? 'The 1 open question leaves this page while the run works and returns when the run asks it again.'
+              : `The ${unanswered} open questions leave this page while the run works and return when the run asks them again.`}{' '}
+            An answer typed but not saved is not handed over.
+          </span>
+          <Button type="button" size="sm" aria-describedby={confirmationId} disabled={busy} onClick={onConfirm}>
+            {pending ? 'Handing over…' : 'Hand over the answers'}
+          </Button>
+          <Button
+            ref={keep}
+            type="button"
+            size="sm"
+            variant="ghost"
+            aria-describedby={confirmationId}
+            disabled={busy}
+            onClick={() => onConfirming(false)}
+          >
+            Keep waiting
+          </Button>
+        </>
+      ) : (
+        <Button
+          ref={opener}
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={answered === 0 || busy}
+          onClick={() => onConfirming(true)}
+        >
+          Save the answers so far
+        </Button>
+      )}
+      {error && (
+        <span role="alert" className="text-danger-text">
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function ClarificationCard({
   wsId,
   run,
   open,
   onOpenDraft,
+  onClosedUnsaved,
 }: {
   wsId: string;
   run: AgentRunDetail;
   open: AgentRunQuestion;
   onOpenDraft: OpenDraft;
+  onClosedUnsaved: ClosedUnsaved;
 }) {
   const queryClient = useQueryClient();
   const detailKey = ['ws', wsId, 'agent-runs', run.id] as const;
@@ -446,7 +556,39 @@ function ClarificationCard({
     },
     onError: (error, { index }) => onFailed(index, 'Not changed')(error),
   });
-  const busy = save.isPending || audience.isPending;
+  const [confirmingPart, setConfirmingPart] = useState(false);
+  const part = useMutation({
+    mutationFn: saveAgentRunAnswersInPart,
+    onMutate: () => queryClient.cancelQueries({ queryKey: detailKey }),
+    onSuccess: (data) => {
+      // The confirmation said that what is typed and not saved stays behind.
+      closedHere.current = true;
+      onDone(data);
+    },
+    onError: (error) => {
+      setConfirmingPart(false);
+      if (error instanceof ApiError && (error.status === 404 || (error.code && RELOAD_CODES.has(error.code)))) {
+        void queryClient.invalidateQueries({ queryKey: detailKey });
+      }
+    },
+  });
+  const busy = save.isPending || audience.isPending || part.isPending;
+  // The card goes when its request closes. What this member typed and did not save goes with it, so the
+  // topics are handed to the conversation, which says so on the closed request.
+  const closedHere = useRef(false);
+  const typedIn = useRef<string[]>([]);
+  typedIn.current = open.questions.flatMap((question, index) => {
+    const draft = drafts[index] ?? EMPTY;
+    return draft.labels.length > 0 || draft.other.trim() !== '' ? [question.header] : [];
+  });
+  const closedUnsaved = useRef(onClosedUnsaved);
+  closedUnsaved.current = onClosedUnsaved;
+  useEffect(
+    () => () => {
+      if (!closedHere.current && typedIn.current.length > 0) closedUnsaved.current(open.requestId, typedIn.current);
+    },
+    [open.requestId],
+  );
   // Only a run that works on no repository has questions a consultant can answer.
   const canHandOver = run.workflow.repositories === 'none';
   const ids = useId();
@@ -529,6 +671,27 @@ function ClarificationCard({
           </div>
         )}
         {large && <RequestTimes question={open} />}
+        {isBatch(open) && open.questions.length > 1 && (
+          <SaveInPart
+            wsId={wsId}
+            workflowId={run.workflow.id}
+            answered={saved.filter(Boolean).length}
+            unanswered={saved.filter((one) => !one).length}
+            confirming={confirmingPart}
+            busy={busy}
+            pending={part.isPending}
+            error={
+              part.error
+                ? `Not handed over: ${part.error instanceof ApiError ? part.error.message : 'the connection failed. Try again.'}`
+                : null
+            }
+            onConfirming={(confirming) => {
+              part.reset();
+              setConfirmingPart(confirming);
+            }}
+            onConfirm={() => part.mutate({ wsId, runId, requestId })}
+          />
+        )}
         <div className={QUESTION_LIST}>
           {open.questions.map((question, index) => {
             const slot = slots[index];
@@ -670,16 +833,40 @@ export function QuestionCard({
   run,
   question,
   onOpenDraft,
+  onClosedUnsaved,
 }: {
   wsId: string;
   run: AgentRunDetail;
   question: AgentRunQuestion;
   onOpenDraft: OpenDraft;
+  onClosedUnsaved: ClosedUnsaved;
 }) {
   return question.kind === 'repository_request' ? (
     <OpenQuestion key={question.requestId} wsId={wsId} run={run} open={question} />
   ) : (
-    <ClarificationCard key={question.requestId} wsId={wsId} run={run} open={question} onOpenDraft={onOpenDraft} />
+    <ClarificationCard
+      key={question.requestId}
+      wsId={wsId}
+      run={run}
+      open={question}
+      onOpenDraft={onOpenDraft}
+      onClosedUnsaved={onClosedUnsaved}
+    />
+  );
+}
+
+/** Told once when a clarification's card closes while this member has typed answers it did not save: their topics. */
+export type ClosedUnsaved = (requestId: string, topics: string[]) => void;
+
+/** What became of answers a member had typed and not saved when the request closed under them. */
+function UnsavedNotice({ question, topics }: { question: AgentRunQuestion; topics: string[] }) {
+  const typed = `What you typed for ${plural(topics.length, 'question')} was not saved (${topics.slice(0, 5).join(', ')}${topics.length > 5 ? ', …' : ''}).`;
+  return (
+    <p role="alert" className="text-[13px] text-danger-text">
+      {savedInPart(question)
+        ? `The saved answers of this request were handed to the run meanwhile. ${typed} The run asks a question again if it still needs its answer.`
+        : `This request was closed meanwhile. ${typed}`}
+    </p>
   );
 }
 
@@ -695,7 +882,7 @@ function Resolution({ question }: { question: AgentRunQuestion }) {
   return (
     <div className="flex flex-col gap-0.5">
       <p className="text-[12.5px] text-ink-4">
-        {RESOLUTION[question.state]}
+        {savedInPart(question) ? 'Handed to the run in part' : RESOLUTION[question.state]}
         {question.answeredAt ? ` ${formatRelativeTime(question.answeredAt)}` : ''}
       </p>
       {question.kind === 'clarification' &&
@@ -709,15 +896,27 @@ function Resolution({ question }: { question: AgentRunQuestion }) {
  * Folded: each question shows its topic and the answer given; the question's full text and its
  * options open with one control for the card.
  */
-export function AnsweredQuestion({ question, onOpenDraft }: { question: AgentRunQuestion; onOpenDraft: OpenDraft }) {
+export function AnsweredQuestion({
+  question,
+  onOpenDraft,
+  unsaved,
+}: {
+  question: AgentRunQuestion;
+  onOpenDraft: OpenDraft;
+  /** Topics of the answers this member had typed and not saved when the request closed. */
+  unsaved?: string[];
+}) {
   const [expanded, setExpanded] = useState(false);
+  const notice = unsaved && unsaved.length > 0 ? <UnsavedNotice question={question} topics={unsaved} /> : null;
   const detailsId = useId();
   const large = isLargeRequest(question.questions.length);
+  const inPart = savedInPart(question);
   // A long round stays one line in the conversation until someone asks for its answers.
   const [listed, setListed] = useState(!large);
   if (!listed) {
     return (
       <div className="flex flex-col gap-1.5">
+        {notice}
         <DraftLink question={question} onOpenDraft={onOpenDraft} />
         <p className="text-[13px] text-ink-1">
           {question.questions.length} questions
@@ -736,12 +935,15 @@ export function AnsweredQuestion({ question, onOpenDraft }: { question: AgentRun
   }
   return (
     <div className="flex flex-col gap-3">
+      {notice}
       <DraftLink question={question} onOpenDraft={onOpenDraft} />
       <div id={detailsId} className={QUESTION_LIST}>
         {question.questions.map((asked, index) => {
           const answer = question.answers?.[index] ?? null;
           const slot = question.slots?.[index];
           const given = answer ? slotLine(answer) : '';
+          // A round handed to the run in part: this question had no answer then.
+          const unanswered = inPart && !slot;
           return (
             <div key={asked.question} className={`flex flex-col gap-1.5 ${QUESTION_BLOCK}`}>
               <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-ink-1">
@@ -751,7 +953,11 @@ export function AnsweredQuestion({ question, onOpenDraft }: { question: AgentRun
                 ) : (
                   <span className="text-[13px]">
                     <span className="text-ink-3">Answer: </span>
-                    {given || <span className="text-ink-4">none</span>}
+                    {unanswered ? (
+                      <span className="text-ink-4">not answered</span>
+                    ) : (
+                      given || <span className="text-ink-4">none</span>
+                    )}
                   </span>
                 )}
                 <TypedAnswerBadge answer={answer} />
@@ -785,6 +991,7 @@ export function AnsweredQuestion({ question, onOpenDraft }: { question: AgentRun
                   )}
                 </ul>
               )}
+              {expanded && unanswered && <p className="text-[12.5px] text-ink-4">Not answered</p>}
               {slot?.answeredAt && (
                 <p className="text-[12.5px] text-ink-4">
                   Answered

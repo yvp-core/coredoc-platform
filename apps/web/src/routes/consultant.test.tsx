@@ -1222,6 +1222,81 @@ describe('a round of questions asked as one request', () => {
     expect(screen.queryByText('No open questions')).toBeNull();
   });
 
+  describe('handed on in part by the team', () => {
+    const HANDED_ON =
+      'The other answers of this group went on for processing before this question was answered. It returns as a new question if its answer is still needed.';
+    const NOTHING_WAITS =
+      'Nothing waits for your answer now. More questions may follow once the answers are processed; you can close this page.';
+    /** Closed with the first twelve answers: the other 28 questions never had one. */
+    const inPart = () => ({ ...round(12), state: 'answered', otherOpen: 0, answeredAt: hoursAgo(1) });
+
+    it('keeps the saved answers, shows the rest as not answered, and says the person is done for now', async () => {
+      records[RUN_A] = [inPart()];
+      going(true);
+      mount(`/consultant/acme?run=${RUN_A}`);
+
+      // Not "all current questions are answered": some of the consultant's own were not.
+      expect(await screen.findByText(NOTHING_WAITS)).toBeInTheDocument();
+      expect(screen.queryByText(DONE_FOR_NOW)).toBeNull();
+      expect(screen.getByText('12 of 40 answered')).toBeInTheDocument();
+      expect(screen.getByText('handed on before every question was answered')).toBeInTheDocument();
+      expect(tile('r-round', 11)).toHaveAttribute('aria-label', 'Answered: Section 12');
+      expect(tile('r-round', 11)).toHaveTextContent('Answer: Compact');
+      expect(tile('r-round', 12)).toHaveAttribute('aria-label', 'Not answered: Section 13');
+      expect(tile('r-round', 12)).toHaveTextContent(HANDED_ON);
+      expect(tile('r-round', 11)).not.toHaveTextContent(HANDED_ON);
+      // Nothing waits, nothing was closed without an answer, and no answer form is left.
+      expect(screen.queryByRole('link', { name: /waits? for an answer$|^\d+ saved$/ })).toBeNull();
+      expect(screen.queryByRole('article', { name: /^Closed without an answer/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /^Submit/ })).toBeNull();
+    });
+
+    it('says so on a question being typed in when a poll shows the round handed on', async () => {
+      records[RUN_A] = [round(12)];
+      going(true);
+      const router = mount(`/consultant/acme?run=${RUN_A}`);
+      await screen.findByRole('heading', { level: 2, name: 'Round 2' });
+      fireEvent.change(within(tile('r-round', 12)).getByRole('textbox', { name: 'Own answer' }), {
+        target: { value: 'Draft' },
+      });
+
+      records[RUN_A] = [inPart()];
+      await router.options.context.queryClient.refetchQueries({ queryKey: ['ws', 'ws1', 'consultant-runs'] });
+
+      await waitFor(() => expect(tile('r-round', 12)).toHaveAttribute('aria-label', 'Not answered: Section 13'));
+      expect(within(tile('r-round', 12)).getByRole('alert')).toHaveTextContent(
+        'The other answers of this group went on for processing meanwhile. Your unsaved answer was not used.',
+      );
+      expect(screen.queryByText(/took back/)).toBeNull();
+    });
+
+    it('shows the questions asked again under the same heading as a round of their own, above the earlier one', async () => {
+      const again = {
+        ...round(0),
+        requestId: 'r-again',
+        questions: round().questions.slice(12),
+        answers: null,
+        askedAt: hoursAgo(0),
+      };
+      records[RUN_A] = [again, inPart()];
+      going(true);
+      mount(`/consultant/acme?run=${RUN_A}`);
+
+      expect(await screen.findAllByRole('heading', { level: 2, name: 'Round 2' })).toHaveLength(2);
+      expect(screen.getByRole('link', { name: '28 questions wait for an answer' })).toBeInTheDocument();
+      expect(screen.getByText('0 of 28 answered')).toBeInTheDocument();
+      expect(screen.getByText('12 of 40 answered')).toBeInTheDocument();
+      expect(screen.getAllByText('handed on before every question was answered')).toHaveLength(1);
+      expect(screen.queryByText(DONE_FOR_NOW)).toBeNull();
+      expect(screen.queryByText(NOTHING_WAITS)).toBeNull();
+
+      // Under the filter only what is still to answer stays: the earlier round has nothing left to do.
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Unanswered only' }));
+      expect(screen.getAllByRole('article')).toHaveLength(28);
+      expect(tile('r-round', 12)).toBeNull();
+    });
+  });
+
   it('keeps the plain words when the run has ended, when a question still waits, and when none was asked', async () => {
     records[RUN_A] = [ANSWERED_RECORD];
     going(false);

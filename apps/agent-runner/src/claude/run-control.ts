@@ -67,6 +67,8 @@ export interface RunControlState {
   questionBatches?: { roots: string[]; parked: (requestId: string) => void };
   /** A batch is recorded and waits for people: like a proposal or a result, it outlives a late session error. */
   questionsAsked?: boolean;
+  /** How often a proposal, a result or a batch was recorded: tells what this invocation recorded from what an earlier one did. */
+  closes?: number;
   /** Further tool calls are refused with the reason; a session that does not end itself within `graceMs` is stopped. */
   endTurn?: (reason: string, graceMs?: number) => void;
 }
@@ -136,6 +138,7 @@ export function runControlServer(
       const answer = await io.proposeScope({ ...args, specMarkdown });
       if (!answer.accepted) return rejected('propose_scope', answer.errors);
       state.proposedVersion = answer.version;
+      state.closes = (state.closes ?? 0) + 1;
       return {
         content: [
           {
@@ -179,6 +182,7 @@ export function runControlServer(
       });
       if (!answer.accepted) return rejected('submit_result', answer.errors);
       state.submitted = true;
+      state.closes = (state.closes ?? 0) + 1;
       const over = state.cloneRepository ? TURN_OVER_AFTER_RESULT : TURN_OVER_WITHOUT_REPOSITORIES;
       state.endTurn?.(over);
       const shown = !images.length
@@ -395,6 +399,7 @@ export function runControlServer(
       const park = (requestId: string, over: string) => {
         batch.parked(requestId);
         state.questionsAsked = true;
+        state.closes = (state.closes ?? 0) + 1;
         state.endTurn?.(over);
         return { content: [{ type: 'text' as const, text: over }] };
       };
