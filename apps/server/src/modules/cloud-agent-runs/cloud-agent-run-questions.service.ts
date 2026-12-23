@@ -230,8 +230,10 @@ export function closedBatchText(row: CloudAgentRunQuestion): string | null {
 /**
  * The answers of the run's latest batch that a continuation turn has still to hand the agent: those
  * saved on a batch closed with the run, or those of an answered batch, whole or in part, whose resume
- * turn never ran. A turn that was abandoned handed nothing over. One that completed did, also when it
- * failed, and so did one whose row is gone: turns are pruned only long after they ended.
+ * turn never finished. A turn that was abandoned handed nothing over, also when a runner had claimed it:
+ * a session's state is stored when its turn completes, so the session that continues holds nothing that
+ * turn was given. One that completed did, also when it failed, and so did one whose row is gone: turns
+ * are pruned only long after they ended.
  */
 export async function undeliveredClosedBatch(
   tx: Tx,

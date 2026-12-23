@@ -424,6 +424,17 @@ function SaveInPart({
 }) {
   const settings = useQuery(agentRunSettingsQueryOptions(wsId));
   const { data: me } = useQuery(meQueryOptions);
+  // The buttons replace one another, so the keyboard's place moves with them: to the choice that changes
+  // nothing when the confirmation opens, and back to the button that opened it when it closes.
+  const opener = useRef<HTMLButtonElement>(null);
+  const keep = useRef<HTMLButtonElement>(null);
+  const wasConfirming = useRef(false);
+  const confirmationId = useId();
+  useEffect(() => {
+    if (confirming) keep.current?.focus();
+    else if (wasConfirming.current) opener.current?.focus();
+    wasConfirming.current = confirming;
+  }, [confirming]);
   const role = me?.workspaces.find((workspace) => workspace.id === wsId)?.role;
   if (settings.isPending || !me || role === undefined) return null;
   const user = { id: me.user.id, role };
@@ -438,22 +449,31 @@ function SaveInPart({
     <div className="flex flex-wrap items-center gap-2 text-[13px]">
       {confirming ? (
         <>
-          <span className="text-ink-2">
+          <span id={confirmationId} className="text-ink-2">
             Hand the {plural(answered, 'answered question', 'answered questions')} to the run now?{' '}
             {unanswered === 1
               ? 'The 1 open question leaves this page while the run works and returns when the run asks it again.'
               : `The ${unanswered} open questions leave this page while the run works and return when the run asks them again.`}{' '}
             An answer typed but not saved is not handed over.
           </span>
-          <Button type="button" size="sm" disabled={busy} onClick={onConfirm}>
+          <Button type="button" size="sm" aria-describedby={confirmationId} disabled={busy} onClick={onConfirm}>
             {pending ? 'Handing over…' : 'Hand over the answers'}
           </Button>
-          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => onConfirming(false)}>
+          <Button
+            ref={keep}
+            type="button"
+            size="sm"
+            variant="ghost"
+            aria-describedby={confirmationId}
+            disabled={busy}
+            onClick={() => onConfirming(false)}
+          >
             Keep waiting
           </Button>
         </>
       ) : (
         <Button
+          ref={opener}
           type="button"
           size="sm"
           variant="outline"

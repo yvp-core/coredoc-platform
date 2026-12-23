@@ -1128,8 +1128,13 @@ describe('agent runs routes', () => {
           expect(card).toHaveTextContent(
             'Hand the 5 answered questions to the run now? The 3 open questions leave this page while the run works and return when the run asks them again. An answer typed but not saved is not handed over.',
           );
-          fireEvent.click(within(card).getByRole('button', { name: 'Keep waiting' }));
+          // The keyboard's place moves with the buttons: to the choice that changes nothing, then back to the opener.
+          const keep = within(card).getByRole('button', { name: 'Keep waiting' });
+          expect(keep).toHaveFocus();
+          expect(keep).toHaveAccessibleDescription(/^Hand the 5 answered questions to the run now\?/);
+          fireEvent.click(keep);
           expect(card).not.toHaveTextContent('Hand the 5 answered questions');
+          expect(within(card).getByRole('button', { name: SAVE })).toHaveFocus();
           expect(posts).toEqual([]);
 
           fireEvent.click(within(card).getByRole('button', { name: SAVE }));
