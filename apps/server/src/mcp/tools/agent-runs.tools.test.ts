@@ -96,9 +96,12 @@ describe('agent run tools', () => {
     const args = { workflow: 'review', input: { link: 'https://example.com/doc' }, scopeAcceptancePolicy: 'automatic' };
     const result = await subject.agentRunStart(args, {} as never, session());
     expect(result).not.toHaveProperty('isError');
-    const [name, , actor, body] = calls.at(-1)!;
-    expect([name, body]).toEqual(['start', { workflow: 'review', input: { link: 'https://example.com/doc' } }]);
-    expect(actor).toMatchObject({ id: expect.any(String) });
+    expect(calls.at(-1)).toEqual([
+      'start',
+      WS,
+      { id: 'user-1', role: 'member' },
+      { workflow: 'review', input: { link: 'https://example.com/doc' } },
+    ]);
   });
 
   it('saves an answer past the fourth question of a batch', async () => {
