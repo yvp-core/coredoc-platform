@@ -173,6 +173,9 @@ export class SessionEvents {
     if (path) return clip(this.relativePath(path), MAX_TOOL_TARGET_CHARS);
     const command = str(input.command);
     if (command) return summarize(firstLine(command), MAX_TOOL_TARGET_CHARS);
+    // Which subagent a call went to is what tells a specialist from the general one.
+    const subagent = str(input.subagent_type);
+    if (subagent) return summarize(`${subagent}: ${str(input.description) ?? ''}`, MAX_TOOL_TARGET_CHARS);
     const named =
       str(input.pattern) ?? str(input.url) ?? str(input.query) ?? str(input.description) ?? str(input.skill);
     if (named && !mcpName(call.name)) return summarize(named, MAX_TOOL_TARGET_CHARS);
