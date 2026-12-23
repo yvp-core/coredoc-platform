@@ -1,4 +1,5 @@
 import { ForbiddenException, HttpException, Injectable } from '@nestjs/common';
+import { MAX_QUESTIONS_PER_BATCH } from '@coredoc/core/agent-runner';
 import { toolAnnotations } from '@coredoc/mcp';
 import { Tool } from '@rekog/mcp-nest';
 import type { Context } from '@rekog/mcp-nest';
@@ -49,7 +50,12 @@ const AnswerSchema = AnswerQuestionSchema.extend({
 const AnswerOneSchema = SaveAnswerSchema.extend({
   runId: RUN_ID,
   requestId: z.uuid().describe('The open question’s requestId, from agent_run_get'),
-  index: z.number().int().min(0).max(3).describe('The position of the question in the record, from 0'),
+  index: z
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_QUESTIONS_PER_BATCH - 1)
+    .describe('The position of the question in the record, from 0'),
   final: z.boolean().describe('True when this answer fills the record’s last unanswered question'),
 });
 const SPEC_VERSION = z.number().int().min(1).describe('The proposal’s version, from latestSpec in agent_run_get');
@@ -84,7 +90,7 @@ export class AgentRunsTools {
     name: 'agent_run_list',
     annotations: toolAnnotations('agent_run_list'),
     description:
-      'List the workspace’s agent runs, newest first: id, workflow, issue, status, phase and owner. The list is every run of the workspace, other people’s too: with `mine`, only the runs the user owns. With `waiting`, only the runs waiting at a gate the user may respond to, each marked `yours` when the user owns it.',
+      'List the workspace’s agent runs, newest first: id, workflow, issue, status, phase and owner. The list is every run of the workspace, other people’s too: with `mine`, only the runs the user owns. With `waiting`, only the runs waiting at a gate the user may respond to, each marked `yours` when the user owns it; `truncated` says the workspace has more runs at a gate than were looked at, so older ones may be missing.',
     parameters: ListSchema,
   })
   agentRunList(args: unknown, _context: Context, request: Request) {

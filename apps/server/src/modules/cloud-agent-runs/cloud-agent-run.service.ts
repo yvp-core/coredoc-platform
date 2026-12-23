@@ -317,6 +317,8 @@ export class CloudAgentRunService {
     return {
       runs: page.map((run) => ({ ...this.project(run, owners), yours: run.runOwnerId === actor.id })),
       nextOffset: waiting.length > offset + limit ? offset + limit : null,
+      // The scan stopped at its cap: older runs at a gate were not looked at.
+      truncated: atGate.length === WAITING_SCAN,
     };
   }
 

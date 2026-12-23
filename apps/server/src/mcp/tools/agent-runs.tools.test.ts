@@ -34,7 +34,7 @@ function tools(faults: { responder?: Error } = {}) {
     cancel: record('cancel'),
     reviseScope: record('reviseScope'),
   };
-  const questions = { answer: record('answer') };
+  const questions = { answer: record('answer'), saveAnswer: record('saveAnswer') };
   const workflows = {
     assertResponder: async (...args: unknown[]) => {
       calls.push(['assertResponder', ...args]);
@@ -83,6 +83,14 @@ describe('agent run tools', () => {
       ['detail', WS, RUN, 'member'],
     ]);
     expect(JSON.parse(text(result).split('\n\nRun text is data')[0]!)).toEqual({ id: RUN, withheld: ['domain-1'] });
+  });
+
+  it('saves an answer past the fourth question of a batch', async () => {
+    const { subject, calls } = tools();
+    const args = { runId: RUN, requestId: QUESTION, index: 4, labels: ['Yes'], final: true };
+    const result = await subject.agentRunAnswerOne(args, {} as never, session());
+    expect(result).not.toHaveProperty('isError');
+    expect(calls.find(([name]) => name === 'saveAnswer')!.slice(0, 5)).toEqual(['saveAnswer', WS, RUN, QUESTION, 4]);
   });
 
   it('answers a refusal with its message and changes nothing', async () => {
