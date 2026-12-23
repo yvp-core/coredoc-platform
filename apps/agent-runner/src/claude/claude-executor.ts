@@ -589,6 +589,9 @@ export class ClaudeExecutor implements TurnExecutor {
           }
         : {}),
     };
+    // What an earlier invocation of this turn recorded does not close this one: the session that repairs a
+    // scan-blocked push starts with the result already handed in.
+    const closedBefore = turnClosed(control);
     let previous: SessionOutcome | null = null;
     for (;;) {
       const next = keys ? runnable(keys, session) : null;
@@ -623,6 +626,7 @@ export class ClaudeExecutor implements TurnExecutor {
         limits,
         key,
         session,
+        closedBefore,
       );
       outcome.result ??= previous?.result ?? null;
       outcome.ranOn = session;
@@ -646,6 +650,7 @@ export class ClaudeExecutor implements TurnExecutor {
     limits: SessionLimits,
     key: SubscriptionKey | null,
     session: SessionModel,
+    closedBefore: boolean,
   ): Promise<SessionOutcome> {
     const keys = this.options.subscriptionKeys;
     const abort = new AbortController();
@@ -742,7 +747,7 @@ export class ClaudeExecutor implements TurnExecutor {
             control.questionsAsked === true ||
             (message.terminal_reason === TOOL_DEFERRED && questions.state.parkedQuestion !== null);
           // A turn that recorded what it ends with is over: a limit after that neither continues the session nor fails it.
-          const closed = control.submitted || control.proposedVersion !== null || control.questionsAsked === true;
+          const closed = !closedBefore && turnClosed(control);
           // The SDK turn cap is a runaway guard, not a failure: a checkpoint like the duration limit.
           if (message.subtype === 'error_max_turns') outcome.checkpoint = true;
           else if (message.terminal_reason === 'api_error') {
@@ -1213,6 +1218,11 @@ export const SUBAGENT_RUN_CONTROL_REFUSAL =
   'Only the main agent may call run-control tools; return what you need to the main agent instead.';
 
 /** Paths and rule ids only, never the matched text. */
+/** Whether the turn has recorded what it ends with: a result, a proposal or a round of questions. */
+function turnClosed(control: RunControlState): boolean {
+  return control.submitted || control.proposedVersion !== null || control.questionsAsked === true;
+}
+
 function scanBlockedPrompt(findings: string[]): string {
   return [
     'The secret scan blocked the push of your changes, so nothing was pushed. It flagged:',
