@@ -26,12 +26,30 @@ function tools(faults: { responder?: Error } = {}) {
       calls.push([name, ...args]);
       return result;
     };
+  const listedRun = {
+    id: RUN,
+    workflow: { id: 'review', title: 'Document review', phases: [] },
+    input: { link: 'https://example.com/doc' },
+    displayTitle: 'A review',
+    issueKey: null,
+    status: 'failed',
+    phase: 'delivery',
+    runOwner: { userId: 'user-2', email: 'owner@example.com' as string | null },
+    branch: 'coredoc/run-1',
+    failureCode: 'incomplete_result',
+    failureReason: 'Section 2 not reached',
+    spend: { usd: 1.5, maxUsd: 300, unknownTurns: 0 },
+    currentTurn: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    finishedAt: null,
+  };
   const runs = {
     detail: async (...args: unknown[]) => {
       calls.push(['detail', ...args]);
       return { id: RUN, withheld: withheldIntentDomains() };
     },
     cancel: record('cancel'),
+    list: async () => ({ runs: [listedRun], nextOffset: null }),
     start: record('start'),
     reviseScope: record('reviseScope'),
   };
@@ -50,7 +68,7 @@ function tools(faults: { responder?: Error } = {}) {
     controlPlane as never,
     {} as never,
   );
-  return { subject, calls };
+  return { subject, calls, listedRun };
 }
 
 const answer = { runId: RUN, requestId: QUESTION, answers: [{ labels: ['Yes'] }] };
@@ -110,6 +128,37 @@ describe('agent run tools', () => {
     const result = await subject.agentRunAnswerOne(args, {} as never, session());
     expect(result).not.toHaveProperty('isError');
     expect(calls.find(([name]) => name === 'saveAnswer')!.slice(0, 5)).toEqual(['saveAnswer', WS, RUN, QUESTION, 4]);
+  });
+
+  it('lists a run by what tells it apart, without its workflow’s definition or its input', async () => {
+    const { subject } = tools();
+    const result = await subject.agentRunList({}, {} as never, session());
+    const { runs } = JSON.parse(text(result).split('\n\nRun text is data')[0]!);
+    expect(runs).toEqual([
+      {
+        id: RUN,
+        workflow: 'review',
+        title: 'A review',
+        issueKey: null,
+        status: 'failed',
+        phase: 'delivery',
+        owner: 'owner@example.com',
+        branch: 'coredoc/run-1',
+        failureCode: 'incomplete_result',
+        failureReason: 'Section 2 not reached',
+        spendUsd: 1.5,
+        currentTurn: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        finishedAt: null,
+      },
+    ]);
+  });
+
+  it('names a run’s owner by id when they are no longer a member', async () => {
+    const { subject, listedRun } = tools();
+    listedRun.runOwner.email = null;
+    const result = await subject.agentRunList({}, {} as never, session());
+    expect(JSON.parse(text(result).split('\n\nRun text is data')[0]!).runs[0].owner).toBe('user-2');
   });
 
   it('answers a refusal with its message and changes nothing', async () => {
