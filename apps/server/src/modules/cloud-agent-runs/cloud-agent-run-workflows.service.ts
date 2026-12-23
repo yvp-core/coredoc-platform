@@ -19,7 +19,8 @@ const ADMIN_ROLES = new Set(['admin', 'owner']);
  * Who may act on a workflow's runs: a minimum role, exactly the named members, or the product
  * members (admins and the owner too). `workflowAccess` holds who may start, re-run or continue;
  * `workflowResponders` who of the team may answer questions, assign a consultant to a run, hand one
- * question to them, and accept or send back proposals.
+ * question to them, and accept or send back proposals. Handing a run the answers saved so far on a
+ * round of questions takes both (`assertMayHandOver`).
  *
  * `workflowResponders` does not reach a consultant: a responder assigns a consultant to one run and
  * hands them one question, and that is the whole of what they may answer.
@@ -186,6 +187,30 @@ export class CloudAgentRunWorkflows {
       select: { workflowResponders: true },
     });
     return (workflowId) => allowed(accessOf(settings?.workflowResponders, workflowId), actor);
+  }
+
+  /**
+   * Handing a run the answers saved so far on a round of questions: it closes the round, which is a
+   * responder's act, and sets the run going again, as a continuation does, so both rules must admit
+   * the actor. A run that does not exist passes to its 404.
+   */
+  async assertMayHandOver(workspaceId: string, runId: string, actor: WorkflowActor): Promise<void> {
+    const [run, settings] = await Promise.all([
+      this.prisma.cloudAgentRun.findFirst({ where: { id: runId, workspaceId }, select: { workflow: true } }),
+      this.prisma.agentRunSettings.findUnique({
+        where: { workspaceId },
+        select: { workflowAccess: true, workflowResponders: true },
+      }),
+    ]);
+    if (!run) return;
+    const rules = [settings?.workflowAccess, settings?.workflowResponders];
+    if (!rules.every((rule) => allowed(accessOf(rule, run.workflow), actor))) {
+      throw cloudAgentRunError(
+        CloudAgentRunErrorCode.WorkflowNotAllowed,
+        `Your workspace access does not allow handing a run of workflow "${run.workflow}" its saved answers: that takes both the access to start the workflow and the access to answer its questions`,
+        HttpStatus.FORBIDDEN,
+      );
+    }
   }
 
   /** Answering a run's questions and accepting or sending back its proposals; a run that does not exist passes to its 404. */

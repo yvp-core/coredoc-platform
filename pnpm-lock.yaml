@@ -68,8 +68,8 @@ importers:
         specifier: ^0.3.337
         version: 0.3.337(@anthropic-ai/sdk@0.93.0(zod@4.3.5))(@modelcontextprotocol/sdk@1.32.1(@cfworker/json-schema@4.1.1)(zod@4.3.5))(zod@4.3.5)
       '@ladybugdb/core':
-        specifier: 0.19.1
-        version: 0.19.1
+        specifier: 0.20.4
+        version: 0.20.4
       '@libsql/client':
         specifier: ^0.14.0
         version: 0.14.0
@@ -581,8 +581,8 @@ importers:
         specifier: workspace:*
         version: link:../core
       '@ladybugdb/core':
-        specifier: 0.19.1
-        version: 0.19.1
+        specifier: 0.20.4
+        version: 0.20.4
       '@libsql/client':
         specifier: ^0.14.0
         version: 0.14.0
@@ -2041,33 +2041,33 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@ladybugdb/core-darwin-arm64@0.19.1':
-    resolution: {integrity: sha512-VGQs1NThAygMsoOlxud05pqKA9xfUptl55iYkwvW45As5MSI7+M86WN0Pp0VdPEfw8vNQJehrlHR5LvVAuWc2Q==}
+  '@ladybugdb/core-darwin-arm64@0.20.4':
+    resolution: {integrity: sha512-dFQC85hYo5PdDzU0tM2UNi/XWbgBeoguXtEFJvdGLHRHfT7VbW7FzhSXw2F5dgxqNsPJZUOB+si+U8GOxzbntQ==}
     cpu: [arm64]
     os: [darwin]
 
-  '@ladybugdb/core-darwin-x64@0.19.1':
-    resolution: {integrity: sha512-CGfM6ostxDS5jztxwjkXXtxrjMDgsFMRoyr5HZDCFw1+iXC1rIzmK/Y7RIw+KbQ49aPzSmkhBC447mFviBJxoA==}
+  '@ladybugdb/core-darwin-x64@0.20.4':
+    resolution: {integrity: sha512-p9bSfD7Kr/8vDjkUDa2q2nmuP/ru1St4buzU03QsjSSFrzRPDmGwgTdWTG5KlhqEdy5p7rkSLm1qkOVj7Ui/+w==}
     cpu: [x64]
     os: [darwin]
 
-  '@ladybugdb/core-linux-arm64@0.19.1':
-    resolution: {integrity: sha512-BZUQwlkvNXENc5GVyXdfRF0Dv9JX8XMlcdMMiB5GKrEhTCpajQ3D58woHPVvn0JEjw7Ms3tHo6kXUAMZKYXIVg==}
+  '@ladybugdb/core-linux-arm64@0.20.4':
+    resolution: {integrity: sha512-TfSavLHPgW9XgDbpvzzj7WgX/haMwx/gVt90BdIGPFUI7GeJmtdOZeRzlNo5SQvU/OYzKjVGQ8orKmYX2eMyJQ==}
     cpu: [arm64]
     os: [linux]
 
-  '@ladybugdb/core-linux-x64@0.19.1':
-    resolution: {integrity: sha512-LDx+E1UHlmNXSb3F9QmvdBgZGfB3wI/DcrHzfOwXgT3BP8C4ScB2tZdpiYQiuPp8MiSZ9kuuGqos8A4tQKQu8Q==}
+  '@ladybugdb/core-linux-x64@0.20.4':
+    resolution: {integrity: sha512-xfCyzIJuGz2dQqWXiw1otKILhbiJT2AZqYxv5dFW4HexSvnWUnu9wildWm7p8Lrw+7lA604XnC3zs2TKZBQ3/A==}
     cpu: [x64]
     os: [linux]
 
-  '@ladybugdb/core-win32-x64@0.19.1':
-    resolution: {integrity: sha512-2spst1g+Z050Fz/5z7Pc6Fuc5dVXLzekOuWW4lP+mEGCL3tkv3QWYxk37DiFy+O9fDFxiWK2f3aauab58/f9kQ==}
+  '@ladybugdb/core-win32-x64@0.20.4':
+    resolution: {integrity: sha512-6mxm/G5TKC4wq9SQ92w1oCmQDQSh2JG+7oV6mykm3+d1Tx5bg6wz2zSOSjxZC+BpBKTskvaUBtlbrUihnz2K4g==}
     cpu: [x64]
     os: [win32]
 
-  '@ladybugdb/core@0.19.1':
-    resolution: {integrity: sha512-8W2g6xUi4jm96fs4EayyMcsvEEtIb8vboZhw9/YG98881cIcmZjmqAN91XGUp4vb8NqoFr3Wp7wcu3dqJk0b7w==}
+  '@ladybugdb/core@0.20.4':
+    resolution: {integrity: sha512-4FZNrQHATBE6+9qbTPQBq0KLcY4QZgePjGZBgss+E4pchqav46lLd0iqeoDM0P3KBJtu9MTIgZXCvE80/mjwTg==}
 
   '@libsql/client@0.14.0':
     resolution: {integrity: sha512-/9HEKfn6fwXB5aTEEoMeFh4CtG0ZzbncBb1e++OCdVpgKZ/xyMsIVYXm0w7Pv4RUel803vE6LwniB3PqD72R0Q==}
@@ -10163,32 +10163,32 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.5.5
 
-  '@ladybugdb/core-darwin-arm64@0.19.1':
+  '@ladybugdb/core-darwin-arm64@0.20.4':
     optional: true
 
-  '@ladybugdb/core-darwin-x64@0.19.1':
+  '@ladybugdb/core-darwin-x64@0.20.4':
     optional: true
 
-  '@ladybugdb/core-linux-arm64@0.19.1':
+  '@ladybugdb/core-linux-arm64@0.20.4':
     optional: true
 
-  '@ladybugdb/core-linux-x64@0.19.1':
+  '@ladybugdb/core-linux-x64@0.20.4':
     optional: true
 
-  '@ladybugdb/core-win32-x64@0.19.1':
+  '@ladybugdb/core-win32-x64@0.20.4':
     optional: true
 
-  '@ladybugdb/core@0.19.1':
+  '@ladybugdb/core@0.20.4':
     dependencies:
       apache-arrow: 21.2.0
       cmake-js: 8.0.0
       node-addon-api: 6.1.0
     optionalDependencies:
-      '@ladybugdb/core-darwin-arm64': 0.19.1
-      '@ladybugdb/core-darwin-x64': 0.19.1
-      '@ladybugdb/core-linux-arm64': 0.19.1
-      '@ladybugdb/core-linux-x64': 0.19.1
-      '@ladybugdb/core-win32-x64': 0.19.1
+      '@ladybugdb/core-darwin-arm64': 0.20.4
+      '@ladybugdb/core-darwin-x64': 0.20.4
+      '@ladybugdb/core-linux-arm64': 0.20.4
+      '@ladybugdb/core-linux-x64': 0.20.4
+      '@ladybugdb/core-win32-x64': 0.20.4
     transitivePeerDependencies:
       - supports-color
 

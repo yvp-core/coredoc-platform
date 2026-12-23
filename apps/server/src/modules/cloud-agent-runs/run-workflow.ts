@@ -92,15 +92,15 @@ export function isGatedPhase(run: RunWorkflow, phase: string): boolean {
   return workflowOf(run).phases.find((candidate) => candidate.id === phase)?.gate === PhaseGate.Acceptance;
 }
 
+/** False for a last phase a person accepts: its accepted proposal ends the run, and it is a gated phase throughout. */
 export function isFinalPhase(run: RunWorkflow, phase: string): boolean {
-  return finalPhase(workflowOf(run)) === phase;
+  return finalPhase(workflowOf(run)) === phase && !isGatedPhase(run, phase);
 }
 
-export function phaseAfter(run: RunWorkflow, phase: string): string {
-  const { id, phases } = workflowOf(run);
-  const next = phases[phases.findIndex((candidate) => candidate.id === phase) + 1];
-  if (!next) throw new Error(`Phase ${phase} has no successor in workflow ${id}`);
-  return next.id;
+/** Null after the last phase. */
+export function phaseAfter(run: RunWorkflow, phase: string): string | null {
+  const { phases } = workflowOf(run);
+  return phases[phases.findIndex((candidate) => candidate.id === phase) + 1]?.id ?? null;
 }
 
 export function usesRepositories(run: RunWorkflow): boolean {

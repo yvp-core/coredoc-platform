@@ -4,7 +4,12 @@
  * model's own limit is set aside for that model only.
  */
 import type { SDKRateLimitInfo } from '@anthropic-ai/claude-agent-sdk';
-import { MAX_MODEL_WINDOWS, MAX_SUBSCRIPTION_KEYS, type SubscriptionKeyStatus } from '@coredoc/core/agent-runner';
+import {
+  MAX_MODEL_WINDOWS,
+  MAX_SUBSCRIPTION_KEYS,
+  modelFamily,
+  type SubscriptionKeyStatus,
+} from '@coredoc/core/agent-runner';
 
 export interface SubscriptionKey {
   label: string;
@@ -34,9 +39,15 @@ const LIMIT_NAME = /you've (?:hit|reached) your ([\w-]+) limit/i;
 const titled = (name: string) => name.charAt(0).toUpperCase() + name.slice(1).toLowerCase();
 
 /** `claude-fable-5-2` is counted in the window Claude calls `Fable`. */
-function modelFamily(model: string | null | undefined): string | null {
-  const family = model?.match(/^claude-([a-z]+)/)?.[1];
+function windowOf(model: string | null | undefined): string | null {
+  const family = modelFamily(model);
   return family ? titled(family) : null;
+}
+
+/** True when the refusal is about the window of `model` itself, not about the plan's or another model's. */
+export function limitNames(refusal: string, model: string | null | undefined): boolean {
+  const name = refusal.match(LIMIT_NAME)?.[1];
+  return name !== undefined && titled(name) === windowOf(model);
 }
 
 /** The windows the settings show, out of the SDK's `/usage` answer; null when the credential has no plan limits. */
@@ -126,7 +137,7 @@ export class SubscriptionKeys {
 
   private blockedUntil(label: string, model: string | null | undefined): number | null {
     const state = this.states.get(label)!;
-    const family = modelFamily(model);
+    const family = windowOf(model);
     const own = family ? state.models.get(family) : undefined;
     const until = Math.max(
       state.exhaustedUntil ?? 0,
@@ -143,8 +154,8 @@ export class SubscriptionKeys {
     const state = this.states.get(label);
     if (!state) return;
     const name = refusal.match(LIMIT_NAME)?.[1]?.toLowerCase();
-    const family = modelFamily(model);
-    if (name && family && titled(name) === family) {
+    const family = windowOf(model);
+    if (family && limitNames(refusal, model)) {
       // The session's own model is full, and only it: the key is not set aside. Any other name sets
       // the whole key aside, so a refusal this does not understand cannot be retried on the same key.
       const known = Date.parse(state.models.get(family)?.resetsAt ?? '');
@@ -180,8 +191,10 @@ export class SubscriptionKeys {
    * window the session counts against, each with its figure, where the event itself names one window
    * and gives a figure only past a warning threshold. `model` is the session's: the window of a
    * model with its own limit (Fable) comes as `seven_day_overage_included`, with no model named.
+   * `onFallback`: the session is on its phase's fallback, where a helper may still name the phase's
+   * model. A full window with no model named may then be that model's, so it is not recorded.
    */
-  recordRateLimit(label: string, info: SDKRateLimitInfo, model?: string | null): void {
+  recordRateLimit(label: string, info: SDKRateLimitInfo, model?: string | null, onFallback = false): void {
     type Source = Pick<SDKRateLimitInfo, 'status' | 'utilization' | 'resetsAt'>;
     const all = (info as { unifiedWindows?: Record<string, Source> }).unifiedWindows;
     const sources = all ?? (info.rateLimitType ? { [info.rateLimitType]: info } : {});
@@ -202,8 +215,8 @@ export class SubscriptionKeys {
           ? 'Opus'
           : type === 'seven_day_sonnet'
             ? 'Sonnet'
-            : type === 'seven_day_overage_included'
-              ? modelFamily(model)
+            : type === 'seven_day_overage_included' && !(onFallback && (window.utilization ?? 0) >= 100)
+              ? windowOf(model)
               : null;
       if (type === 'five_hour') usage.fiveHour = window;
       else if (type === 'seven_day') usage.sevenDay = window;

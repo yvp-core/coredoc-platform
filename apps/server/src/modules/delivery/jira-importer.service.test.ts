@@ -635,7 +635,7 @@ describe('JiraImporterService backfill ingest window', () => {
       const match = jql.match(/updated >= "([^"]+)"/);
       expect(match).not.toBeNull();
       expect(parseJqlUtc(match[1])).toBe(new Date('2026-07-05T00:00:00.000Z').getTime() - 13 * 3_600_000);
-      expect(jql).toContain('project in (PROD)');
+      expect(jql).toContain('project in ("PROD")');
     } finally {
       vi.useRealTimers();
     }
@@ -720,7 +720,7 @@ describe('JiraImporterService C3 preserved fetch, bootstrap, actor, and guard be
     const match = jql.match(/updated >= "([^"]+)"/);
     expect(match).not.toBeNull();
     expect(parseJqlUtc(match[1])).toBe(new Date(cursor).getTime() - 13 * 3_600_000);
-    expect(jql).toContain('project in (PROD, ABC123)');
+    expect(jql).toContain('project in ("PROD", "ABC123")');
     expect(jql).not.toContain('BAD-KEY');
     expect(jql).toMatch(/ORDER BY updated ASC$/);
     expect(fields).not.toContain('customfield_10010');

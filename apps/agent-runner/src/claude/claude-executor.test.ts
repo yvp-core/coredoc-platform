@@ -23,6 +23,7 @@ import { bareRemote, pushAsPerson } from '../implement.test-support.js';
 import { RunnerApiClient } from '../runner-api.js';
 import { Runner } from '../runner.js';
 import { ClaudeExecutor, type QueryFn } from './claude-executor.js';
+import { TURN_OVER_AFTER_QUESTIONS } from './run-control.js';
 import { SubscriptionKeys } from './subscription-keys.js';
 
 const PLUGIN = '/opt/coredoc-workflows';
@@ -58,17 +59,19 @@ interface AskRecord {
   answers?: Record<string, string>;
 }
 
+type ControlCalls = Array<{ name: string; arguments: Record<string, unknown> }>;
+
 interface SessionScript {
   reportSessionId?: string;
   plugins?: Array<{ name: string; path: string }>;
   initSkills?: string[];
   /** Skills the agent invokes before proposing, through the PreToolUse hook as Claude Code does. */
   skills?: string[];
-  /** `read_repo` calls before proposing; each answer lands in the record's `reads`. */
-  readRepo?: Array<{ key: string; branch?: string }>;
+  /** `read_repo` calls (or `list_branches`, when `tool` says so) before proposing; each answer lands in the record's `reads`. */
+  readRepo?: Array<{ key: string; branch?: string; contains?: string; tool?: 'list_branches' }>;
   pluginErrors?: Array<{ plugin: string; type: string; message: string }>;
   /** Run-control calls before the proposals; each answer lands in the record's `control`. */
-  control?: Array<{ name: string; arguments: Record<string, unknown> }>;
+  control?: ControlCalls | ((cwd: string) => ControlCalls);
   propose?: ProposeScopeRequest[];
   /** Lists the run-control tools the session is offered into the record's `tools`. */
   listTools?: boolean;
@@ -207,8 +210,8 @@ function fakeQuery(
         await server.instance.connect(serverTransport);
         const client = new Client({ name: 'fake-claude-code-reads', version: '0' });
         await client.connect(clientTransport);
-        for (const call of script.readRepo) {
-          const answer = await client.callTool({ name: 'read_repo', arguments: call });
+        for (const { tool = 'read_repo', ...call } of script.readRepo) {
+          const answer = await client.callTool({ name: tool, arguments: call });
           const content = answer.content as Array<{ text: string }>;
           const text = content.map((part) => part.text).join('\n');
           record.reads.push({ isError: Boolean(answer.isError), text });
@@ -232,13 +235,14 @@ function fakeQuery(
         record.subagentDenials.push(await subagentToolCall(options, tool, sessionId));
       }
 
-      if (script.control?.length) {
+      const controlCalls = typeof script.control === 'function' ? script.control(options.cwd!) : script.control;
+      if (controlCalls?.length) {
         const server = options.mcpServers!.agent_run as { instance: { connect(transport: unknown): Promise<void> } };
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
         await server.instance.connect(serverTransport);
         const client = new Client({ name: 'fake-claude-code-control', version: '0' });
         await client.connect(clientTransport);
-        for (const call of script.control) {
+        for (const call of controlCalls) {
           const answer = await client.callTool(call);
           const content = answer.content as Array<{ text: string }>;
           record.control.push({ isError: Boolean(answer.isError), text: content.map((part) => part.text).join('\n') });
@@ -514,13 +518,15 @@ describe('Claude executor in the runner loop', () => {
         'Read',
         'mcp__agent_run__fetch_drive_file',
         'mcp__agent_run__store_drive_file',
+        'mcp__agent_run__ask_questions',
       ],
       propose: [proposal],
     });
     await expect(done).resolves.toBe('completed');
-    const [propose, read, ordinary, fetch, store] = seen[0]!.subagentDenials;
+    const [propose, read, ordinary, fetch, store, ask] = seen[0]!.subagentDenials;
     expect(propose).toMatch(/Only the main agent may call run-control tools/);
     expect(read).toMatch(/Only the main agent/);
+    expect(ask).toMatch(/Only the main agent/);
     expect(ordinary).toBeUndefined();
     // File transfers neither end nor redirect the turn.
     expect([fetch, store]).toEqual([undefined, undefined]);
@@ -581,6 +587,26 @@ describe('Claude executor in the runner loop', () => {
       expect(seen[0]!.options.systemPrompt).toMatchObject({ append: expect.stringContaining('acme-agent-run:scope') });
       expect(seen[0]!.prompt).toMatch(/^1\. Write the specification to \S+spec\.md\.$/m);
       expect(seen[0]!.prompt).not.toMatch(/coredoc-workflows|get_intent_context|interview/);
+    });
+
+    it('with a development Coredoc server, reads the graph and intent there and keeps Jira on the turn token', async () => {
+      const { done, seen } = runTurn(
+        assignment(),
+        { ...acmeInit, skills: ['acme-agent-run:scope'], propose: [proposal] },
+        { manifest: acmeManifest, coredocMcp: { url: 'https://coredoc.example.com/mcp', token: 'cdt_read_only' } },
+      );
+      await expect(done).resolves.toBe('completed');
+      const servers = seen[0]!.options.mcpServers!;
+      expect(servers.coredoc).toEqual({
+        type: 'http',
+        url: 'https://coredoc.example.com/mcp',
+        headers: { Authorization: 'Bearer cdt_read_only' },
+        timeout: 120_000,
+      });
+      expect(servers.jira).toMatchObject({
+        url: `${api.baseUrl}/api/v1/workspaces/${WORKSPACE}/mcp?toolset=agent-jira`,
+        headers: { Authorization: 'Bearer cdt_turn_token' },
+      });
     });
 
     it.each([
@@ -1296,11 +1322,12 @@ describe('Claude executor in the runner loop', () => {
       await rm(root, { recursive: true, force: true });
     });
 
-    const scanTurn = (maxReads = 5) =>
+    const scanTurn = (maxReads = 5, siblings: Array<{ issueKey: string; branch: string }> = []) =>
       assignment({
         branchScan: {
           epicKey: 'PROJ-1',
           maxReads,
+          siblings,
           repositories: [
             { key: 'orders-api', cloneUrl: `file://${orders}` },
             { key: 'billing-api', cloneUrl: `file://${billing}` },
@@ -1320,6 +1347,18 @@ describe('Claude executor in the runner loop', () => {
       expect(prompt).not.toContain('feat/PROJ-12-other-epic');
       expect(prompt).not.toContain('feat/SUBPROJ-1-x');
       expect(prompt).toMatch(/could not be checked: broken-api/);
+    });
+
+    it('offers the run branch of another story of the epic in the repositories that have it', async () => {
+      await pushAsPerson(orders, 'coredoc/PROJ-2', 'src/story.ts', 'export {};\n');
+      const turn = scanTurn(5, [
+        { issueKey: 'PROJ-2', branch: 'coredoc/PROJ-2' },
+        { issueKey: 'PROJ-3', branch: 'coredoc/PROJ-3' },
+      ]);
+      const { done, seen } = runTurn(turn, { propose: [proposal] });
+      await expect(done).resolves.toBe('completed');
+      expect(seen[0]!.prompt).toContain('- PROJ-2: coredoc/PROJ-2 (orders-api)');
+      expect(seen[0]!.prompt).not.toContain('coredoc/PROJ-3');
     });
 
     it('refuses a proposal that leaves out a candidate repository, and accepts one that drops it with a reason', async () => {
@@ -1389,7 +1428,32 @@ describe('Claude executor in the runner loop', () => {
       ]);
       expect(unknown!.text).toContain('nope-api');
       expect(missing!.text).toContain('missing');
-      expect(overCap!.text).toMatch(/at most 1/);
+      expect(cloned!.text).toContain('may read 0 more repositories');
+      expect(missing!.text).toContain('list_branches');
+      expect(overCap!.text).toMatch(/at most 1 repositories and has read orders-api/);
+    });
+
+    it("list_branches names a repository's branches without cloning it or using up a read", async () => {
+      const { done, seen } = runTurn(scanTurn(1), {
+        readRepo: [
+          { tool: 'list_branches', key: 'orders-api', contains: 'proj-1' },
+          { tool: 'list_branches', key: 'billing-api' },
+          { tool: 'list_branches', key: 'nope-api' },
+          { key: 'orders-api' },
+        ],
+        propose: [proposal],
+      });
+      await expect(done).resolves.toBe('completed');
+      const [filtered, all, unknown, read] = seen[0]!.reads;
+      expect(filtered!.text.split('\n').slice(1)).toEqual([
+        '- feat/PROJ-1-exports',
+        '- feat/PROJ-12-other-epic',
+        '- feat/SUBPROJ-1-x',
+      ]);
+      expect(all!.text).toMatch(/^billing-api: default branch \S+; 2 branches\.\n/);
+      expect(all!.text).toContain('- feature/other');
+      expect(unknown).toMatchObject({ isError: true, text: expect.stringContaining('nope-api') });
+      expect(read!.isError).toBe(false);
     });
   });
 
@@ -1609,8 +1673,11 @@ describe('Claude executor in the runner loop', () => {
 
     describe('subscription keys on a development runner', () => {
       const resetsAt = Math.floor(Date.now() / 1000) + 3600;
-      /** A key at its plan limit: the session starts its transcript, the stream reports the rejected window, then the request fails. */
-      const atLimit = ({ prompt, options }: Parameters<QueryFn>[0]) =>
+      /** A key at a limit, its plan's by default: the session starts its transcript, the stream reports the rejected window, then the request fails. */
+      const atLimit = (
+        { prompt, options }: Parameters<QueryFn>[0],
+        limit = { window: 'five_hour', text: "You've hit your session limit · resets 3pm", resetsAt },
+      ) =>
         (async function* () {
           const sessionId = options.sessionId ?? options.resume!;
           const project = join(options.env!.CLAUDE_CONFIG_DIR!, 'projects', 'work');
@@ -1618,13 +1685,15 @@ describe('Claude executor in the runner loop', () => {
           await writeFile(join(project, `${sessionId}.jsonl`), `{"prompt":${JSON.stringify(prompt)}}\n`);
           yield {
             type: 'rate_limit_event',
-            rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', utilization: 1, resetsAt },
+            rate_limit_info: {
+              status: 'rejected',
+              rateLimitType: limit.window,
+              utilization: 1,
+              resetsAt: limit.resetsAt,
+            },
             session_id: sessionId,
           } as unknown as SDKMessage;
-          yield* apiFailure(
-            { error: 'rate_limit', status: 429, text: "You've hit your session limit · resets 3pm" },
-            sessionId,
-          );
+          yield* apiFailure({ error: 'rate_limit', status: 429, text: limit.text }, sessionId);
         })();
       const runWithKeys = (keys: SubscriptionKeys) => {
         const sessions: Array<{ token: string; prompt: string; sessionId?: string; resume?: string }> = [];
@@ -1683,6 +1752,433 @@ describe('Claude executor in the runner loop', () => {
             code: RunFailureCode.AgentError,
             reason: `Every subscription key is at its usage limit; the first resets at ${new Date(resetsAt * 1000).toISOString()}.`,
           },
+        });
+      });
+
+      it('a limit after a recorded proposal ends the turn with it: the session is not continued under the next key', async () => {
+        const keys = new SubscriptionKeys([
+          { label: 'a', token: 'tok-a' },
+          { label: 'b', token: 'tok-b' },
+        ]);
+        const refusedAtTheEnd = fakeQuery(
+          {
+            propose: [proposal],
+            apiError: { error: 'rate_limit', status: 429, text: "You've hit your session limit · resets 3pm" },
+          },
+          [],
+        );
+        const again = fakeQuery({ propose: [{ ...proposal, title: 'Proposed again' }] }, []);
+        const tokens: string[] = [];
+        const { done } = runTurn(
+          assignment(),
+          {},
+          {
+            modelCredentialKind: 'subscription',
+            subscriptionKeys: keys,
+            query: (params) => {
+              tokens.push(params.options.env!.CLAUDE_CODE_OAUTH_TOKEN!);
+              return tokens.length === 1 ? refusedAtTheEnd(params) : again(params);
+            },
+          },
+        );
+
+        await expect(done).resolves.toBe('completed');
+        expect(tokens).toEqual(['tok-a']);
+        expect(api.proposals).toEqual([expect.objectContaining({ title: 'Order exports' })]);
+        expect(api.completions[0]!.body).toMatchObject({ outcome: { kind: 'ended' } });
+        // The key is still set aside for the next turn.
+        expect(keys.report()).toMatchObject([
+          { label: 'a', active: false, exhaustedUntil: expect.any(String) },
+          { label: 'b', active: true, exhaustedUntil: null },
+        ]);
+      });
+
+      describe('a phase with a fallback model', () => {
+        const OWN = 'claude-opus-5-5';
+        const BACKUP = 'claude-sonnet-5-5';
+        const at = (seconds: number) => new Date(seconds * 1000).toISOString();
+        const resetAt = at(resetsAt);
+        const later = at(resetsAt + 3600);
+        const sooner = at(resetsAt - 1800);
+        const manifest = (fallback?: { model: string; effort?: string }, gated = false) =>
+          resolveManifest(
+            JSON.stringify({
+              version: 2,
+              workflows: {
+                review: {
+                  title: 'Document review',
+                  repositories: 'none',
+                  delivery: 'none',
+                  plugins: [{ path: '/opt/acme/plugins/review' }],
+                  input: { fields: [{ name: 'link', type: 'url', label: 'Source link' }] },
+                  phases: [
+                    {
+                      id: 'review',
+                      gate: gated ? 'acceptance' : 'none',
+                      entrySkill: 'review:run',
+                      model: OWN,
+                      effort: 'high',
+                      fallback,
+                    },
+                    ...(gated ? [{ id: 'record', gate: 'none', entrySkill: 'review:record' }] : []),
+                  ],
+                },
+              },
+            }),
+            PLUGIN,
+          );
+        type Limit = NonNullable<Parameters<typeof atLimit>[1]>;
+        const ownAtLimit: Limit = {
+          window: 'seven_day_opus',
+          text: "You've hit your Opus limit · resets Monday",
+          resetsAt,
+        };
+        const full = (name: string, resetsAt: string) => ({ models: [{ name, utilization: 100, resetsAt }] });
+        const twoKeys = (now?: () => number) =>
+          new SubscriptionKeys(
+            [
+              { label: 'a', token: 'tok-a' },
+              { label: 'b', token: 'tok-b' },
+            ],
+            now,
+          );
+        const base: SessionScript = {
+          plugins: [{ name: 'review', path: '/opt/acme/plugins/review' }],
+          initSkills: ['review:run'],
+          skills: ['review:run'],
+        };
+        const handIn: SessionScript = { submit: { summary: 'Reviewed.' } };
+
+        type Call = { token: string; model?: string; effort?: string; prompt: string; resume?: string };
+        /**
+         * One turn of the phase. `answer` picks, for each call, the limit it ends at or what its session
+         * does; by default the phase's model is at its limit and any other session hands in a result.
+         */
+        const runReview = (
+          keys: SubscriptionKeys | undefined,
+          resolved: ReturnType<typeof manifest>,
+          answer: (call: Call, index: number) => Limit | SessionScript = ({ model }) =>
+            model === OWN ? ownAtLimit : handIn,
+          turnOverrides: Partial<TurnAssignment> = {},
+        ) => {
+          const calls: Call[] = [];
+          const turn = assignment({
+            turn: { ...assignment().turn, kind: 'review' },
+            run: { ...assignment().run, issueKey: null, input: { link: 'https://example.com/a' } },
+            workflow: workflowShape(resolved.workflows[0]!),
+            prd: null,
+            ...turnOverrides,
+          });
+          const { done } = runTurn(
+            turn,
+            {},
+            {
+              manifest: resolved,
+              ...(keys ? { modelCredentialKind: 'subscription', subscriptionKeys: keys } : {}),
+              query: (params) => {
+                const { env, model, effort, resume } = params.options;
+                const call = {
+                  token: env!.CLAUDE_CODE_OAUTH_TOKEN ?? '',
+                  model,
+                  effort,
+                  prompt: params.prompt,
+                  resume,
+                };
+                calls.push(call);
+                const answered = answer(call, calls.length - 1);
+                if ('window' in answered) return atLimit(params, answered);
+                return (async function* () {
+                  // A warning of the window Claude Code does not name: it is the session's model's own.
+                  yield {
+                    type: 'rate_limit_event',
+                    rate_limit_info: {
+                      status: 'allowed_warning',
+                      rateLimitType: 'seven_day_overage_included',
+                      utilization: 0.4,
+                      resetsAt: resetsAt + 3600,
+                    },
+                    session_id: params.options.sessionId ?? params.options.resume!,
+                  } as unknown as SDKMessage;
+                  yield* fakeQuery({ ...base, ...answered }, [])(params);
+                })();
+              },
+            },
+          );
+          return { done, calls, turn };
+        };
+        const notices = () =>
+          api.events.flatMap((event) =>
+            event.type === 'raw' && event.text.startsWith('[fallback] ') ? [event.text] : [],
+          );
+        const notice = `[fallback] Ran on the backup model ${BACKUP}: ${OWN} was at its usage limit until ${resetAt}.`;
+
+        it('starts the session on the fallback, with the phase’s effort, when no key can run the phase’s model', async () => {
+          const keys = new SubscriptionKeys([{ label: 'a', token: 'tok-a' }]);
+          keys.recordUsage('a', full('Opus', resetAt));
+          const { done, calls } = runReview(keys, manifest({ model: BACKUP }));
+
+          await expect(done).resolves.toBe('completed');
+          expect(calls).toMatchObject([{ token: 'tok-a', model: BACKUP, effort: 'high', resume: undefined }]);
+          expect(calls[0]!.prompt).not.toBe('Continue where you stopped.');
+          expect(api.results).toEqual([expect.objectContaining({ summary: 'Reviewed.' })]);
+          expect(api.completions[0]!.body).toMatchObject({ outcome: { kind: 'ended' } });
+          expect(notices()).toEqual([notice]);
+          // What the stream reported on the fallback is the fallback's window, not the phase's model's.
+          expect(keys.report()[0]!.models).toEqual([
+            { name: 'Opus', utilization: 100, resetsAt: resetAt },
+            { name: 'Sonnet', utilization: 40, resetsAt: later },
+          ]);
+        });
+
+        it('continues a session whose model reached its limit on the fallback, with the fallback’s own effort', async () => {
+          const keys = new SubscriptionKeys([{ label: 'a', token: 'tok-a' }]);
+          const { done, calls, turn } = runReview(keys, manifest({ model: BACKUP, effort: 'medium' }));
+
+          await expect(done).resolves.toBe('completed');
+          expect(calls).toMatchObject([
+            { token: 'tok-a', model: OWN, effort: 'high', resume: undefined },
+            {
+              token: 'tok-a',
+              model: BACKUP,
+              effort: 'medium',
+              prompt: 'Continue where you stopped.',
+              resume: turn.run.sessionId,
+            },
+          ]);
+          expect(api.results).toEqual([expect.objectContaining({ summary: 'Reviewed.' })]);
+          expect(api.completions[0]!.body).toMatchObject({ outcome: { kind: 'ended' }, spend: { costUsd: 1.2 } });
+          expect(notices()).toEqual([notice]);
+          // One session to the people reading the run: it is done once, at its end.
+          expect(api.events.filter((event) => event.type === 'done')).toMatchObject([{ ok: true }]);
+          expect(keys.report()).toMatchObject([
+            {
+              label: 'a',
+              active: true,
+              exhaustedUntil: null,
+              models: [
+                { name: 'Opus', utilization: 100 },
+                { name: 'Sonnet', utilization: 40 },
+              ],
+            },
+          ]);
+        });
+
+        it('prefers the phase’s model under another key to the fallback', async () => {
+          const { done, calls } = runReview(twoKeys(), manifest({ model: BACKUP }), ({ token }) =>
+            token === 'tok-a' ? ownAtLimit : handIn,
+          );
+
+          await expect(done).resolves.toBe('completed');
+          expect(calls.map(({ token, model }) => [token, model])).toEqual([
+            ['tok-a', OWN],
+            ['tok-b', OWN],
+          ]);
+          expect(notices()).toEqual([]);
+        });
+
+        it('stays on the fallback until the session ends, also once a key can run the phase’s model again', async () => {
+          let ahead = 0;
+          const keys = twoKeys(() => Date.now() + ahead);
+          keys.recordUsage('b', full('Opus', resetAt));
+          const planAtLimit = {
+            window: 'five_hour',
+            text: "You've hit your session limit · resets 3pm",
+            resetsAt: resetsAt + 5 * 3600,
+          };
+          const { done, calls } = runReview(keys, manifest({ model: BACKUP }), ({ model }, index) => {
+            if (model === OWN) return ownAtLimit;
+            if (index > 1) return handIn;
+            // The model's window resets while the session is on the fallback, then the key reaches its plan's limit.
+            ahead = 2 * 3_600_000;
+            return planAtLimit;
+          });
+
+          await expect(done).resolves.toBe('completed');
+          expect(keys.current(OWN)?.label).toBe('b');
+          expect(calls.map(({ token, model }) => [token, model])).toEqual([
+            ['tok-a', OWN],
+            ['tok-a', BACKUP],
+            ['tok-b', BACKUP],
+          ]);
+          expect(notices()).toHaveLength(1);
+          expect(api.completions[0]!.body).toMatchObject({ outcome: { kind: 'ended' } });
+        });
+
+        it('sets a key aside for the fallback only when the fallback reaches its own limit, and continues on it under the next key', async () => {
+          const keys = twoKeys();
+          keys.recordUsage('a', full('Opus', resetAt));
+          keys.recordUsage('b', full('Opus', resetAt));
+          const { done, calls } = runReview(keys, manifest({ model: BACKUP }), ({ token }) =>
+            token === 'tok-a'
+              ? { window: 'seven_day_sonnet', text: "You've hit your Sonnet limit · resets Monday", resetsAt }
+              : handIn,
+          );
+
+          await expect(done).resolves.toBe('completed');
+          expect(calls.map(({ token, model }) => [token, model])).toEqual([
+            ['tok-a', BACKUP],
+            ['tok-b', BACKUP],
+          ]);
+          expect(keys.report()[0]).toMatchObject({
+            label: 'a',
+            exhaustedUntil: null,
+            models: [
+              { name: 'Opus', utilization: 100 },
+              { name: 'Sonnet', utilization: 100, resetsAt: resetAt },
+            ],
+          });
+          expect(notices()).toHaveLength(1);
+          expect(api.completions[0]!.body).toMatchObject({ outcome: { kind: 'ended' } });
+        });
+
+        it('fails the turn and leaves the keys alone when a helper that names the phase’s model is refused on the fallback', async () => {
+          const keys = twoKeys();
+          keys.recordUsage('a', full('Opus', later));
+          keys.recordUsage('b', full('Opus', later));
+          // The window of a model with its own limit comes with no model named.
+          const { done, calls } = runReview(keys, manifest({ model: BACKUP }), () => ({
+            window: 'seven_day_overage_included',
+            text: "You've hit your Opus limit · resets Monday",
+            resetsAt: resetsAt + 3600,
+          }));
+
+          await expect(done).resolves.toBe('completed');
+          expect(calls.map(({ token, model }) => [token, model])).toEqual([['tok-a', BACKUP]]);
+          expect(api.completions[0]!.body).toMatchObject({
+            outcome: {
+              kind: 'failed',
+              code: RunFailureCode.AgentError,
+              reason: `The session ran on the fallback model ${BACKUP}, and a request for ${OWN} was refused there: that model is at its usage limit until ${later}. A helper agent that names ${OWN} cannot run while the session is on the fallback.`,
+            },
+          });
+          expect(keys.report()).toMatchObject([
+            { label: 'a', exhaustedUntil: null, models: [{ name: 'Opus', utilization: 100 }] },
+            { label: 'b', exhaustedUntil: null, models: [{ name: 'Opus', utilization: 100 }] },
+          ]);
+          expect(keys.current(BACKUP)?.label).toBe('a');
+        });
+
+        it.each([
+          ['with a fallback', { model: BACKUP }, () => new SubscriptionKeys([{ label: 'a', token: 'tok-a' }])],
+          ['without one, with another key free', undefined, () => twoKeys()],
+        ])('a limit after the result was handed in ends the turn with it, %s: no second session', async (_case, fallback, pool) => {
+          const keys = pool();
+          const { done, calls } = runReview(keys, manifest(fallback), (_call, index) =>
+            index === 0
+              ? {
+                  submit: { summary: 'Reviewed by the phase’s model.' },
+                  apiError: { error: 'rate_limit', status: 429, text: "You've hit your Opus limit · resets Monday" },
+                }
+              : { submit: { summary: 'Reviewed again.' } },
+          );
+
+          await expect(done).resolves.toBe('completed');
+          expect(calls.map(({ token, model }) => [token, model])).toEqual([['tok-a', OWN]]);
+          expect(api.results.map(({ summary }) => summary)).toEqual(['Reviewed by the phase’s model.']);
+          expect(api.completions[0]!.body).toMatchObject({ outcome: { kind: 'ended' } });
+          expect(notices()).toEqual([]);
+          // The limit is still recorded for the next turn.
+          expect(keys.report()[0]!.models).toMatchObject([{ name: 'Opus', utilization: 100 }]);
+        });
+
+        it('runs a phase a person accepts on the fallback, and a later turn of its session too', async () => {
+          const keys = new SubscriptionKeys([{ label: 'a', token: 'tok-a' }]);
+          keys.recordUsage('a', full('Opus', resetAt));
+          const resolved = manifest({ model: BACKUP }, true);
+          const propose = () => ({ propose: [{ ...proposal, repositories: [] }] });
+          const first = runReview(keys, resolved, propose);
+          await expect(first.done).resolves.toBe('completed');
+          expect(api.proposals).toHaveLength(1);
+
+          const second = runReview(keys, resolved, propose, {
+            turn: { ...first.turn.turn, id: crypto.randomUUID(), ordinal: 2, inputText: 'Also cover the annex.' },
+            run: first.turn.run,
+            hasStateArchive: true,
+          });
+          await expect(second.done).resolves.toBe('completed');
+
+          expect(first.calls).toMatchObject([{ model: BACKUP, resume: undefined }]);
+          expect(second.calls).toMatchObject([
+            { model: BACKUP, resume: first.turn.run.sessionId, prompt: 'Also cover the annex.' },
+          ]);
+          expect(api.proposals).toHaveLength(2);
+          // One line for each turn that ran on the fallback.
+          expect(notices()).toEqual([notice, notice]);
+        });
+
+        it('tries the phase’s model first again in the next turn', async () => {
+          let ahead = 0;
+          const keys = new SubscriptionKeys([{ label: 'a', token: 'tok-a' }], () => Date.now() + ahead);
+          keys.recordUsage('a', full('Opus', resetAt));
+          const resolved = manifest({ model: BACKUP });
+          const first = runReview(keys, resolved, () => handIn);
+          await expect(first.done).resolves.toBe('completed');
+          ahead = 2 * 3_600_000;
+          const second = runReview(keys, resolved, () => handIn);
+          await expect(second.done).resolves.toBe('completed');
+
+          expect([...first.calls, ...second.calls].map(({ model }) => model)).toEqual([BACKUP, OWN]);
+          expect(notices()).toHaveLength(1);
+        });
+
+        it('runs the session on the fallback also when the line about it cannot be recorded', async () => {
+          const keys = new SubscriptionKeys([{ label: 'a', token: 'tok-a' }]);
+          keys.recordUsage('a', full('Opus', resetAt));
+          api.faults.push({ action: 'events', status: 400 });
+          const { done, calls } = runReview(keys, manifest({ model: BACKUP }));
+
+          await expect(done).resolves.toBe('completed');
+          expect(calls.map(({ model }) => model)).toEqual([BACKUP]);
+          expect(notices()).toEqual([]);
+          expect(api.results).toEqual([expect.objectContaining({ summary: 'Reviewed.' })]);
+          expect(api.completions[0]!.body).toMatchObject({ outcome: { kind: 'ended' } });
+        });
+
+        it('fails as before when no key can run the fallback either, naming both models and the earliest reset', async () => {
+          const keys = new SubscriptionKeys([{ label: 'a', token: 'tok-a' }]);
+          keys.recordUsage('a', full('Sonnet', sooner));
+          const { done, calls } = runReview(keys, manifest({ model: BACKUP }));
+          await expect(done).resolves.toBe('completed');
+
+          // The fallback's window resets first.
+          const reason = `Every subscription key is at its usage limit for ${OWN} and for the fallback model ${BACKUP}; the first resets at ${sooner}.`;
+          expect(calls.map(({ model }) => model)).toEqual([OWN]);
+          expect(api.completions[0]!.body).toMatchObject({
+            outcome: { kind: 'failed', code: RunFailureCode.AgentError, reason },
+          });
+          expect(api.events.filter((event) => event.type === 'done')).toMatchObject([{ ok: false }]);
+
+          // The same at the start of the next session: none is started.
+          const next = runReview(keys, manifest({ model: BACKUP }));
+          await expect(next.done).resolves.toBe('completed');
+          expect(next.calls).toEqual([]);
+          expect(api.completions[1]!.body).toMatchObject({ outcome: { kind: 'failed', reason } });
+          expect(notices()).toEqual([]);
+        });
+
+        it('without a fallback fails the run when no key can run the phase’s model, as before', async () => {
+          const keys = new SubscriptionKeys([{ label: 'a', token: 'tok-a' }]);
+          const { done, calls } = runReview(keys, manifest());
+
+          await expect(done).resolves.toBe('completed');
+          expect(calls.map(({ model }) => model)).toEqual([OWN]);
+          expect(api.completions[0]!.body).toMatchObject({
+            outcome: {
+              kind: 'failed',
+              code: RunFailureCode.AgentError,
+              reason: `Every subscription key is at its usage limit; the first resets at ${resetAt}.`,
+            },
+          });
+          expect(notices()).toEqual([]);
+        });
+
+        it('has no effect with an API key: a rate limit there sends the turn back to the queue, as before', async () => {
+          const { done, calls } = runReview(undefined, manifest({ model: BACKUP }));
+
+          await expect(done).resolves.toBe('completed');
+          expect(calls.map(({ model }) => model)).toEqual([OWN]);
+          expect(api.completions[0]!.body).toMatchObject({ outcome: { kind: 'transient' } });
+          expect(notices()).toEqual([]);
         });
       });
     });
@@ -1766,6 +2262,138 @@ describe('Claude executor in the runner loop', () => {
     const result = await executor.run(hostile, io);
     expect(seen).toEqual([]);
     expect(result).toMatchObject({ spend: null, outcome: { kind: 'failed', code } });
+  });
+
+  describe('a round of questions as one request', () => {
+    const manifest = (questionBatches: boolean) =>
+      resolveManifest(
+        JSON.stringify({
+          version: 2,
+          workflows: {
+            review: {
+              title: 'Document review',
+              repositories: 'none',
+              delivery: 'none',
+              plugins: [{ path: '/opt/acme/plugins/review' }],
+              input: { fields: [{ name: 'link', type: 'url', label: 'Source link' }] },
+              questionBatches,
+              phases: [{ id: 'review', gate: 'none', entrySkill: 'review:run' }],
+            },
+          },
+        }),
+        PLUGIN,
+      );
+    const session = {
+      plugins: [{ name: 'review', path: '/opt/acme/plugins/review' }],
+      initSkills: ['review:run'],
+      skills: ['review:run'],
+      listTools: true,
+    };
+    const reviewTurn = (workflow: TurnAssignment['workflow']) =>
+      assignment({
+        turn: { ...assignment().turn, kind: 'review' },
+        run: { ...assignment().run, issueKey: null, input: { link: 'https://example.com/a' } },
+        workflow,
+        prd: null,
+      });
+    const round = [COLOUR_QUESTION, { ...COLOUR_QUESTION, question: 'Which colour for the footer?' }];
+
+    it('ask_questions reports the file as one request and ends the turn with the questions parked', async () => {
+      api.questionState = 'open';
+      const { done, seen } = runTurn(
+        reviewTurn(workflowShape(manifest(true).workflows[0]!)),
+        {
+          ...session,
+          transcript: (cwd) => {
+            writeFileSync(join(cwd, 'questions.json'), JSON.stringify(round));
+            return [];
+          },
+          control: (cwd) => [
+            { name: 'ask_questions', arguments: { path: join(cwd, 'questions.json'), label: 'Round 1' } },
+          ],
+        },
+        { manifest: manifest(true) },
+      );
+
+      await expect(done).resolves.toBe('completed');
+      expect(seen[0]!.tools).toContain('ask_questions');
+      expect(seen[0]!.options.systemPrompt).toMatchObject({
+        append: expect.stringContaining('mcp__agent_run__ask_questions'),
+      });
+      expect(seen[0]!.control).toEqual([{ isError: false, text: TURN_OVER_AFTER_QUESTIONS }]);
+      expect(api.questions).toEqual([{ toolUseId: 'ask_questions', questions: round, batch: { label: 'Round 1' } }]);
+      expect(api.completions[0]!.body).toMatchObject({ outcome: { kind: 'ended' } });
+    });
+
+    it.each([
+      ['a refused request', { error: 'invalid_request', status: 400, text: 'API Error: 400 The request was refused.' }],
+      [
+        'a provider server error',
+        { error: 'server_error', status: 500, text: 'API Error: 500 Internal server error.' },
+      ],
+      ['a rate limit', { error: 'rate_limit', status: 429, text: 'API Error: Request rejected (429)' }],
+    ])('%s on the call that ends the turn after ask_questions still ends the turn with the questions parked', async (_name, apiError) => {
+      api.questionState = 'open';
+      const { done, seen } = runTurn(
+        reviewTurn(workflowShape(manifest(true).workflows[0]!)),
+        {
+          ...session,
+          listTools: false,
+          transcript: (cwd) => {
+            writeFileSync(join(cwd, 'questions.json'), JSON.stringify(round));
+            return [];
+          },
+          control: (cwd) => [{ name: 'ask_questions', arguments: { path: join(cwd, 'questions.json') } }],
+          apiError,
+        },
+        { manifest: manifest(true) },
+      );
+
+      await expect(done).resolves.toBe('completed');
+      // Neither failed nor sent back to the queue, and the session was not started again.
+      expect(api.completions[0]!.body.outcome).toEqual({ kind: 'ended' });
+      expect(seen).toHaveLength(1);
+      expect(api.questions).toHaveLength(1);
+      expect(api.uploads).toBe(1);
+    });
+
+    it('does not read the questions from the turn’s tmp directory, which is gone when the answers arrive', async () => {
+      const { done, seen } = runTurn(
+        reviewTurn(workflowShape(manifest(true).workflows[0]!)),
+        {
+          ...session,
+          listTools: false,
+          transcript: () => [],
+          control: () => {
+            const path = join(seen[0]!.options.env!.TMPDIR!, 'questions.json');
+            writeFileSync(path, JSON.stringify(round));
+            return [{ name: 'ask_questions', arguments: { path } }];
+          },
+        },
+        { manifest: manifest(true) },
+      );
+
+      await expect(done).resolves.toBe('completed');
+      expect(seen[0]!.control).toEqual([
+        { isError: true, text: expect.stringContaining("is outside the run's directories") },
+      ]);
+      expect(api.questions).toEqual([]);
+    });
+
+    it('is not offered when the workflow, or the run’s copy of it, has no question batches', async () => {
+      const off = runTurn(reviewTurn(workflowShape(manifest(false).workflows[0]!)), session, {
+        manifest: manifest(false),
+      });
+      await expect(off.done).resolves.toBe('completed');
+      expect(off.seen[0]!.tools).not.toContain('ask_questions');
+      expect(off.seen[0]!.options.systemPrompt).toMatchObject({ append: expect.not.stringContaining('ask_questions') });
+
+      const startedBefore = runTurn(reviewTurn(workflowShape(manifest(false).workflows[0]!)), session, {
+        manifest: manifest(true),
+      });
+      await expect(startedBefore.done).resolves.toBe('completed');
+      expect(startedBefore.seen[0]!.tools).not.toContain('ask_questions');
+    });
   });
 
   describe('questions', () => {

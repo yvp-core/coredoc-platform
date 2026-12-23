@@ -11,14 +11,16 @@ import {
   type RecordedPullRequest,
   recordedPullRequests,
 } from './cloud-agent-run-delivery.service.js';
+import { runRepositories } from './cloud-agent-run-implement.service.js';
 import { CloudAgentRunIssueReader, JiraReadFailure, type ResolvedIssue } from './cloud-agent-run-issue-reader.js';
 import {
   CloudAgentRunQuestionService,
   consultantIndexes,
   openSlotsOutside,
   teamEventPayload,
+  undeliveredClosedBatch,
 } from './cloud-agent-run-questions.service.js';
-import { CloudAgentRunScopeService } from './cloud-agent-run-scope.service.js';
+import { CloudAgentRunScopeService, type SpecContent } from './cloud-agent-run-scope.service.js';
 import { REPOSITORY_LABEL_PREFIX, resolveSeeds, seedKeysFromLabels } from './cloud-agent-run-seeds.js';
 import { CloudAgentRunSettingsService } from './cloud-agent-run-settings.service.js';
 import { CloudAgentRunWorkflows, type WorkflowActor } from './cloud-agent-run-workflows.service.js';
@@ -39,6 +41,7 @@ import {
   RunTrigger,
   ScopeAcceptancePolicy,
   ServerEventType,
+  SpecStatus,
   TERMINAL_RUN_STATUSES,
   TurnState,
 } from './run-states.js';
@@ -127,7 +130,9 @@ export class CloudAgentRunService {
         implementQuestionsPolicy:
           input.questionsPolicy ?? fromColumn(QuestionsPolicy, settings.implementQuestionsPolicy),
         scopeAcceptancePolicy:
-          input.scopeAcceptancePolicy ?? fromColumn(ScopeAcceptancePolicy, settings.scopeAcceptancePolicy),
+          input.scopeAcceptancePolicy ??
+          workflow.acceptance ??
+          fromColumn(ScopeAcceptancePolicy, settings.scopeAcceptancePolicy),
         seeds,
         notes: input.notes,
       });
@@ -225,7 +230,7 @@ export class CloudAgentRunService {
           scopeAcceptancePolicy:
             trigger === RunTrigger.JiraStatus
               ? ScopeAcceptancePolicy.Required
-              : fromColumn(ScopeAcceptancePolicy, settings.scopeAcceptancePolicy),
+              : (workflow.acceptance ?? fromColumn(ScopeAcceptancePolicy, settings.scopeAcceptancePolicy)),
           ...outcome,
         });
         return true;
@@ -246,7 +251,11 @@ export class CloudAgentRunService {
   }
 
   /** `ownerId` narrows the list to the runs that member owns. */
-  async list(workspaceId: string, { limit, offset, workflow, status, author, q }: ListRunsQuery, ownerId?: string) {
+  async list(
+    workspaceId: string,
+    { limit, offset, workflow, status, author, epic, q }: ListRunsQuery,
+    ownerId?: string,
+  ) {
     const rows = await this.prisma.cloudAgentRun.findMany({
       where: {
         workspaceId,
@@ -254,6 +263,7 @@ export class CloudAgentRunService {
         ...(status ? { status: { in: status } } : {}),
         ...(author ? { startedBy: author } : {}),
         ...(ownerId ? { runOwnerId: ownerId } : {}),
+        ...(epic ? { epicKey: epic } : {}),
         ...(q ? { OR: runSearch(q) } : {}),
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -332,6 +342,7 @@ export class CloudAgentRunService {
       latestSpec: await this.scope.latest(workspaceId, run.id, viewerRole),
       resultDocuments: await this.scope.resultDocuments(workspaceId, run.id),
       changeRuns,
+      epic: await this.epic(run),
       // Of the other runs only: the run's own are `latestSpec` and `resultDocuments`.
       changeDocuments: await this.scope.documentsOf(
         workspaceId,
@@ -340,6 +351,91 @@ export class CloudAgentRunService {
       consultants: await assignedConsultants(this.prisma, workspaceId, run.id),
       openQuestion: questions.find((question) => question.state === QuestionState.Open) ?? null,
       questions,
+    };
+  }
+
+  /**
+   * The epic of the run's issue: its stories as the newest accepted plan lists them, or those that have
+   * runs when there is none, each with its runs, their pull requests and the deviations recorded against it.
+   */
+  private async epic(run: CloudAgentRun) {
+    const { workspaceId, epicKey } = run;
+    if (epicKey === null) return null;
+    const plan = await this.scope.epicSpecification(workspaceId, epicKey);
+    const rows = await this.prisma.cloudAgentRun.findMany({
+      where: { workspaceId, epicKey },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: CHANGE_RUNS_CAP,
+      select: {
+        id: true,
+        issueKey: true,
+        issueTitle: true,
+        displayTitle: true,
+        workflowShape: true,
+        status: true,
+        failureCode: true,
+        createdAt: true,
+        branch: true,
+        repositories: true,
+        pullRequests: true,
+      },
+    });
+    const storyOfBranch = new Map(rows.map(({ branch, issueKey }) => [branch, issueKey]));
+    const runs = rows.map(({ workflowShape, createdAt, branch, repositories, issueTitle, ...row }) => {
+      const { title, labels } = workflowOf({ workflowShape });
+      const bases = new Map(runRepositories({ repositories }).map(({ key, baseBranch }) => [key, baseBranch ?? null]));
+      return {
+        ...row,
+        workflow: { title, labels },
+        createdAt: createdAt.toISOString(),
+        pullRequests: recordedPullRequests(row).map(({ repository, number, url, state }) => ({
+          repository,
+          number,
+          url,
+          state,
+          // The story whose run branch this pull request opens into; null for any other base.
+          stackedOn: storyOfBranch.get(bases.get(repository) ?? '') ?? null,
+        })),
+      };
+    });
+    const accepted = await this.prisma.cloudAgentRunSpecVersion.findMany({
+      where: { workspaceId, runId: { in: rows.map(({ id }) => id) }, status: SpecStatus.Accepted },
+      orderBy: [{ runId: 'asc' }, { version: 'desc' }],
+      distinct: ['runId'],
+      select: { runId: true, content: true },
+    });
+    const deviations = accepted.flatMap(({ runId, content }) =>
+      ((content as unknown as SpecContent).epicDeviations ?? []).map((deviation) => ({ runId, ...deviation })),
+    );
+    // Every run of the epic, not the newest shown above: a story whose runs are older than those is not ready again.
+    const states = await this.prisma.cloudAgentRun.groupBy({
+      by: ['issueKey', 'status'],
+      where: { workspaceId, epicKey },
+    });
+    const started = new Set(states.map(({ issueKey }) => issueKey));
+    const done = new Set(states.filter(({ status }) => status === RunStatus.Done).map(({ issueKey }) => issueKey));
+    const titles = new Map(rows.map(({ issueKey, issueTitle }) => [issueKey, issueTitle]));
+    const keys = plan
+      ? plan.stories.map(({ key }) => key)
+      : [...new Set(rows.map(({ issueKey }) => issueKey))].filter((key): key is string => !!key && key !== epicKey);
+    return {
+      key: epicKey,
+      planRun: plan ? { id: plan.run.id, version: plan.version } : null,
+      stories: keys.map((key) => {
+        const planned = plan?.stories.find((story) => story.key === key);
+        return {
+          key,
+          title: titles.get(key) ?? null,
+          dependsOn: planned?.dependsOn ?? [],
+          // A story of the plan that never had a run and whose dependencies each have a run that is done.
+          ready: !!planned && !started.has(key) && planned.dependsOn.every((dependency) => done.has(dependency)),
+          runs: runs.filter(({ issueKey }) => issueKey === key),
+          deviations: deviations
+            .filter(({ stories }) => stories.includes(key))
+            .map(({ runId, text }) => ({ runId, text })),
+        };
+      }),
+      otherRuns: runs.filter(({ id, issueKey }) => id !== plan?.run.id && (!issueKey || !keys.includes(issueKey))),
     };
   }
 
@@ -554,13 +650,15 @@ export class CloudAgentRunService {
           },
         ],
       );
-      await queueTurn(
-        tx,
-        updated,
-        phase,
-        phase === RunPhase.Delivery ? null : continuationInput(run, isGatedPhase(run, phase), text, by === null),
-        at,
-      );
+      // The answers people saved on a batch that was closed with the run, or handed over in a turn that never ran:
+      // the agent gets them with the continuation.
+      const closed = phase === RunPhase.Delivery ? null : await undeliveredClosedBatch(tx, run);
+      const input =
+        phase === RunPhase.Delivery ? null : continuationInput(run, isGatedPhase(run, phase), text, by === null);
+      const turnId = await queueTurn(tx, updated, phase, input && closed ? `${input}\n\n${closed.text}` : input, at);
+      if (closed && turnId) {
+        await tx.cloudAgentRunQuestion.update({ where: { id: closed.id }, data: { resumeTurnId: turnId } });
+      }
       await promoteQueuedRuns(tx, workspaceId, settings, at);
       return run.id;
     });
@@ -742,6 +840,7 @@ export class CloudAgentRunService {
       startedBy: run.startedBy,
       previousRunId: run.previousRunId,
       changeId: run.changeId,
+      epicKey: run.epicKey,
       runOwner: { userId: run.runOwnerId, email: emails.get(run.runOwnerId) ?? null },
       scopeQuestionsPolicy: run.scopeQuestionsPolicy,
       implementQuestionsPolicy: run.implementQuestionsPolicy,

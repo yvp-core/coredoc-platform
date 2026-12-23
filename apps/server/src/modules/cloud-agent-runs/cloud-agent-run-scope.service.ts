@@ -34,8 +34,8 @@ import {
   SpecStatus,
 } from './run-states.js';
 import { CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock, type Tx } from './run-store.js';
-import { lockRun, queueTurn, setRunStatus } from './run-transitions.js';
-import { phaseAfter, workflowOf } from './run-workflow.js';
+import { endWithoutDelivery, lockRun, queueTurn, setRunStatus } from './run-transitions.js';
+import { phaseAfter, usesRepositories, workflowOf } from './run-workflow.js';
 
 /** In bytes; the contract caps characters. */
 export const MAX_SPEC_MARKDOWN_BYTES = 256 * 1024;
@@ -61,6 +61,56 @@ export interface SpecRepository {
   baseBranch?: string;
 }
 
+type ChangeDocumentRelation = NonNullable<TurnAssignment['changeDocuments']>['omitted'][number]['relation'];
+
+/** True for a run on an issue that has an epic other than itself. */
+export function isStoryOfEpic(run: Pick<CloudAgentRun, 'epicKey' | 'issueKey'>): boolean {
+  return run.epicKey !== null && run.epicKey !== run.issueKey;
+}
+
+/** What a later run of the epic reads under a story run's accepted proposal. */
+function deviationsSection(content: SpecContent): string {
+  if (!content.epicDeviations?.length) return '';
+  const lines = content.epicDeviations.map(
+    ({ stories, text }) => `- ${stories.length ? `${stories.join(', ')}: ` : ''}${text}`,
+  );
+  return ['', '', '## Deviations from the epic specification', '', ...lines, ''].join('\n');
+}
+
+/** The rules a list of stories must meet; membership in the epic is checked against Jira by the caller. */
+function storyErrors(proposal: ProposeScope): string[] {
+  const errors: string[] = [];
+  const keys = proposal.stories.map(({ key }) => key);
+  if (new Set(keys).size !== keys.length) errors.push('stories: each story is listed once.');
+  const repositories = new Set(proposal.repositories.map(({ key }) => key));
+  for (const story of proposal.stories) {
+    for (const dependency of story.dependsOn) {
+      if (dependency === story.key || !keys.includes(dependency)) {
+        errors.push(`stories: ${story.key} depends on ${dependency}, which is not another listed story.`);
+      }
+    }
+    for (const repository of story.repositories) {
+      if (!repositories.has(repository)) {
+        errors.push(`stories: ${story.key} names repository "${repository}", which this proposal does not list.`);
+      }
+    }
+  }
+  if (errors.length) return errors;
+  // Kahn's order: what is left once every story without an unmet dependency is taken lies on a cycle.
+  const open = new Map(proposal.stories.map(({ key, dependsOn }) => [key, new Set(dependsOn)]));
+  for (let taken = true; taken; ) {
+    taken = false;
+    for (const [key, dependencies] of open) {
+      if (dependencies.size) continue;
+      open.delete(key);
+      for (const others of open.values()) others.delete(key);
+      taken = true;
+    }
+  }
+  if (open.size) errors.push(`stories: ${[...open.keys()].join(', ')} depend on each other in a cycle.`);
+  return errors;
+}
+
 export interface SpecContent {
   repositories: SpecRepository[];
   risks: string[];
@@ -74,6 +124,10 @@ export interface SpecContent {
   intentReviewResult?: AppliedIntentReview;
   /** A result's document only: the images it shows, each held in object storage under the run and its hash. */
   images?: DocumentImage[];
+  /** A proposal of a run on an epic only. */
+  stories?: ProposeScope['stories'];
+  /** A proposal of a run on a story of an epic only. */
+  epicDeviations?: ProposeScope['epicDeviations'];
 }
 
 /** The content of a version that is a document and proposes nothing. */
@@ -184,9 +238,21 @@ export class CloudAgentRunScopeService {
       usesRepositories: boolean;
       /** True for a workflow that grants `intent: write`: only its proposals may list review decisions. */
       intentWrite: boolean;
+      issueKey: string | null;
+      epicKey: string | null;
     },
   ): string[] {
     const errors: string[] = [];
+    if (proposal.stories.length) {
+      if (context.epicKey === null || context.epicKey !== context.issueKey) {
+        errors.push('Only a run on an epic lists stories; propose without stories.');
+      } else {
+        errors.push(...storyErrors(proposal));
+      }
+    }
+    if (proposal.epicDeviations.length && !isStoryOfEpic(context)) {
+      errors.push('Only a run on a story of an epic records epicDeviations; propose without them.');
+    }
     if (proposal.intentReview) {
       if (!context.intentWrite) {
         errors.push('This workflow does not grant intent write; propose without intentReview.');
@@ -197,7 +263,12 @@ export class CloudAgentRunScopeService {
     }
     const keys = proposal.repositories.map((repository) => repository.key);
     if (!context.usesRepositories && keys.length) errors.push('This workflow uses no repositories; propose none.');
-    if (context.usesRepositories && keys.length === 0) errors.push('Propose at least one repository.');
+    if (context.usesRepositories && keys.length === 0 && !proposal.noCodeChange) {
+      errors.push('Propose at least one repository, or set noCodeChange when no repository needs a change.');
+    }
+    if (proposal.noCodeChange && keys.length) {
+      errors.push('noCodeChange proposes no repository change; list no repositories with it.');
+    }
     const duplicates = [...new Set(keys.filter((key, index) => keys.indexOf(key) !== index))];
     if (duplicates.length) errors.push(`List each repository once: ${duplicates.join(', ')}.`);
     if (new Set(keys).size > context.maxRepositories) {
@@ -305,6 +376,8 @@ export class CloudAgentRunScopeService {
       assumptions: proposal.assumptions,
       droppedSeeds: proposal.droppedSeeds,
       candidates: proposal.candidates,
+      ...(proposal.stories.length ? { stories: proposal.stories } : {}),
+      ...(proposal.epicDeviations.length ? { epicDeviations: proposal.epicDeviations } : {}),
     };
     // `validate` passed, so the decisions parse.
     const proposed = proposal.intentReview ? parseProposedIntentReview(proposal.intentReview) : null;
@@ -649,33 +722,52 @@ export class CloudAgentRunScopeService {
    * text, never cut.
    */
   async earlierChangeDocuments(run: CloudAgentRun): Promise<TurnAssignment['changeDocuments']> {
-    const runs = await this.prisma.cloudAgentRun.findMany({
+    const select = { id: true, issueKey: true, displayTitle: true, workflowShape: true } as const;
+    const earlier = await this.prisma.cloudAgentRun.findMany({
       where: { workspaceId: run.workspaceId, changeId: run.changeId, createdAt: { lt: run.createdAt } },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: EARLIER_RUNS_CAP,
-      select: { id: true, issueKey: true, displayTitle: true, workflowShape: true },
+      select,
     });
+    const runs: Array<(typeof earlier)[number] & { relation: ChangeDocumentRelation }> = earlier.map((other) => ({
+      ...other,
+      relation: 'change',
+    }));
+    const ofStory = isStoryOfEpic(run);
+    const epic = ofStory ? await this.epicSpecification(run.workspaceId, run.epicKey!) : null;
+    if (epic) runs.push({ ...epic.run, relation: 'epic' });
+    // Without an accepted plan the stories of an epic share nothing: their runs stay as they were before plans.
+    if (epic) for (const sibling of await this.siblingRuns(run)) runs.push({ ...sibling, relation: 'sibling' });
     if (runs.length === 0) return null;
     const rows = await this.prisma.cloudAgentRunSpecVersion.findMany({
       where: {
         workspaceId: run.workspaceId,
-        runId: { in: runs.map(({ id }) => id) },
-        status: { in: [SpecStatus.Accepted, SpecStatus.Result] },
+        OR: [
+          {
+            runId: { in: runs.filter(({ relation }) => relation !== 'epic').map(({ id }) => id) },
+            status: { in: [SpecStatus.Accepted, SpecStatus.Result] },
+          },
+          ...(epic ? [{ id: epic.id }] : []),
+        ],
       },
       orderBy: [{ runId: 'asc' }, { status: 'asc' }, { version: 'desc' }],
       distinct: ['runId', 'status'],
       select: { id: true, runId: true, status: true, version: true, title: true, proposedAt: true },
     });
     if (rows.length === 0) return null;
-    rows.sort((a, b) => b.proposedAt.getTime() - a.proposedAt.getTime() || b.id.localeCompare(a.id));
+    // The epic's specification first: the caps never leave it out for a sibling's document.
+    const rank = (row: (typeof rows)[number]) => (row.id === epic?.id ? 0 : 1);
+    rows.sort(
+      (a, b) => rank(a) - rank(b) || b.proposedAt.getTime() - a.proposedAt.getTime() || b.id.localeCompare(a.id),
+    );
     const sent = rows.slice(0, TURN_CHANGE_DOCUMENTS_CAP).map(({ id }) => id);
     const texts = new Map(
       (
         await this.prisma.cloudAgentRunSpecVersion.findMany({
           where: { workspaceId: run.workspaceId, id: { in: sent } },
-          select: { id: true, markdown: true },
+          select: { id: true, markdown: true, content: true },
         })
-      ).map(({ id, markdown }) => [id, markdown]),
+      ).map(({ id, markdown, content }) => [id, markdown + deviationsSection(content as unknown as SpecContent)]),
     );
     const documents: NonNullable<TurnAssignment['changeDocuments']>['documents'] = [];
     const omitted: NonNullable<TurnAssignment['changeDocuments']>['omitted'] = [];
@@ -689,6 +781,7 @@ export class CloudAgentRunScopeService {
         version: row.version,
         title: row.title,
         submittedAt: row.proposedAt.toISOString(),
+        relation: from.relation,
       };
       const markdown = texts.get(row.id);
       if (markdown === undefined || Buffer.byteLength(markdown, 'utf8') > budget) {
@@ -699,6 +792,55 @@ export class CloudAgentRunScopeService {
       documents.push({ ...named, markdown });
     }
     return { documents, omitted };
+  }
+
+  /** The newest accepted proposal that lists the epic's stories, among the runs on the epic itself. */
+  async epicSpecification(workspaceId: string, epicKey: string) {
+    const accepted = await this.prisma.cloudAgentRunSpecVersion.findMany({
+      where: { workspaceId, status: SpecStatus.Accepted, run: { issueKey: epicKey } },
+      orderBy: [{ proposedAt: 'desc' }, { id: 'desc' }],
+      take: EARLIER_RUNS_CAP,
+      select: {
+        id: true,
+        version: true,
+        content: true,
+        run: { select: { id: true, issueKey: true, displayTitle: true, workflowShape: true } },
+      },
+    });
+    const found = accepted.find(({ content }) => (content as unknown as SpecContent).stories?.length);
+    return found ? { ...found, stories: (found.content as unknown as SpecContent).stories! } : null;
+  }
+
+  /**
+   * Of each other story of the run's epic, the newest run that has a document to read, or with `withBranch` the
+   * newest that created its branch: a re-run still in scope hides neither of what an earlier run of the story left.
+   */
+  async siblingRuns(run: Pick<CloudAgentRun, 'workspaceId' | 'epicKey' | 'changeId'>, withBranch = false) {
+    const others = await this.prisma.cloudAgentRun.findMany({
+      where: {
+        workspaceId: run.workspaceId,
+        epicKey: run.epicKey,
+        changeId: { not: run.changeId },
+        issueKey: { not: run.epicKey },
+        ...(withBranch ? {} : { specs: { some: { status: { in: [SpecStatus.Accepted, SpecStatus.Result] } } } }),
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: EARLIER_RUNS_CAP,
+      select: { id: true, issueKey: true, displayTitle: true, workflowShape: true, branch: true, repositories: true },
+    });
+    const stories = new Set<string | null>();
+    return others
+      .filter(
+        ({ repositories }) =>
+          !withBranch || ((repositories ?? []) as unknown as RunRepository[]).some((one) => one.branchCreated),
+      )
+      .filter(({ issueKey }) => !stories.has(issueKey) && stories.add(issueKey));
+  }
+
+  /** Scope turns of a story's run: the run branches the epic's other stories created, as bases to build on. */
+  async siblingBranches(run: CloudAgentRun): Promise<Array<{ issueKey: string; branch: string }>> {
+    if (!isStoryOfEpic(run) || !(await this.epicSpecification(run.workspaceId, run.epicKey!))) return [];
+    return (await this.siblingRuns(run, true)).map(({ issueKey, branch }) => ({ issueKey: issueKey!, branch }));
   }
 
   /** The same documents with their text. */
@@ -817,34 +959,33 @@ export class CloudAgentRunScopeService {
       baseBranch: repository.baseBranch ?? null,
     }));
     const next = phaseAfter(run, run.phase);
-    const updated = await setRunStatus(
-      tx,
-      run,
-      RunStatus.Running,
-      at,
+    const data = {
+      outcomeLessCount: 0,
+      repositories: repositories as unknown as Prisma.InputJsonArray,
+      droppedSeeds: content.droppedSeeds as unknown as Prisma.InputJsonArray,
+    };
+    const accepted = [
+      ...events,
       {
-        phase: next,
-        outcomeLessCount: 0,
-        repositories: repositories as unknown as Prisma.InputJsonArray,
-        droppedSeeds: content.droppedSeeds as unknown as Prisma.InputJsonArray,
-      },
-      [
-        ...events,
-        {
-          type: ServerEventType.RunEvent,
-          payload: {
-            code: RunEventCode.ScopeAccepted,
-            text:
-              editedFrom !== undefined
-                ? `Scope version ${spec.version} written by a reviewer from version ${editedFrom} and accepted`
-                : reviewer
-                  ? `Scope version ${spec.version} accepted`
-                  : `Scope version ${spec.version} accepted automatically`,
-            version: spec.version,
-          },
+        type: ServerEventType.RunEvent,
+        payload: {
+          code: RunEventCode.ScopeAccepted,
+          text:
+            editedFrom !== undefined
+              ? `Scope version ${spec.version} written by a reviewer from version ${editedFrom} and accepted`
+              : reviewer
+                ? `Scope version ${spec.version} accepted`
+                : `Scope version ${spec.version} accepted automatically`,
+          version: spec.version,
         },
-      ],
-    );
+      },
+    ];
+    // A proposal that changes no repository leaves the later phases nothing to do.
+    if (next === null || (usesRepositories(run) && repositories.length === 0)) {
+      await endWithoutDelivery(tx, run, at, data, accepted);
+      return;
+    }
+    const updated = await setRunStatus(tx, run, RunStatus.Running, at, { ...data, phase: next }, accepted);
     await queueTurn(tx, updated, next, null, at);
   }
 }
@@ -905,6 +1046,8 @@ export function projectSpec(row: CloudAgentRunSpecVersion) {
     assumptions: content.assumptions,
     droppedSeeds: content.droppedSeeds,
     candidates: content.candidates,
+    stories: content.stories ?? [],
+    epicDeviations: content.epicDeviations ?? [],
     intentReview: content.intentReview ?? null,
     intentReviewResult: content.intentReviewResult ?? null,
     proposedAt: row.proposedAt.toISOString(),

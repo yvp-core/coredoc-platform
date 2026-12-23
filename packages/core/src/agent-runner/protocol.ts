@@ -44,6 +44,12 @@ export enum PhaseGate {
   None = 'none',
 }
 
+/** Whether a proposal waits for a person (`required`) or is accepted as soon as it is made (`automatic`). */
+export enum ScopeAcceptancePolicy {
+  Required = 'required',
+  Automatic = 'automatic',
+}
+
 export const MAX_WORKFLOWS = 20;
 
 /** What a workflow's sessions may do with one tool family; `write` is granted only together with `read`. */
@@ -193,6 +199,16 @@ export const WorkflowShapeSchema = z.object({
    * Absent from runners before it and from workflows whose image has none.
    */
   browser: z.literal(true).optional(),
+  /**
+   * `true`: the workflow's sessions may ask a whole round of questions as one request (`ask_questions`).
+   * Absent from runners before it and from workflows that ask through AskUserQuestion only.
+   */
+  questionBatches: z.literal(true).optional(),
+  /**
+   * Whether a run of the workflow waits for a person at its proposals, in place of the workspace's
+   * setting. Absent from runners before it and from workflows that follow the setting.
+   */
+  acceptance: z.enum(ScopeAcceptancePolicy).optional(),
 });
 export type WorkflowShape = z.infer<typeof WorkflowShapeSchema>;
 
@@ -212,11 +228,6 @@ export const DEFAULT_WORKFLOW_SHAPE: WorkflowShape = {
 export enum QuestionsPolicy {
   Pause = 'pause',
   Assume = 'assume',
-}
-
-export enum ScopeAcceptancePolicy {
-  Required = 'required',
-  Automatic = 'automatic',
 }
 
 const versionString = z.string().trim().min(1).max(64);
@@ -394,6 +405,8 @@ const ChangeDocumentSchema = z.object({
   version: z.number().int().positive(),
   title: z.string(),
   submittedAt: z.iso.datetime(),
+  /** `epic`: the specification of the run's epic. `sibling`: a run of another story of that epic. */
+  relation: z.enum(['change', 'epic', 'sibling']).default('change'),
 });
 
 export const TurnAssignmentSchema = z.object({
@@ -467,8 +480,10 @@ export const TurnAssignmentSchema = z.object({
     .object({
       epicKey: z.string().nullable(),
       repositories: z.array(z.object({ key: z.string(), cloneUrl: z.string().min(1) })),
-      /** `read_repo` clones at most this many distinct repositories per turn: the run's repository cap. */
+      /** `read_repo` clones at most this many distinct repositories per turn. */
       maxReads: z.number().int().positive(),
+      /** Scope turns: the run branches of the epic's other stories, offered as bases where they exist. */
+      siblings: z.array(z.object({ issueKey: z.string(), branch: z.string() })).default([]),
     })
     .nullable()
     .default(null),
@@ -679,6 +694,8 @@ export const DocumentImageSchema = z.object({
 });
 export type DocumentImage = z.infer<typeof DocumentImageSchema>;
 
+const issueKeyText = z.string().trim().min(1).max(64);
+
 /** Bounds shapes only; the server checks the scope rules and returns broken ones to the agent as a tool error. */
 export const ProposeScopeRequestSchema = z.object({
   title: z.string().trim().min(1).max(200),
@@ -695,6 +712,11 @@ export const ProposeScopeRequestSchema = z.object({
       }),
     )
     .max(50),
+  /**
+   * True when the finding is that no repository needs a change: the proposal then lists none, and
+   * accepting it ends the run with the proposal as its outcome.
+   */
+  noCodeChange: z.boolean().default(false),
   /** Repository keys in the order their pull requests should merge; defaults to the listed order. */
   mergeOrder: z.array(z.string().trim().min(1).max(255)).max(50).default([]),
   risks: z.array(shortText).max(50).default([]),
@@ -720,6 +742,22 @@ export const ProposeScopeRequestSchema = z.object({
       decisions: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
     })
     .optional(),
+  /** A run on an epic only: its stories, what each builds on and the proposed repositories it touches. */
+  stories: z
+    .array(
+      z.object({
+        key: issueKeyText,
+        dependsOn: z.array(issueKeyText).max(50).default([]),
+        repositories: z.array(z.string().trim().min(1).max(255)).max(50).default([]),
+      }),
+    )
+    .max(50)
+    .default([]),
+  /** A run on a story only: where it departs from its epic's specification, and the stories that affects. */
+  epicDeviations: z
+    .array(z.object({ stories: z.array(issueKeyText).max(50).default([]), text: shortText }))
+    .max(20)
+    .default([]),
 });
 export type ProposeScopeRequest = z.input<typeof ProposeScopeRequestSchema>;
 export type ProposeScope = z.output<typeof ProposeScopeRequestSchema>;
@@ -749,10 +787,45 @@ export const AskedQuestionSchema = z.object({
 });
 export type AskedQuestion = z.output<typeof AskedQuestionSchema>;
 
+/** What one AskUserQuestion call holds. */
+export const MAX_QUESTIONS_PER_CALL = 4;
+/** What one `ask_questions` request holds. */
+export const MAX_QUESTIONS_PER_BATCH = 500;
+/** The questions of a batch as JSON; with the last phase's document the report stays under the server's body limit. */
+export const MAX_QUESTION_BATCH_BYTES = 512 * 1024;
+/** The name the runner reports a batch under in place of an AskUserQuestion call's id. */
+export const ASK_QUESTIONS_TOOL = 'ask_questions';
+
+/** One line a person can read: no control, line-separator or invisible formatting (bidi, zero-width) character. */
+export const QuestionBatchLabelSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]*$/u, { error: 'a label is plain text on one line' })
+  .regex(/[\p{L}\p{N}\p{P}\p{S}]/u, { error: 'a label has at least one visible character' });
+
+/**
+ * One line per question of a batch, numbered from 1 in the order asked, so line n is always
+ * question n: every line break of an answer, the Unicode ones included, becomes a space, and a question
+ * without an answer keeps its number.
+ */
+export function numberedAnswers(answers: readonly string[]): string[] {
+  return answers.map((answer, index) =>
+    `${index + 1}. ${answer.replace(/\s*[\r\n\v\f\u0085\u2028\u2029]+\s*/g, ' ').trim()}`.trimEnd(),
+  );
+}
+
 export const ReportQuestionRequestSchema = z.object({
   /** The AskUserQuestion call's tool use id; the resume turn re-runs that call. */
   toolUseId: z.string().min(1).max(255),
-  questions: z.array(AskedQuestionSchema).min(1).max(4),
+  /** More than `MAX_QUESTIONS_PER_CALL` only in a batch. */
+  questions: z.array(AskedQuestionSchema).min(1).max(MAX_QUESTIONS_PER_BATCH),
+  /**
+   * Present for a request made through `ask_questions`: no call is re-run, the answers arrive as the
+   * resume turn's text. `label` is the request's heading on the pages.
+   */
+  batch: z.object({ label: QuestionBatchLabelSchema.optional() }).optional(),
   /** The last phase's document as it stands when the question is asked; kept as a draft the person reads beside it. */
   documentMarkdown: z.string().min(1).max(MAX_SPEC_MARKDOWN_CHARS).optional(),
 });
@@ -770,7 +843,13 @@ export const ReportQuestionResponseSchema = z.discriminatedUnion('state', [
     stop: z.boolean(),
   }),
   /** Not recorded (the run ended, or a question is already open); do not let the call through. */
-  z.object({ state: z.literal('refused'), reason: z.string(), stop: z.boolean() }),
+  z.object({
+    state: z.literal('refused'),
+    reason: z.string(),
+    /** A question of the run already waits for a person: the turn ends as it does after a recorded one. */
+    waiting: z.literal(true).optional(),
+    stop: z.boolean(),
+  }),
 ]);
 export type ReportQuestionResponse = z.infer<typeof ReportQuestionResponseSchema>;
 
@@ -823,6 +902,13 @@ export const ReadRepoRequestSchema = z.object({
   key: z.string().trim().min(1).max(255),
   /** The default branch when omitted. */
   branch: z.string().trim().min(1).max(255).optional(),
+});
+
+/** Runner-local, scope and implement: the branches of a workspace repository, without cloning it. */
+export const ListBranchesRequestSchema = z.object({
+  key: z.string().trim().min(1).max(255),
+  /** Only branches whose name contains this text, whatever its case: an issue key, for example. */
+  contains: z.string().trim().min(1).max(255).optional(),
 });
 
 /** Validated like proposal repositories and against the repository cap. */

@@ -130,7 +130,7 @@ export class CloudAgentRunIssueReader {
     workspaceId: string,
     jiraIssueId: string,
     options: IssueReadOptions = {},
-  ): Promise<{ issueKey: string; markdown: string; epicKey: string | null }> {
+  ): Promise<{ issueKey: string; markdown: string; epicKey: string | null; childKeys: string[] }> {
     const childText = options.children !== false;
     const connector = await this.connector(workspaceId);
     const issue = await this.readIssue(connector, jiraIssueId, ISSUE_FIELDS);
@@ -195,6 +195,7 @@ export class CloudAgentRunIssueReader {
       markdown: [document, ...extras.map((section) => `${section}\n`)].join('\n'),
       // The parent's key and type come with the issue, even when the epic itself is outside the projects.
       epicKey: isEpic(fields.issuetype) ? issueKey : isEpic(record(epic.fields).issuetype) ? text(epic.key) : null,
+      childKeys: epicChildren.map((child) => child.key),
     };
   }
 

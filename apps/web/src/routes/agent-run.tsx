@@ -1,3 +1,4 @@
+import { DownloadIcon } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
@@ -12,6 +13,7 @@ import {
   continueAgentRun,
   renameAgentRun,
   rerunAgentRun,
+  startAgentRun,
 } from '@/api/queries/agent-runs';
 import { meQueryOptions } from '@/api/queries/me';
 import { PageHead } from '@/components/page-head';
@@ -41,16 +43,18 @@ import {
   waitingForRunnerSince,
 } from '@/features/agent-runs/agent-run-presentation';
 import { type ActivityDrawer, RunActivityDrawer } from '@/features/agent-runs/RunActivityDrawers';
+import { isBatch } from '@/features/agent-runs/question-counts';
+import { downloadQuestionsCsv } from '@/features/agent-runs/questions-csv';
 import { RunConsultants } from '@/features/agent-runs/RunConsultants';
 import { RunConversation } from '@/features/agent-runs/RunConversation';
 import { RunStatusStrip } from '@/features/agent-runs/RunStatusStrip';
 import { askForRunNotifications } from '@/features/agent-runs/RunNotifications';
-import { ArtifactCards, ChangeCard, StageRail } from '@/features/agent-runs/RunRail';
+import { ArtifactCards, ChangeCard, EpicCard, StageRail } from '@/features/agent-runs/RunRail';
 import type { AgentRun, AgentRunDetail } from '@/features/agent-runs/types';
 import { useStickToBottom } from '@/features/agent-runs/use-stick-to-bottom';
 import { hasAdminAccess } from '@/lib/roles';
 
-import { findWorkspace } from './workspace';
+import { findWorkspace, useHideShellChrome } from './workspace';
 
 const TRIGGER_LABELS: Record<string, string> = {
   jira_label: 'Jira label',
@@ -101,7 +105,50 @@ function RerunAction({ wsId, slug, run }: { wsId: string; slug: string; run: Age
   );
 }
 
-function ContinueForm({ wsId, run }: { wsId: string; run: AgentRun }) {
+/** One click starts a run of the workflow a Jira trigger starts, on every story of the plan that is ready for one. */
+function StartReadyStories({ wsId, run }: { wsId: string; run: AgentRunDetail }) {
+  const queryClient = useQueryClient();
+  const ready = (run.epic?.stories ?? []).filter((story) => story.ready).map(({ key }) => key);
+  const mutation = useMutation({
+    mutationFn: async (keys: string[]) => {
+      const results = await Promise.allSettled(
+        keys.map((issueKey) => startAgentRun({ wsId, workflow: 'default', issueKey })),
+      );
+      const refused = results.flatMap((result, index) =>
+        result.status === 'rejected'
+          ? [`${keys[index]}: ${result.reason instanceof ApiError ? result.reason.message : 'failed to start'}`]
+          : [],
+      );
+      if (refused.length) throw new Error(refused.join(' '));
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['ws', wsId, 'agent-runs', run.id] });
+      void queryClient.invalidateQueries({ queryKey: ['ws', wsId, 'agent-runs', 'list'] });
+    },
+  });
+  if (ready.length === 0 && !mutation.error) return null;
+  return (
+    <div className="mt-2 flex flex-col gap-1">
+      {ready.length > 0 && (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={mutation.isPending}
+          onClick={() => {
+            askForRunNotifications();
+            mutation.mutate(ready);
+          }}
+        >
+          {mutation.isPending ? 'Starting…' : `Start ready stories (${ready.length})`}
+        </Button>
+      )}
+      <span className="text-[12px] text-ink-3">{ready.join(', ')}</span>
+      {mutation.error && <span className="text-[12px] text-danger-text">{mutation.error.message}</span>}
+    </div>
+  );
+}
+
+function ContinueForm({ wsId, run, hidden }: { wsId: string; run: AgentRun; hidden: boolean }) {
   const queryClient = useQueryClient();
   const textId = useId();
   const [text, setText] = useState('');
@@ -118,6 +165,7 @@ function ContinueForm({ wsId, run }: { wsId: string; run: AgentRun }) {
   return (
     <form
       aria-label="Continue the run"
+      hidden={hidden}
       className="flex flex-col gap-2 rounded-xl border border-border-soft p-3"
       onSubmit={(event) => {
         event.preventDefault();
@@ -227,6 +275,18 @@ function RenameAction({ wsId, run }: { wsId: string; run: AgentRunDetail }) {
         </span>
       )}
     </form>
+  );
+}
+
+/** Only for a run that asked a round of questions as one request: every question asked in the run, with its answer. */
+function DownloadQuestionsAction({ run }: { run: AgentRunDetail }) {
+  const questions = run.questions ?? [];
+  if (!questions.some(isBatch)) return null;
+  return (
+    <Button size="sm" variant="outline" onClick={() => downloadQuestionsCsv(run, questions)}>
+      <DownloadIcon aria-hidden="true" />
+      Download questions and answers
+    </Button>
   );
 }
 
@@ -340,8 +400,35 @@ function RunPage({
     const linked = spec !== undefined || result !== undefined;
     setPanel(linked ? null : next);
     if (linked || drawer !== panel)
-      void navigate({ search: { spec, changes: (next?.kind === 'spec' && next.changes) || undefined, result } });
+      void navigate({
+        search: (prev) => ({
+          focus: prev.focus,
+          spec,
+          changes: (next?.kind === 'spec' && next.changes) || undefined,
+          result,
+        }),
+      });
   };
+  // Full screen is a view of this page, not another page: what is typed in a question stays as it is.
+  // Replacing the entry keeps Back for leaving the page, not for undoing the toggle.
+  const focus = search.focus === true;
+  const setFocus = (on: boolean) =>
+    void navigate({ search: (prev) => ({ ...prev, focus: on || undefined }), replace: true });
+  useHideShellChrome(focus);
+  const drawerOpen = drawer !== null;
+  useEffect(() => {
+    if (!focus || drawerOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      // Escape in a field belongs to the field: it cancels a composition or closes a suggestion list.
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select')))
+        return;
+      void navigate({ search: (prev) => ({ ...prev, focus: undefined }), replace: true });
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [focus, drawerOpen, navigate]);
   const { refetch } = timeline;
   const shownStatus = useRef(run.status);
   // Polling stops when the run ends; the events written as it ended are read once more.
@@ -357,6 +444,13 @@ function RunPage({
     (node) => node.closest('main'),
     openItemId && `run-${openItemId}`,
   );
+  // Entering or leaving full screen changes what is above the open question; keep it in view.
+  const shownFocus = useRef(focus);
+  useEffect(() => {
+    if (shownFocus.current === focus) return;
+    shownFocus.current = focus;
+    if (openItemId) document.getElementById(`run-${openItemId}`)?.scrollIntoView?.({ block: 'start' });
+  }, [focus, openItemId]);
 
   const now = new Date();
   const events = timeline.data ?? [];
@@ -371,6 +465,7 @@ function RunPage({
   return (
     <>
       <PageHead
+        hidden={focus}
         title={runName(run)}
         sub={
           <>
@@ -397,13 +492,19 @@ function RunPage({
         right={
           <>
             {canManage && <RenameAction wsId={wsId} run={run} />}
+            <DownloadQuestionsAction run={run} />
             <CancelAction wsId={wsId} run={run} />
             <RerunAction wsId={wsId} slug={slug} run={run} />
           </>
         }
       />
-      <div ref={page} className="grid items-start gap-5 md:grid-cols-[260px_minmax(0,1fr)]">
-        <aside className="flex flex-col gap-3 md:sticky md:top-3">
+      <div
+        ref={page}
+        className={
+          focus ? 'mx-auto w-full max-w-[1100px]' : 'grid items-start gap-5 md:grid-cols-[260px_minmax(0,1fr)]'
+        }
+      >
+        <aside hidden={focus} className="flex flex-col gap-3 md:sticky md:top-3">
           <StageRail
             stages={stages}
             span={runSpan(run, stages, now)}
@@ -412,11 +513,14 @@ function RunPage({
           />
           <ArtifactCards run={run} specs={proposals} activity={activity.data} onOpen={setDrawer} />
           <ChangeCard slug={slug} run={run} />
+          <EpicCard slug={slug} run={run}>
+            <StartReadyStories wsId={wsId} run={run} />
+          </EpicCard>
           {run.workflow.repositories === 'none' && <RunConsultants wsId={wsId} run={run} />}
           <RunDetails run={run} />
         </aside>
         <div className="flex min-w-0 flex-col gap-3">
-          <RunStatusStrip run={run} />
+          <RunStatusStrip run={run} focus={focus} onFocus={setFocus} />
           <RunConversation
             wsId={wsId}
             run={run}
@@ -424,9 +528,10 @@ function RunPage({
             tasks={isTerminalStatus(run.status) ? [] : currentTasks(events)}
             waitingSince={waitingForRunnerSince(run)}
             now={now}
+            focus={focus}
             onOpen={setDrawer}
           />
-          <ContinueForm wsId={wsId} run={run} />
+          <ContinueForm wsId={wsId} run={run} hidden={focus} />
         </div>
       </div>
       <RunActivityDrawer

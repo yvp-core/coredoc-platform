@@ -15,6 +15,7 @@ import {
   type RepositoryReport,
   RUNNER_LEASE_HEADER,
   RUNNER_PROTOCOL_VERSION,
+  ScopeAcceptancePolicy,
   ToolAccess,
   type WorkflowShape,
 } from '@coredoc/core/agent-runner';
@@ -537,6 +538,46 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
     const sessions = [outline, draft, redraft, publish].map((turn) => turn.body.run.sessionId as string);
     expect(sessions[2]).toBe(sessions[1]);
     expect(new Set(sessions).size).toBe(3);
+  });
+
+  it('a workflow that declares its acceptance goes by it, not by the workspace setting; a start that names a policy still wins', async () => {
+    const auto = await advertise([
+      workflow('auto', { phases: THREE.phases, acceptance: ScopeAcceptancePolicy.Automatic }),
+    ]);
+    const proposed = async (body: Record<string, unknown>) => {
+      const { body: run } = await start({ workflow: 'auto', ...body }).expect(201);
+      const turn = await claimTurn(auto);
+      expect((await turnCall(turn, 'propose-scope', proposal).expect(200)).body.accepted).toBe(true);
+      await complete(turn).expect(200);
+      const { status, phase, scopeAcceptancePolicy } = await detail(run.id);
+      return { status, phase, scopeAcceptancePolicy };
+    };
+
+    // The waiting run first: an accepted one queues its next turn, which the next claim would take.
+    expect(await proposed({ scopeAcceptancePolicy: 'required' })).toEqual({
+      status: 'awaiting_scope_acceptance',
+      phase: 'outline',
+      scopeAcceptancePolicy: 'required',
+    });
+    expect(await proposed({})).toEqual({ status: 'running', phase: 'draft', scopeAcceptancePolicy: 'automatic' });
+  });
+
+  it('a workflow that ends on an accepted proposal is done once a person accepts it, with no further turn', async () => {
+    const plan = workflow('plan', {
+      delivery: DeliveryKind.None,
+      phases: [{ id: 'plan', gate: PhaseGate.Acceptance }],
+    });
+    const planner = await advertise([plan]);
+    const { body: run } = await start({ workflow: 'plan' }).expect(201);
+    const turn = await claimTurn(planner);
+    expect((await turnCall(turn, 'propose-scope', proposal).expect(200)).body.accepted).toBe(true);
+    await complete(turn).expect(200);
+    await act(run.id, 'specs/1/accept').expect(200);
+
+    await sweep.tick();
+    await sweep.tick();
+    expect(await detail(run.id)).toMatchObject({ status: 'done', currentTurn: null });
+    expect(await prisma.cloudAgentRunTurn.count({ where: { runId: run.id } })).toBe(1);
   });
 
   describe('a workflow without repositories or delivery', () => {
@@ -1377,7 +1418,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: workflows (PostgreSQL int
       expect(await consultantRecord(runId)).toEqual([
         expect.objectContaining({
           questions: [expect.objectContaining({ index: 0, question: 'Which layout applies?' })],
-          otherOpen: 2,
+          otherOpen: 1,
         }),
       ]);
     });

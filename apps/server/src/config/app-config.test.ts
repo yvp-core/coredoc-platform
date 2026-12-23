@@ -203,6 +203,19 @@ describe('loadAppConfig — INTENT_ROLES (temporary intent rollout)', () => {
   });
 });
 
+describe('loadAppConfig — Slack for agent runs', () => {
+  it('is on with the bot token and the workspace, and refuses one without the other', () => {
+    expect(loadAppConfig({}, 'worker').connectors.slack).toBeUndefined();
+    expect(
+      loadAppConfig({ SLACK_BOT_TOKEN: ' xoxb-test ', SLACK_WORKSPACE_ID: 'ws-1' }, 'worker').connectors.slack,
+    ).toEqual({ botToken: 'xoxb-test', workspaceId: 'ws-1' });
+    expect(() => loadAppConfig({ SLACK_BOT_TOKEN: 'xoxb-test' }, 'worker')).toThrow(/SLACK_WORKSPACE_ID/);
+    expect(() => loadAppConfig({ SLACK_WORKSPACE_ID: 'ws-1', SLACK_BOT_TOKEN: ' ' }, 'worker')).toThrow(
+      /SLACK_BOT_TOKEN/,
+    );
+  });
+});
+
 describe('loadAppConfig — Google for agent runs', () => {
   const PRIVATE_KEY = '-----BEGIN PRIVATE KEY-----\nMIItest\n-----END PRIVATE KEY-----\n';
   const KEY = JSON.stringify({

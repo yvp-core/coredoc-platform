@@ -168,8 +168,10 @@ const workspaceAgentRunsRoute = createRoute({
 const workspaceAgentRunRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: '/agent-runs/$runId',
-  // The open document and its version live in the URL so a link to them can be shared.
-  validateSearch: (search: Record<string, unknown>): { spec?: number; changes?: boolean; result?: number } => {
+  // The open document and its version live in the URL so a link to them can be shared; so does the full-screen view of the open questions.
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { spec?: number; changes?: boolean; result?: number; focus?: boolean } => {
     const version = (value: unknown) => {
       const number = Number(value);
       return Number.isInteger(number) && number > 0 ? number : undefined;
@@ -179,6 +181,7 @@ const workspaceAgentRunRoute = createRoute({
       spec,
       changes: spec !== undefined && (search.changes === true || search.changes === 1) ? true : undefined,
       result: spec === undefined ? version(search.result) : undefined,
+      focus: search.focus === true || search.focus === 1 ? true : undefined,
     };
   },
   component: WorkspaceAgentRun,

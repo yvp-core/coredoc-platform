@@ -1,4 +1,6 @@
 /** Only what a person needs to follow the run; raw agent activity stays in the trace. */
+import { useCallback, useState } from 'react';
+
 import { Button } from '@/components/ui/button';
 import { plural } from '@coredoc/core/browser/format';
 import { IntentMarkdown } from '@/features/intent/intent-markdown';
@@ -8,7 +10,7 @@ import { cn } from '@/lib/utils';
 import { type ConversationItem, durationText } from './agent-run-page';
 import { type AgentTask, isGatedPhase, TASK_STATUS_LABELS, workflowLabels } from './agent-run-presentation';
 import { clockTime } from './agent-run-trace';
-import { AnsweredQuestion, QuestionCard } from './QuestionCard';
+import { AnsweredQuestion, type ClosedUnsaved, QuestionCard } from './QuestionCard';
 import type { ActivityDrawer } from './RunActivityDrawers';
 import { editedVersionLabel } from './ScopeReview';
 import type { AgentRunDetail, AgentRunTurnActivity } from './types';
@@ -139,12 +141,19 @@ function Item({
   run,
   item,
   now,
+  focus,
+  unsaved,
+  onClosedUnsaved,
   onOpen,
 }: {
   wsId: string;
   run: AgentRunDetail;
   item: ConversationItem;
   now: Date;
+  focus: boolean;
+  /** By request: the topics of answers typed in its card and not saved when it closed. */
+  unsaved: Record<string, string[]>;
+  onClosedUnsaved: ClosedUnsaved;
   onOpen: (drawer: ActivityDrawer) => void;
 }) {
   switch (item.kind) {
@@ -259,14 +268,18 @@ function Item({
       if (item.open) {
         return (
           // The margin clears the status strip pinned above the conversation.
-          <li id={`run-${item.id}`} className="grid scroll-mt-20 grid-cols-[28px_minmax(0,1fr)] gap-3">
-            <Avatar tone="ask">?</Avatar>
-            <div className="min-w-0 max-w-[100ch]">
+          <li
+            id={`run-${item.id}`}
+            className={cn('scroll-mt-20', !focus && 'grid grid-cols-[28px_minmax(0,1fr)] gap-3')}
+          >
+            {!focus && <Avatar tone="ask">?</Avatar>}
+            <div className={cn('min-w-0', !focus && 'max-w-[100ch]')}>
               <QuestionCard
                 wsId={wsId}
                 run={run}
                 question={item.question}
                 onOpenDraft={(version) => onOpen({ kind: 'spec', version })}
+                onClosedUnsaved={onClosedUnsaved}
               />
             </div>
           </li>
@@ -274,8 +287,17 @@ function Item({
       }
       return (
         <Message id={item.id} tone="ask" avatar="?">
-          <Who label={item.question.kind === 'repository_request' ? 'Repository request' : 'Question'} at={item.at} />
-          <AnsweredQuestion question={item.question} onOpenDraft={(version) => onOpen({ kind: 'spec', version })} />
+          <Who
+            label={
+              item.question.kind === 'repository_request' ? 'Repository request' : item.question.label || 'Question'
+            }
+            at={item.at}
+          />
+          <AnsweredQuestion
+            question={item.question}
+            onOpenDraft={(version) => onOpen({ kind: 'spec', version })}
+            unsaved={unsaved[item.question.requestId]}
+          />
         </Message>
       );
     case 'withheld':
@@ -374,6 +396,12 @@ function Item({
           <span className={item.status === 'failed' ? 'text-danger-text' : undefined}>{item.text}</span>
         </Event>
       );
+    case 'fallback':
+      return (
+        <Event id={item.id} at={item.at} tone="warn">
+          {item.text}
+        </Event>
+      );
     case 'continued':
       return (
         <Message id={item.id} tone="you" avatar={item.automatic ? 'CI' : 'YOU'}>
@@ -395,6 +423,7 @@ export function RunConversation({
   tasks,
   waitingSince,
   now,
+  focus = false,
   onOpen,
 }: {
   wsId: string;
@@ -403,16 +432,40 @@ export function RunConversation({
   tasks: AgentTask[];
   waitingSince: string | null;
   now: Date;
+  /** Only the questions waiting for an answer, at the width of the page. */
+  focus?: boolean;
   onOpen: (drawer: ActivityDrawer) => void;
 }) {
+  const [unsaved, setUnsaved] = useState<Record<string, string[]>>({});
+  const onClosedUnsaved = useCallback<ClosedUnsaved>(
+    (requestId, topics) => setUnsaved((all) => ({ ...all, [requestId]: topics })),
+    [],
+  );
+  // The same list either way, so an answer being typed stays in its card when the view changes.
+  const shown = focus ? items.filter((item) => item.kind === 'question' && item.open) : items;
   return (
-    <section aria-label="Conversation" className="relative min-w-0 pl-1">
-      <span aria-hidden className="absolute top-2 bottom-2 left-[17px] w-0.5 bg-border" />
+    <section aria-label="Conversation" className={cn('relative min-w-0', !focus && 'pl-1')}>
+      {!focus && <span aria-hidden className="absolute top-2 bottom-2 left-[17px] w-0.5 bg-border" />}
       <ol className="relative flex flex-col gap-3">
-        {items.map((item) => (
-          <Item key={item.id} wsId={wsId} run={run} item={item} now={now} onOpen={onOpen} />
+        {shown.map((item) => (
+          <Item
+            key={item.id}
+            wsId={wsId}
+            run={run}
+            item={item}
+            now={now}
+            focus={focus}
+            unsaved={unsaved}
+            onClosedUnsaved={onClosedUnsaved}
+            onOpen={onOpen}
+          />
         ))}
-        {tasks.length > 0 && (
+        {focus && shown.length === 0 && (
+          <li className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-[13.5px] text-ink-3">
+            No question is waiting for an answer.
+          </li>
+        )}
+        {!focus && tasks.length > 0 && (
           <li className="grid grid-cols-[28px_minmax(0,1fr)] gap-3">
             <span />
             <ul
@@ -434,7 +487,7 @@ export function RunConversation({
             </ul>
           </li>
         )}
-        {waitingSince && (
+        {!focus && waitingSince && (
           <li className="grid grid-cols-[28px_minmax(0,1fr)] gap-3">
             <span />
             <p className="rounded-lg bg-warn-wash px-3 py-2 text-[13px] text-warn-text">

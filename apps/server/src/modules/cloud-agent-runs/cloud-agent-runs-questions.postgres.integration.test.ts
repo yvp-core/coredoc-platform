@@ -19,11 +19,13 @@ import { buildPrismaAdapter } from '../../database/create-prisma-client.js';
 import { encrypt } from '../../database/encryption.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { PrismaClient } from '../../generated/prisma/client.js';
+import { SlackError } from '../../libs/slack/slack-client.js';
 import { JIRA_CLIENT_FACTORY } from '../delivery/jira-importer.service.js';
 import { graphRepoHashOf } from '../repos/repo-intent-identity.js';
 import { TokensController } from '../tokens/tokens.controller.js';
 import { TokensService } from '../tokens/tokens.service.js';
 import { CLOUD_AGENT_RUN_ARCHIVE_STORE } from './cloud-agent-run-archive.store.js';
+import { SLACK_NOTICES } from './cloud-agent-run-slack-notices.service.js';
 import { CloudAgentRunSweep } from './cloud-agent-run-sweep.service.js';
 import { CloudAgentRunnerController } from './cloud-agent-runner.controller.js';
 import { CloudAgentRunsController } from './cloud-agent-runs.controller.js';
@@ -42,6 +44,7 @@ const RUN = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6)}`;
 const ADMIN = { id: `${RUN}-admin`, email: 'admin@example.com' };
 const MEMBER = { id: `${RUN}-member`, email: 'member@example.com' };
 const OUTSIDER = { id: `${RUN}-outsider`, email: 'outsider@example.com' };
+const CONSULTANT = { id: `${RUN}-consultant`, email: 'consultant@example.com' };
 const VERSIONS = advertising({ runner: '0.0.1-test', sdk: '0.3.285' });
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -95,6 +98,22 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
   let issueSeed = 0;
   const jira = new FakeJira();
   const archives = new InMemoryArchiveStore();
+  const slack = {
+    users: new Map<string, string>(),
+    sent: [] as Array<{ userId: string; text: string }>,
+    failure: null as Error | null,
+    afterPost: null as (() => Promise<unknown>) | null,
+    async lookupUserByEmail(email: string) {
+      if (this.failure) throw this.failure;
+      return this.users.get(email) ?? null;
+    },
+    async postMessage(userId: string, text: string) {
+      if (this.failure) throw this.failure;
+      this.sent.push({ userId, text });
+      await this.afterPost?.();
+    },
+  };
+  const slackNotices = { client: slack, workspaceId: '' };
   let now = new Date();
 
   beforeAll(async () => {
@@ -113,6 +132,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
     await seedMembers(prisma, [
       { workspaceId, userId: ADMIN.id, email: ADMIN.email, role: 'admin' },
       { workspaceId, userId: MEMBER.id, email: MEMBER.email, role: 'member' },
+      { workspaceId, userId: CONSULTANT.id, email: CONSULTANT.email, role: 'consultant' },
     ]);
     const other = await prisma.workspace.create({ data: { name: `carq-other-${RUN}`, slug: `carq-other-${RUN}` } });
     otherWorkspaceId = other.id;
@@ -148,7 +168,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       },
     });
 
-    const users = new Map([ADMIN, MEMBER, OUTSIDER].map((user) => [user.id, user]));
+    const users = new Map([ADMIN, MEMBER, OUTSIDER, CONSULTANT].map((user) => [user.id, user]));
     const storage = configFromEnv().storage;
     const moduleRef = await Test.createTestingModule({
       controllers: [CloudAgentRunsController, CloudAgentRunnerController, TokensController],
@@ -160,6 +180,7 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
         { provide: CLOUD_AGENT_RUNS_CLOCK, useValue: () => now },
         { provide: JIRA_CLIENT_FACTORY, useValue: () => jira.client() },
         { provide: CLOUD_AGENT_RUN_ARCHIVE_STORE, useValue: archives },
+        { provide: SLACK_NOTICES, useValue: slackNotices },
         { provide: STORAGE_CONFIG, useValue: { ...storage, r2: { ...storage.r2, endpoint: 'https://r2.example' } } },
         {
           provide: AuthService,
@@ -219,6 +240,11 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       where: { workspaceId, state: { in: ['queued', 'claimed'] } },
       data: { state: 'abandoned' },
     });
+    slack.users = new Map([[MEMBER.email, 'U_MEMBER']]);
+    slack.sent = [];
+    slack.failure = null;
+    slack.afterPost = null;
+    slackNotices.workspaceId = workspaceId;
     now = new Date(now.getTime() + 30 * DAY);
   });
 
@@ -388,6 +414,25 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       expect((await claimTurn()).body.answer.answers).toEqual({ [COLOUR]: 'Brand green', [FORMATS]: 'CSV' });
     });
 
+    it('refuses a round of questions as one request, and five questions in one call, from a workflow without question batches', async () => {
+      const run = await startRun();
+      const turn = await claimTurn();
+      const five = Array.from({ length: 5 }, (_, index) => ({
+        ...question().questions[0]!,
+        question: `${COLOUR} (${index + 1})`,
+      }));
+
+      const batch = await turnCall(turn, 'questions', { toolUseId: 'ask_questions', questions: five, batch: {} });
+      const call = await turnCall(turn, 'questions', { toolUseId: 'toolu_ask_5', questions: five });
+
+      expect(batch.status).toBe(200);
+      expect(batch.body).toMatchObject({ state: 'refused', stop: false });
+      expect(call.body).toEqual({ state: 'refused', reason: 'One call asks at most 4 questions.', stop: false });
+      const after = await detail(run.id);
+      expect(after.status).toBe('running');
+      expect(after.questions).toEqual([]);
+    });
+
     it('a lease that expires after the turn parked a question completes the turn as paused', async () => {
       const run = await startRun();
       const turn = await claimTurn();
@@ -403,6 +448,92 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
 
       await answer(run.id, reported.body.requestId, goodAnswers).expect(200);
       expect(await pendingTurns(run.id)).toEqual([expect.objectContaining({ state: 'queued' })]);
+    });
+
+    it('hands the answers saved so far on a round of questions to the run, for whoever may answer and continue it, and the turn that asked queues the one resume', async () => {
+      const run = await startRun();
+      const turn = await claimTurn();
+      const stamp = { answeredBy: MEMBER.id, answeredAt: now.toISOString() };
+      const round = await prisma.cloudAgentRunQuestion.create({
+        data: {
+          workspaceId,
+          runId: run.id,
+          kind: 'clarification',
+          phase: 'scope',
+          state: 'open',
+          toolUseId: 'ask_questions:Round 2',
+          questions: [1, 2, 3].map((n) => ({ ...question().questions[0]!, question: `${COLOUR} (${n})` })),
+          answers: [{ labels: ['Blue'], ...stamp }, null, { labels: [], other: 'Brand green', ...stamp }],
+          askedInTurnId: turn.id,
+          askedAt: now,
+        },
+      });
+      await prisma.cloudAgentRun.update({ where: { id: run.id }, data: { status: 'awaiting_answer' } });
+      const handOver = (user: { id: string }, inWorkspace = workspaceId) =>
+        api()
+          .post(
+            `/api/v1/workspaces/${inWorkspace}/cloud-agent-runs/${run.id}/questions/${round.requestId}/save-in-part`,
+          )
+          .set('Authorization', human(user));
+      const rules = (workflowAccess: object, workflowResponders: object) =>
+        api()
+          .put(`${runsBase()}/settings`)
+          .set('Authorization', human(ADMIN))
+          .send({ workflowAccess, workflowResponders })
+          .expect(200);
+      const ADMINS = { default: { minRole: 'admin' } };
+
+      await handOver(CONSULTANT).expect(403);
+      expect((await handOver(OUTSIDER, otherWorkspaceId).expect(404)).body.code).toBe('RUN_NOT_FOUND');
+      // It takes both the access to start the workflow and the access to answer its runs.
+      try {
+        for (const [access, responders] of [
+          [ADMINS, {}],
+          [{}, ADMINS],
+        ]) {
+          await rules(access!, responders!);
+          expect((await handOver(MEMBER).expect(403)).body).toMatchObject({
+            code: 'WORKFLOW_NOT_ALLOWED',
+            message: expect.stringContaining('handing a run of workflow "default" its saved answers'),
+          });
+        }
+      } finally {
+        await rules({}, {});
+      }
+      expect(await detail(run.id)).toMatchObject({ status: 'awaiting_answer', openQuestion: { state: 'open' } });
+
+      const handed = await handOver(MEMBER).expect(200);
+      expect(handed.body).toMatchObject({ status: 'running', openQuestion: null });
+      expect(handed.body.questions).toEqual([
+        expect.objectContaining({
+          state: 'answered',
+          batch: true,
+          label: 'Round 2',
+          answeredBy: MEMBER.id,
+          slots: [
+            expect.objectContaining({ labels: ['Blue'] }),
+            null,
+            expect.objectContaining({ other: 'Brand green' }),
+          ],
+        }),
+      ]);
+      // The turn that asked is still ending, so it queues the resume.
+      expect((await pendingTurns(run.id)).map((pending) => pending.id)).toEqual([turn.id]);
+      expect((await handOver(MEMBER).expect(409)).body.code).toBe('QUESTION_ALREADY_ANSWERED');
+
+      await complete(turn).expect(200);
+      const pending = await pendingTurns(run.id);
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.inputText).toBe(
+        [
+          'The answers of Round 2 were saved before all its questions were answered. These are the answers saved so far to its 3 questions, in the order of the file:',
+          '1. Blue',
+          '2.',
+          '3. Brand green',
+          'A number with nothing after it has no answer yet.',
+          'Continue where you stopped.',
+        ].join('\n'),
+      );
     });
 
     it('a member of another workspace cannot answer through it', async () => {
@@ -608,6 +739,177 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: questions and policies (P
       now = new Date(now.getTime() + 7 * DAY + HOUR);
       await sweep.tick();
       expect(await detail(run.id)).toMatchObject({ status: 'failed', failureCode: 'waiting_expired' });
+    });
+  });
+  describe('Slack message to the member who started the run', () => {
+    const warnings = async (runId: string) =>
+      (await prisma.cloudAgentRunEvent.findMany({ where: { runId }, orderBy: { seq: 'asc' } }))
+        .map((event) => event.payload as { code?: string; text?: string })
+        .filter((payload) => payload.code === 'warning')
+        .map((payload) => payload.text);
+
+    async function parkQuestion() {
+      const run = await startRun();
+      const turn = await claimTurn();
+      const reported = await turnCall(turn, 'questions', question()).expect(200);
+      await complete(turn).expect(200);
+      return { run, requestId: reported.body.requestId as string, issueKey: `PROJ-${issueSeed}` };
+    }
+
+    it('goes out once per wait, with the issue key and the run link and nothing the agent wrote', async () => {
+      const { run, requestId, issueKey } = await parkQuestion();
+      await sweep.tick();
+      await sweep.tick();
+
+      expect(slack.sent).toHaveLength(1);
+      expect(slack.sent[0].userId).toBe('U_MEMBER');
+      expect(slack.sent[0].text).toMatch(/has questions and waits for your answers: /);
+      expect(slack.sent[0].text).toContain(`${issueKey} `);
+      const [line, waiting, ...rest] = slack.sent[0].text.split('\n');
+      expect(line!.endsWith(`/w/carq-${RUN}/agent-runs/${run.id}`)).toBe(true);
+      expect(waiting).toBe('Questions waiting: 2.');
+      expect(rest).toEqual([]);
+      expect(slack.sent[0].text).not.toContain(COLOUR);
+
+      await answer(run.id, requestId, goodAnswers).expect(200);
+      const next = await claimTurn();
+      await turnCall(next, 'propose-scope', proposal()).expect(200);
+      await complete(next).expect(200);
+      await sweep.tick();
+
+      expect(slack.sent).toHaveLength(2);
+      expect(slack.sent[1].text).toMatch(/has a proposal and waits for you to accept it or send it back: /);
+      expect(slack.sent[1].text).not.toContain(proposal().title);
+      expect(await warnings(run.id)).toEqual([]);
+    });
+
+    it('finds the member by their Slack email when an admin set one', async () => {
+      const member = { workspaceId_userId: { workspaceId, userId: MEMBER.id } };
+      await prisma.workspaceMember.update({ where: member, data: { slackEmail: 'm@slack.example.com' } });
+      slack.users = new Map([['m@slack.example.com', 'U_ALIAS']]);
+      await parkQuestion();
+      await sweep.tick();
+      await prisma.workspaceMember.update({ where: member, data: { slackEmail: null } });
+
+      expect(slack.sent.map((sent) => sent.userId)).toEqual(['U_ALIAS']);
+    });
+
+    it('is not sent for a run of a workspace the Slack app does not serve', async () => {
+      slackNotices.workspaceId = otherWorkspaceId;
+      const { run } = await parkQuestion();
+      await sweep.tick();
+
+      expect(slack.sent).toEqual([]);
+      expect(await warnings(run.id)).toEqual([]);
+    });
+
+    it('is not sent for a wait that ended before the sweep, or for a run nobody started', async () => {
+      const answered = await parkQuestion();
+      await answer(answered.run.id, answered.requestId, goodAnswers).expect(200);
+      await claimTurn();
+
+      const unowned = await startRun();
+      await prisma.cloudAgentRun.update({ where: { id: unowned.id }, data: { startedBy: null } });
+      const turn = await claimTurn();
+      await turnCall(turn, 'questions', question()).expect(200);
+      await complete(turn).expect(200);
+
+      await sweep.tick();
+      expect(slack.sent).toEqual([]);
+      expect((await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: unowned.id } })).slackNotice).toBeNull();
+    });
+
+    it.each([
+      ['Slack does not know the email', () => slack.users.clear(), /Slack has no user with the email/],
+      ['Slack refuses the token', () => (slack.failure = new SlackError('token_revoked', false)), /\(token_revoked\)/],
+    ])('when %s the run gets one warning and keeps waiting', async (_name, arrange, reason) => {
+      const { run } = await parkQuestion();
+      arrange();
+      await sweep.tick();
+      await sweep.tick();
+
+      expect(slack.sent).toEqual([]);
+      expect(await warnings(run.id)).toEqual([expect.stringMatching(reason)]);
+      expect((await detail(run.id)).status).toBe('awaiting_answer');
+    });
+
+    it('leaves a wait that began after its claim to the sweep that claims that wait', async () => {
+      await parkQuestion();
+      const second = await parkQuestion();
+      // The sweep takes runs oldest first; both were created at the same test-clock instant.
+      await prisma.cloudAgentRun.update({
+        where: { id: second.run.id },
+        data: { createdAt: new Date(now.getTime() + 1000) },
+      });
+      slack.afterPost = () => {
+        slack.afterPost = null;
+        return prisma.cloudAgentRun.update({
+          where: { id: second.run.id },
+          data: {
+            waitingSince: new Date(now.getTime() + 1000),
+            slackNotice: { state: 'pending', attempts: 0, nextAttemptAt: now.toISOString() },
+          },
+        });
+      };
+
+      await sweep.tick();
+      expect(slack.sent).toHaveLength(1);
+      await sweep.tick();
+      expect(slack.sent).toHaveLength(2);
+    });
+
+    it('tells that the run ended, with the pull requests recorded for it', async () => {
+      const { run } = await parkQuestion();
+      await sweep.tick();
+      const url = 'https://github.com/acme/api/pull/7';
+      await prisma.cloudAgentRun.update({ where: { id: run.id }, data: { pullRequests: [{ url }] } });
+      now = new Date(now.getTime() + 7 * DAY + HOUR);
+      await sweep.tick();
+      await sweep.tick();
+
+      expect(slack.sent).toHaveLength(2);
+      expect(slack.sent[1].text).toMatch(/has failed: /);
+      expect(slack.sent[1].text).toContain(`/agent-runs/${run.id}\nPull request: ${url}`);
+    });
+
+    it('keeps the message of a second end that came while the first one was being sent', async () => {
+      const { run } = await parkQuestion();
+      now = new Date(now.getTime() + 7 * DAY + HOUR);
+      slack.afterPost = () => {
+        slack.afterPost = null;
+        return prisma.cloudAgentRun.update({
+          where: { id: run.id },
+          data: { slackNotice: { state: 'pending', attempts: 0, nextAttemptAt: now.toISOString() } },
+        });
+      };
+
+      await sweep.tick();
+      expect(slack.sent).toHaveLength(1);
+      await sweep.tick();
+      expect(slack.sent).toHaveLength(2);
+    });
+
+    it('is retried while Slack cannot be reached, and given up after five attempts', async () => {
+      const recovered = await parkQuestion();
+      slack.failure = new SlackError('http_503', true);
+      await sweep.tick();
+      await sweep.tick();
+      expect(await warnings(recovered.run.id)).toEqual([]);
+      slack.failure = null;
+      now = new Date(now.getTime() + 61_000);
+      await sweep.tick();
+      expect(slack.sent).toHaveLength(1);
+
+      const lost = await parkQuestion();
+      slack.failure = new TypeError('fetch failed');
+      for (let attempt = 1; attempt <= 5; attempt += 1) {
+        expect(await warnings(lost.run.id)).toEqual([]);
+        await sweep.tick();
+        now = new Date(now.getTime() + 61_000);
+      }
+      expect(slack.sent).toHaveLength(1);
+      expect(await warnings(lost.run.id)).toEqual([expect.stringMatching(/Slack could not be reached/)]);
+      expect((await detail(lost.run.id)).status).toBe('awaiting_answer');
     });
   });
 });

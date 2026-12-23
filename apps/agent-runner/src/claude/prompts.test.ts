@@ -54,6 +54,7 @@ const implementTurn = (
 const candidates: BaseCandidates = {
   epicKey: 'PROJ-1',
   listings: [{ key: 'orders-api', defaultBranch: 'main', matching: ['feat/PROJ-1-exports'] }],
+  stories: [],
   unchecked: ['broken-api'],
 };
 
@@ -163,7 +164,12 @@ describe('the rule about the machine', () => {
 });
 
 describe('the documents of the change’s earlier runs', () => {
-  const from = { workflowTitle: 'PRD writer', runName: 'PROJ-7', submittedAt: '2026-10-09T08:00:00.000Z' };
+  const from = {
+    workflowTitle: 'PRD writer',
+    runName: 'PROJ-7',
+    submittedAt: '2026-10-09T08:00:00.000Z',
+    relation: 'change' as const,
+  };
   const changeDocuments: TurnAssignment['changeDocuments'] = {
     documents: [
       { ...from, kind: 'result', version: 3, title: '../../etc/Passwd: Orders\nexport!', markdown: '# PRD\n' },

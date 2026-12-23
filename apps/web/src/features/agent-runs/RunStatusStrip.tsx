@@ -1,3 +1,5 @@
+import { Maximize2, Minimize2 } from 'lucide-react';
+
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -14,7 +16,16 @@ const TONES = {
 } as const;
 
 /** Where the run stands, pinned over the conversation so it reads without scrolling. */
-export function RunStatusStrip({ run }: { run: AgentRunDetail }) {
+export function RunStatusStrip({
+  run,
+  focus,
+  onFocus,
+}: {
+  run: AgentRunDetail;
+  /** The open questions fill the window, with the rest of the page hidden. */
+  focus: boolean;
+  onFocus: (focus: boolean) => void;
+}) {
   const { text, tone, openItemId } = runStatusLine(run);
   return (
     <section
@@ -32,6 +43,19 @@ export function RunStatusStrip({ run }: { run: AgentRunDetail }) {
           >
             Go to the open question
           </Button>
+        )}
+        {focus ? (
+          <Button type="button" size="sm" title="Esc" onClick={() => onFocus(false)}>
+            <Minimize2 aria-hidden="true" />
+            Exit full screen
+          </Button>
+        ) : (
+          openItemId && (
+            <Button type="button" size="sm" variant="outline" onClick={() => onFocus(true)}>
+              <Maximize2 aria-hidden="true" />
+              Full screen
+            </Button>
+          )
         )}
       </div>
     </section>

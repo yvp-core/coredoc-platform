@@ -1042,6 +1042,119 @@ describe.skipIf(!TEST_DATABASE_URL)('cloud agent runs: delivery (PostgreSQL inte
       return { runId, issue, branch, reports };
     }
 
+    it('tells the continued run the answers saved on a round of questions that was closed with the run, once', async () => {
+      const { runId } = await failedInImplement();
+      const option = (label: string) => ({ label, description: `${label} layout` });
+      const asked = (n: number) => ({
+        question: `Which layout suits section ${n}?`,
+        header: `Section ${n}`,
+        options: [option('Compact'), option('Detailed')],
+        multiSelect: false,
+      });
+      const stamp = { answeredBy: MEMBER.id, answeredAt: new Date().toISOString() };
+      const closed = await prisma.cloudAgentRunQuestion.create({
+        data: {
+          workspaceId,
+          runId,
+          kind: 'clarification',
+          phase: 'implement',
+          state: 'cancelled',
+          toolUseId: 'ask_questions:Round 2',
+          questions: [asked(1), asked(2), asked(3)],
+          answers: [
+            { labels: ['Compact'], ...stamp },
+            null,
+            { labels: [], other: 'Neither:\nsee the notes', ...stamp },
+          ],
+          askedAt: new Date(),
+        },
+      });
+
+      await continueRun(runId, 'Go on.').expect(200);
+      const turn = await claimTurn();
+      expect(turn.body.turn.inputText).toContain('Their message:\n\nGo on.');
+      expect(
+        turn.body.turn.inputText.endsWith(
+          [
+            '',
+            'The questions of Round 2 were closed before all were answered. These are the answers saved, in the order of the file:',
+            '1. Compact',
+            '2.',
+            '3. Neither: see the notes',
+          ].join('\n'),
+        ),
+      ).toBe(true);
+      expect((await prisma.cloudAgentRunQuestion.findUniqueOrThrow({ where: { id: closed.id } })).resumeTurnId).toBe(
+        turn.id,
+      );
+
+      // A second continuation does not repeat them.
+      await complete(turn, {
+        outcome: { kind: 'failed', code: 'github_error', reason: 'GitHub refused the push (Internal Server Error)' },
+      }).expect(200);
+      await continueRun(runId, 'Again.').expect(200);
+      expect((await claimTurn()).body.turn.inputText).not.toContain('were closed before all were answered');
+    });
+
+    it('hands the continued run the answers of a round whose resume turn never ran, in the words of the resume, once', async () => {
+      const { runId } = await failedInImplement();
+      const option = (label: string) => ({ label, description: `${label} layout` });
+      const asked = (n: number) => ({
+        question: `Which layout suits section ${n}?`,
+        header: `Section ${n}`,
+        options: [option('Compact'), option('Detailed')],
+        multiSelect: false,
+      });
+      const stamp = { answeredBy: MEMBER.id, answeredAt: new Date().toISOString() };
+      // Saved in part and handed to the run, which failed before any turn was queued for the answers.
+      const handed = await prisma.cloudAgentRunQuestion.create({
+        data: {
+          workspaceId,
+          runId,
+          kind: 'clarification',
+          phase: 'implement',
+          state: 'answered',
+          toolUseId: 'ask_questions:Round 2',
+          questions: [asked(1), asked(2), asked(3)],
+          answers: [
+            { labels: ['Compact'], ...stamp },
+            null,
+            { labels: [], other: 'Neither:\nsee the notes', ...stamp },
+          ],
+          askedAt: new Date(),
+          answeredAt: new Date(),
+          answeredBy: MEMBER.id,
+        },
+      });
+
+      await continueRun(runId, 'Go on.').expect(200);
+      const turn = await claimTurn();
+      expect(turn.body.turn.inputText).toContain('Their message:\n\nGo on.');
+      expect(
+        turn.body.turn.inputText.endsWith(
+          [
+            '',
+            'The answers of Round 2 were saved before all its questions were answered. These are the answers saved so far to its 3 questions, in the order of the file:',
+            '1. Compact',
+            '2.',
+            '3. Neither: see the notes',
+            'A number with nothing after it has no answer yet.',
+            'Continue where you stopped.',
+          ].join('\n'),
+        ),
+      ).toBe(true);
+      expect((await prisma.cloudAgentRunQuestion.findUniqueOrThrow({ where: { id: handed.id } })).resumeTurnId).toBe(
+        turn.id,
+      );
+
+      // The turn that carried them ran, though it failed: a second continuation does not repeat them.
+      await complete(turn, {
+        outcome: { kind: 'failed', code: 'github_error', reason: 'GitHub refused the push (Internal Server Error)' },
+      }).expect(200);
+      await continueRun(runId, 'Again.').expect(200);
+      expect((await claimTurn()).body.turn.inputText).not.toContain('were saved before all its questions');
+    });
+
     it('a run failed in implement reopens with a fresh allowance and one implement turn carrying the failure and the text', async () => {
       const { runId } = await failedInImplement();
       await prisma.cloudAgentRun.update({

@@ -12,6 +12,7 @@ import { EmptyNote } from '@/components/empty-note';
 import { cn } from '@/lib/utils';
 
 import { clockTime, skillLabel, type TraceRow, type TraceTone, traceTurns, transcriptPhases } from './agent-run-trace';
+import { savedInPart } from './question-counts';
 import { IntentDrawer, ResultDrawer, SpecDrawer } from './RunArtifactDrawers';
 import { RunDrawer } from './RunDrawer';
 import type { ReviewDraft } from './ScopeReview';
@@ -50,7 +51,7 @@ function chosen(question: AgentRunQuestion, index: number): string {
 
 function QuestionRow({ row }: { row: Extract<TraceRow, { kind: 'question' }> }) {
   const { question } = row;
-  const state = `${QUESTION_STATES[question.state]}${question.answeredAt ? ` ${clockTime(question.answeredAt)}` : ''}`;
+  const state = `${savedInPart(question) ? 'saved in part' : QUESTION_STATES[question.state]}${question.answeredAt ? ` ${clockTime(question.answeredAt)}` : ''}`;
   return (
     <li
       data-question={question.requestId}

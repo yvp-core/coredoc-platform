@@ -147,6 +147,10 @@ export const ListRunsQuerySchema = z.object({
   author: optionalParam(
     z.string({ error: 'author must be a user id' }).max(256, { error: 'author must be at most 256 characters' }),
   ),
+  /** The key of an epic: the runs on it and on its stories. */
+  epic: optionalParam(
+    z.string({ error: 'epic must be an issue key' }).max(64, { error: 'epic must be at most 64 characters' }),
+  ),
   /** Matches the issue key, the run's title and the issue's title, case-insensitively, anywhere in the text. */
   q: optionalParam(
     z
@@ -213,6 +217,19 @@ export const SaveAnswerSchema = AnswerSchema.extend({
   final: z.boolean({ error: 'final must be true or false' }),
 });
 export type SaveAnswerInput = z.output<typeof SaveAnswerSchema>;
+
+/** A consultant's return of a question to the team, with an optional comment for the team. */
+export const ReturnQuestionSchema = z
+  .object({
+    note: z
+      .string({ error: 'note must be a string' })
+      .trim()
+      .max(2_000, { error: 'note must be at most 2000 characters' })
+      .optional()
+      .transform((value) => value || undefined),
+  })
+  .strict();
+export type ReturnQuestionInput = z.output<typeof ReturnQuestionSchema>;
 
 /** Hands a question to the consultant, or takes it back with null. */
 export const SetAudienceSchema = z

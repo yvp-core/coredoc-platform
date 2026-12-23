@@ -181,6 +181,17 @@ export function saveAgentRunAnswer(params: {
   );
 }
 
+/** Hands the answers saved so far on an open round of questions to the run, which resumes with them. */
+export function saveAgentRunAnswersInPart(params: {
+  wsId: string;
+  runId: string;
+  requestId: string;
+}): Promise<AgentRunDetail> {
+  return request<AgentRunDetail>(`${base(params.wsId)}/${params.runId}/questions/${params.requestId}/save-in-part`, {
+    method: 'POST',
+  });
+}
+
 /** Hands an unsaved question to the consultant, or takes it back with null. */
 export function setAgentRunQuestionAudience(params: {
   wsId: string;

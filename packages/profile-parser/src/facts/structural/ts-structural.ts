@@ -1282,9 +1282,10 @@ export async function parseTsStructural(
   }
 
   // Assignments are collected file-wide (a write may be parsed after the declaration), so the
-  // reassigned flag is applied once the walk is complete.
+  // reassigned flag is applied once the walk is complete. Names are matched file-wide, so a
+  // `const` is exempt: a write to its name belongs to another function's `let`.
   for (const b of localBindings) {
-    if (assignedNames.has(b.name)) b.reassigned = true;
+    if (b.declarationKind !== 'const' && assignedNames.has(b.name)) b.reassigned = true;
   }
 
   // Keep only member accesses whose object name can name an enum from this file's perspective:

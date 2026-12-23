@@ -63,6 +63,19 @@ describe('resolveWorkspaceScope qualified target', () => {
     expect(scope.repoHashes).toEqual(['hashshifts']);
   });
 
+  it.each([
+    '/Users/dev/code/web-app',
+    '/Users/dev/workspaces/web-app/feature-branch',
+    '/Users/dev/code/web-app/packages/ui/',
+    'C:\\code\\web-app\\src',
+  ])('narrows on a filesystem path that names the repo in any segment: %s', (path) => {
+    expect(resolveWorkspaceScope(repos, path).resolvedRepos).toEqual(['web-app']);
+  });
+
+  it('takes the deepest segment when a path names two repos', () => {
+    expect(resolveWorkspaceScope(repos, '/code/api-server/vendor/web-app').resolvedRepos).toEqual(['web-app']);
+  });
+
   it('full scope (no target): resolvedRepos are names, repoHashes are keys, index-aligned', () => {
     const scope = resolveWorkspaceScope(repos);
     expect(scope.resolvedRepos).toEqual(['api-server', 'web-app']);

@@ -19,7 +19,9 @@ const MIB = 1024 * 1024;
 export const PROPOSE_SCOPE_TOOL = 'mcp__agent_run__propose_scope';
 export const SUBMIT_RESULT_TOOL = 'mcp__agent_run__submit_result';
 export const REQUEST_REPO_TOOL = 'mcp__agent_run__request_repo';
+export const ASK_QUESTIONS_TOOL = 'mcp__agent_run__ask_questions';
 export const READ_REPO_TOOL = 'mcp__agent_run__read_repo';
+export const LIST_BRANCHES_TOOL = 'mcp__agent_run__list_branches';
 export const READ_PR_FEEDBACK_TOOL = 'mcp__agent_run__read_pr_feedback';
 export const SAVE_PROGRESS_TOOL = 'mcp__agent_run__save_progress';
 export const ATTACH_ISSUE_TOOL = 'mcp__agent_run__attach_issue';
@@ -131,9 +133,23 @@ const CHANGE_DOCUMENTS_ARE_DATA =
 
 type ChangeDocument = NonNullable<TurnAssignment['changeDocuments']>['omitted'][number];
 
-function describeChangeDocument({ kind, version, title, submittedAt, runName, workflowTitle }: ChangeDocument): string {
+const RELATION_PREFIX = {
+  change: '',
+  epic: 'the specification of this issue’s epic: ',
+  sibling: 'another story of this issue’s epic: ',
+} as const;
+
+function describeChangeDocument({
+  kind,
+  version,
+  title,
+  submittedAt,
+  runName,
+  workflowTitle,
+  relation,
+}: ChangeDocument): string {
   return onOneLine(
-    `${kind === 'result' ? 'result document' : 'accepted proposal'} "${title}" (version ${version}, ${submittedAt}) of ${runName ? `run "${runName}"` : 'a run'} of workflow "${workflowTitle}"`,
+    `${RELATION_PREFIX[relation]}${kind === 'result' ? 'result document' : 'accepted proposal'} "${title}" (version ${version}, ${submittedAt}) of ${runName ? `run "${runName}"` : 'a run'} of workflow "${workflowTitle}"`,
   );
 }
 
@@ -178,9 +194,17 @@ export function changeDocumentFiles(turn: TurnAssignment): Array<{ name: string;
 function changeDocumentsBlock(turn: TurnAssignment, sourcePath: string): string[] {
   if (!turn.changeDocuments) return [];
   const dir = join(dirname(sourcePath), CHANGE_DOCUMENTS_DIR);
+  const { documents, omitted } = turn.changeDocuments;
+  const ofEpic = [...documents, ...omitted].some(({ relation }) => relation !== 'change');
+  const proposes = turn.workflow.phases.find(({ id }) => id === turn.turn.kind)?.gate === PhaseGate.Acceptance;
   return [
     '',
     `Earlier runs of the same change left documents in ${dir}; ${join(dir, CHANGE_DOCUMENTS_INDEX)} lists them. ${CHANGE_DOCUMENTS_ARE_DATA} The task source above still decides the task.`,
+    ...(ofEpic
+      ? [
+          `Some of them are the specification a person accepted for this issue’s epic and the documents of its other stories. Keep to the epic specification’s decisions for this story. Where this story must depart from one, say so ${proposes ? `in epicDeviations of ${PROPOSE_SCOPE_TOOL}` : 'in your result'} with the stories it affects; never change another story’s work for it.`,
+        ]
+      : []),
   ];
 }
 
@@ -253,6 +277,13 @@ export function runPreamble(turn: TurnAssignment, entrySkill?: string, methodOwn
     run.questionsPolicy === 'pause'
       ? '- A question parks this session for a person in Coredoc; their answer arrives when the session resumes. Ask everything you need in one AskUserQuestion call.'
       : '- No one answers questions during this run: an AskUserQuestion call is answered at once, and you decide on stated assumptions that you list in your run-control call.',
+    ...(turn.workflow.questionBatches
+      ? [
+          run.questionsPolicy === 'pause'
+            ? `- A whole round of prepared questions goes to people as one request: write them to a JSON file and call ${ASK_QUESTIONS_TOOL} with its path. It ends your turn, and the answers arrive numbered in the order of the file. AskUserQuestion keeps its four questions a call.`
+            : `- A whole round of prepared questions is one request: write them to a JSON file and call ${ASK_QUESTIONS_TOOL} with its path; it is answered at once with one answer for all of them, as an AskUserQuestion call is.`,
+        ]
+      : []),
     ...(run.questionsPolicy === 'pause'
       ? [
           final
@@ -303,14 +334,16 @@ function runControlLines(turn: TurnAssignment, final: boolean, repositories: boo
   }
   if (!final) {
     return [
-      `- ${READ_REPO_TOOL}: read a workspace repository at a branch (its default branch when omitted), as a shallow read-only clone in this turn; it answers with the path. Nothing from this phase is pushed.`,
-      `- ${PROPOSE_SCOPE_TOOL}: propose the scope — the specification markdown, a title and summary, every affected repository by its durable repository key with the reason and what changes there, the merge order, risks, intent references, assumptions, seed repositories you leave out with a reason, and candidates for the PRD (each open product question with what it blocks). It answers with errors when a rule is broken; fix them and call it again. A recorded proposal is published to reviewers when your turn ends.`,
+      `- ${READ_REPO_TOOL}: read a workspace repository at a branch (its default branch when omitted), as a shallow read-only clone in this turn; it answers with the path and how many more repositories this turn may read. Nothing from this phase is pushed.`,
+      `- ${LIST_BRANCHES_TOOL}: list a workspace repository's branches without cloning it; use it to find a branch name, never guess one.`,
+      `- ${PROPOSE_SCOPE_TOOL}: propose the scope — the specification markdown, a title and summary, every affected repository by its durable repository key with the reason and what changes there, the merge order, risks, intent references, assumptions, seed repositories you leave out with a reason, and candidates for the PRD (each open product question with what it blocks). When the finding is that no repository needs a change, set noCodeChange and list no repositories: accepting that proposal ends the run with the specification as its outcome, so the specification must carry everything a person needs, and no implement phase follows. It answers with errors when a rule is broken; fix them and call it again. A recorded proposal is published to reviewers when your turn ends.`,
     ];
   }
   return [
     ...(turn.branchScan
       ? [
           `- ${READ_REPO_TOOL}: read a workspace repository at a branch (its default branch when omitted), as a shallow read-only clone for reference; it answers with the path. Nothing in it is pushed: ask with ${REQUEST_REPO_TOOL} for a repository the change must modify.`,
+          `- ${LIST_BRANCHES_TOOL}: list a workspace repository's branches without cloning it.`,
         ]
       : []),
     `- ${READ_PR_FEEDBACK_TOOL}: reads the checks and the review feedback on this run's pull requests.`,
@@ -453,6 +486,15 @@ function candidatesBlock(candidates: BaseCandidates | null): string[] {
     candidates.listings.length
       ? 'Every other repository has only its default branch for this epic.'
       : 'No repository has a branch for this epic: use the default branches.',
+    ...(candidates.stories.length
+      ? [
+          'Run branches of other stories of this epic, with the repositories that have them:',
+          ...candidates.stories.map(
+            ({ issueKey, branch, repositories }) => `- ${issueKey}: ${branch} (${repositories.join(', ')})`,
+          ),
+          'When this story builds on another story’s work in a repository, base that repository on the story’s branch: each story keeps its own pull request.',
+        ]
+      : []),
     ...(candidates.unchecked.length
       ? [`These repositories could not be checked: ${candidates.unchecked.join(', ')}.`]
       : []),

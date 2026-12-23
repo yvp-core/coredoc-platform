@@ -35,6 +35,9 @@ import { CALLER_CAP, ENTRYPOINT_CAP, capped } from '../../impact-caps.js';
 /**
  * Handle find_callers tool
  */
+/** Same-named functions fetched for a qualified miss; the name is a substring pattern, so leave room. */
+const SAME_NAME_LIMIT = 50;
+
 export async function handleFindCallers(
   args: Record<string, unknown>,
   scope: ScopeContext,
@@ -106,15 +109,44 @@ export async function handleFindCallers(
       : `'${functionName}'`;
     // Unbound call sites (and dispatch no substrate resolves) make "not found" inconclusive —
     // say so on the message itself (summary text only; raw stays a plain empty array).
+    // A qualifier that is not the declaring class (a subclass, an interface, a DI token): list
+    // every function of that name instead of a bare miss. Candidates only — nothing here knows
+    // which one the qualifier inherits, so none is picked or recommended.
+    const sameName =
+      format !== 'raw' && requestedClassName
+        ? (
+            await repository.findCode(
+              { pattern: lookupName, types: [NodeType.Function], limit: SAME_NAME_LIMIT },
+              scope.repoHashes,
+            )
+          ).filter((c) => c.name === lookupName)
+        : [];
+    const listed = sameName
+      .slice(0, 5)
+      // A method id ends in `<Class>.<method>`; a plain function's does not.
+      .map(
+        (c) =>
+          `\`${c.id.endsWith(`.${lookupName}`) ? c.id.slice(c.id.lastIndexOf(':') + 1) : lookupName}\` (${c.filePath}:${c.startLine})`,
+      )
+      .join(', ');
+    const notFoundReason = sameName.length
+      ? `: no class named '${requestedClassName}' declares it. Functions named '${lookupName}' in scope: ${listed}${sameName.length > 5 ? ', …' : ''}. An inherited method is indexed on the class that declares it — re-call with that class only if '${requestedClassName}' inherits from it`
+      : '. If a library, an SDK or the platform declares it, its call sites are not indexed by name here — search the source';
     const notFound: McpResponse<unknown> = {
       data:
         format === 'raw'
           ? []
           : ((await ambiguousFunctionNote(repository, functionName, scope.repoHashes, fileHint)) ??
-            `Function ${notFoundLabel} not found in scope`),
+            `Function ${notFoundLabel} not found in scope${notFoundReason}`),
       metadata,
     };
     await appendLowCoverageCaveat(notFound, repository, scope.repoHashes, 'call');
+    // Unresolved call sites that name it are the only trace of a callee declared nowhere in scope.
+    appendBoundarySection(
+      notFound,
+      await boundariesForSymbolName(repository, lookupName, scope.repoHashes),
+      `Dynamic boundaries — statically unresolved call sites whose callee text matches '${lookupName}'; candidates, NOT confirmed callers`,
+    );
     return notFound;
   }
   debugResult('findFunction', 1);

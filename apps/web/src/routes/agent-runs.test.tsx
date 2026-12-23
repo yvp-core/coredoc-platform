@@ -164,6 +164,10 @@ let answerReply: 'ok' | 'already_answered' = 'ok';
 let puts: { path: string; body: unknown }[] = [];
 let requested: string[] = [];
 let putReply: { status: number; code: string; message: string } | null = null;
+/** When set, handing a round's saved answers to the run is refused with it. */
+let partRefusal: { status: number; code: string; message: string } | null = null;
+/** The workspace's rules on who starts each workflow and who answers its runs, as settings hold them. */
+let workflowRules: { workflowAccess: Record<string, unknown>; workflowResponders: Record<string, unknown> };
 
 let specs: ReturnType<typeof spec>[] = [];
 /** What the result-documents route answers: the documents with their text, which the run detail leaves out. */
@@ -226,6 +230,8 @@ beforeEach(() => {
   puts = [];
   requested = [];
   putReply = null;
+  partRefusal = null;
+  workflowRules = { workflowAccess: {}, workflowResponders: {} };
   availability = { available: true, reasons: [], issueReasons: [] };
   runnerTokens = [];
   listNextOffset = null;
@@ -344,6 +350,25 @@ beforeEach(() => {
           }
           return new Response(JSON.stringify(detail));
         }
+        if (path.endsWith('/save-in-part')) {
+          if (partRefusal) {
+            return new Response(JSON.stringify({ statusCode: partRefusal.status, ...partRefusal }), {
+              status: partRefusal.status,
+            });
+          }
+          // Like the server: the request is answered, and a question nobody answered keeps an empty slot.
+          const open = (detail.questions as Array<Record<string, unknown>>)[0]!;
+          const slots = open.slots as Array<{ labels: string[] } | null>;
+          const saved = {
+            ...open,
+            state: 'answered',
+            answers: slots.map((slot) => ({ labels: slot?.labels ?? [] })),
+            answeredAt: '2026-10-10T10:30:00.000Z',
+            answeredBy: 'u1',
+          };
+          detail = { ...detail, status: 'running', questions: [saved], openQuestion: null };
+          return new Response(JSON.stringify(detail));
+        }
         if (/\/questions\/[^/]+\/answer$/.test(path)) {
           if (answerReply === 'already_answered') {
             return new Response(
@@ -408,7 +433,7 @@ beforeEach(() => {
       if (path === '/api/v1/workspaces/ws1/cloud-agent-runs/workflows')
         return new Response(JSON.stringify({ workflows }));
       if (path === '/api/v1/workspaces/ws1/cloud-agent-runs/settings')
-        return new Response(JSON.stringify({ availability, runnerTokens }));
+        return new Response(JSON.stringify({ availability, runnerTokens, ...workflowRules }));
       if (path === `/api/v1/workspaces/ws1/cloud-agent-runs/${RUN_ID}`) return new Response(JSON.stringify(detail));
       if (path === `/api/v1/workspaces/ws1/cloud-agent-runs/${RERUN_ID}`)
         return new Response(JSON.stringify(run({ id: RERUN_ID, trigger: 'rerun', previousRunId: RUN_ID })));
@@ -904,6 +929,501 @@ describe('agent runs routes', () => {
       expect(scrolled).toEqual([`run-question-${REQUEST_ID}`]);
     });
 
+    describe('a round of questions asked as one request', () => {
+      /** Every fifth question is the consultant's: 40 of 200. The first three of each audience are saved. */
+      const round = (count = 200) => {
+        const questions = Array.from({ length: count }, (_, index) => ({
+          question: `Which layout suits section ${index + 1}?`,
+          header: `Section ${index + 1}`,
+          options: [
+            { label: 'Compact', description: 'One line per item' },
+            { label: 'Detailed', description: 'One section per item' },
+          ],
+          multiSelect: false,
+          audience: index % 5 === 0 ? 'consultant' : 'team',
+        }));
+        const saved = new Set([0, 5, 10, 1, 2, 3]);
+        return {
+          ...openQuestion(),
+          label: 'Round 2',
+          questions,
+          slots: questions.map((_, index) =>
+            saved.has(index)
+              ? { labels: ['Compact'], answeredBy: null, answeredAt: `2026-10-10T09:${10 + index}:00.000Z` }
+              : null,
+          ),
+        };
+      };
+
+      beforeEach(() => {
+        detail = run({
+          workflow: NO_REPOSITORIES,
+          status: 'awaiting_answer',
+          currentTurn: null,
+          openQuestion: round(),
+          questions: [round()],
+          assumptions: [],
+        });
+      });
+
+      it('heads the request with its label and shows its progress by audience, in the strip and in the card', async () => {
+        mount(`/w/acme/agent-runs/${RUN_ID}`);
+        const strip = await screen.findByRole('region', { name: 'Run status' });
+        const card = screen.getByRole('region', { name: 'Question from the agent' });
+
+        expect(within(strip).getByRole('status')).toHaveTextContent(
+          'Awaiting an answer · Consultant 3 of 40 · Team 3 of 160',
+        );
+        expect(within(card).getByText('Round 2')).toBeInTheDocument();
+        expect(within(card).getByText('Consultant 3 of 40 · Team 3 of 160')).toBeInTheDocument();
+        // When it was asked, when its last answer was saved, and how long it has waited.
+        expect(card).toHaveTextContent(/Asked .+ · last answer saved .+ · waiting \d/);
+        expect(within(card).getAllByRole('group')).toHaveLength(200);
+      });
+
+      it('leaves only the unanswered questions on request, in full screen too', async () => {
+        mount(`/w/acme/agent-runs/${RUN_ID}?focus=true`);
+        const card = await screen.findByRole('region', { name: 'Question from the agent' });
+        expect(within(screen.getByRole('region', { name: 'Run status' })).getByRole('status')).toHaveTextContent(
+          'Consultant 3 of 40 · Team 3 of 160',
+        );
+
+        fireEvent.click(within(card).getByRole('checkbox', { name: 'Unanswered only' }));
+
+        expect(within(card).getAllByRole('group')).toHaveLength(194);
+        expect(within(card).queryByRole('group', { name: /^Section 1 / })).toBeNull();
+        expect(within(card).getByRole('group', { name: /^Section 5 / })).toBeInTheDocument();
+        // A consultant's question nobody answered is still to answer.
+        expect(within(card).getByRole('button', { name: 'Take back: Section 16' })).toBeInTheDocument();
+
+        fireEvent.click(within(card).getByRole('checkbox', { name: 'Unanswered only' }));
+        expect(within(card).getAllByRole('group')).toHaveLength(200);
+      });
+
+      it('folds the answered round into one line until its answers are asked for', async () => {
+        const asked = round(6);
+        const answered = {
+          ...asked,
+          state: 'answered',
+          slots: asked.questions.map(() => ({
+            labels: ['Compact'],
+            answeredBy: null,
+            answeredAt: '2026-10-10T10:30:00.000Z',
+          })),
+          answers: asked.questions.map(() => ({ labels: ['Compact'] })),
+          answeredAt: '2026-10-10T10:30:00.000Z',
+          answeredBy: 'u1',
+        };
+        detail = run({ status: 'running', currentTurn: null, openQuestion: null, questions: [answered] });
+        mount(`/w/acme/agent-runs/${RUN_ID}`);
+
+        const conversation = await screen.findByRole('region', { name: 'Conversation' });
+        const show = await within(conversation).findByRole('button', { name: 'Show the answers' });
+        expect(conversation).toHaveTextContent('Round 2');
+        expect(conversation).toHaveTextContent('6 questions · Consultant 2 of 2 · Team 4 of 4');
+        expect(conversation).toHaveTextContent(/waited 1 h 30 min/);
+        expect(conversation).not.toHaveTextContent('Section 3');
+
+        fireEvent.click(show);
+        expect(conversation).toHaveTextContent('Section 3Answer: Compact');
+      });
+
+      describe('saved in part', () => {
+        const SAVE = 'Save the answers so far';
+        const DOWNLOAD = 'Download questions and answers';
+        const ADMINS = { minRole: 'admin' };
+        const OTHERS = { members: ['u2'] };
+        /** Eight questions: five have a saved answer, both of the consultant's among them. */
+        const waiting = (question: Record<string, unknown> = { ...round(8), batch: true }) => {
+          detail = run({
+            workflow: NO_REPOSITORIES,
+            status: 'awaiting_answer',
+            currentTurn: null,
+            openQuestion: question,
+            questions: [question],
+            assumptions: [],
+          });
+        };
+        const openCard = async () => {
+          mount(`/w/acme/agent-runs/${RUN_ID}`);
+          return screen.findByRole('region', { name: 'Question from the agent' });
+        };
+
+        it('is offered beside an open round, with or without a heading, and not while nothing is answered', async () => {
+          waiting({ ...round(8), batch: true, label: null });
+          expect(await within(await openCard()).findByRole('button', { name: SAVE })).toBeEnabled();
+          expect(screen.getByRole('button', { name: DOWNLOAD })).toBeInTheDocument();
+
+          cleanup();
+          waiting({ ...round(8), batch: true, slots: null });
+          expect(await within(await openCard()).findByRole('button', { name: SAVE })).toBeDisabled();
+        });
+
+        it('is not offered for a round of one question, which nothing can be saved of in part', async () => {
+          waiting({ ...round(1), batch: true, slots: null });
+          const card = await openCard();
+          expect(within(card).getByRole('button', { name: 'Take back: Section 1' })).toBeInTheDocument();
+          expect(within(card).queryByRole('button', { name: SAVE })).toBeNull();
+          expect(requested).not.toContain('/api/v1/workspaces/ws1/cloud-agent-runs/settings');
+        });
+
+        it.each([
+          ['may not answer the workflow’s runs', { workflowAccess: {}, workflowResponders: { default: ADMINS } }],
+          ['may not start the workflow', { workflowAccess: { default: ADMINS }, workflowResponders: {} }],
+          ['is not among the members named to answer', { workflowAccess: {}, workflowResponders: { default: OTHERS } }],
+        ])('is not offered to a member who %s, and is to an admin', async (_name, rules) => {
+          workflowRules = rules;
+          waiting();
+          const card = await openCard();
+          await waitFor(() => expect(requested).toContain('/api/v1/workspaces/ws1/cloud-agent-runs/settings'));
+          // The answer forms stay: the server refuses a save, as before.
+          expect(within(card).getAllByRole('button', { name: 'Save answer' }).length).toBeGreaterThan(0);
+          expect(within(card).queryByRole('button', { name: SAVE })).toBeNull();
+
+          cleanup();
+          workspaceRole = 'admin';
+          workflowRules = { workflowAccess: { default: ADMINS }, workflowResponders: { default: ADMINS } };
+          expect(await within(await openCard()).findByRole('button', { name: SAVE })).toBeEnabled();
+        });
+
+        it('is offered when the rules cannot be read, and the server’s refusal is shown as it is', async () => {
+          const answer = fetch;
+          vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string, init?: RequestInit) =>
+              new URL(url, 'http://local.test').pathname === '/api/v1/workspaces/ws1/cloud-agent-runs/settings'
+                ? new Response(JSON.stringify({ statusCode: 500, message: 'Unavailable' }), { status: 500 })
+                : answer(url, init),
+            ),
+          );
+          partRefusal = {
+            status: 403,
+            code: 'WORKFLOW_NOT_ALLOWED',
+            message: 'Your workspace access does not allow handing a run of workflow "default" its saved answers',
+          };
+          waiting();
+          const card = await openCard();
+
+          fireEvent.click(await within(card).findByRole('button', { name: SAVE }));
+          fireEvent.click(within(card).getByRole('button', { name: 'Hand over the answers' }));
+
+          expect(await within(card).findByRole('alert')).toHaveTextContent(
+            'Not handed over: Your workspace access does not allow handing a run of workflow "default" its saved answers',
+          );
+        });
+
+        it('leaves the page of a run that asked no round as it was', async () => {
+          waiting(openQuestion());
+          expect(within(await openCard()).queryByRole('button', { name: SAVE })).toBeNull();
+          expect(screen.queryByRole('button', { name: DOWNLOAD })).toBeNull();
+          // Nor does it read the workspace's rules.
+          expect(requested).not.toContain('/api/v1/workspaces/ws1/cloud-agent-runs/settings');
+        });
+
+        it('hands the answered questions to the run once confirmed, and keeps the saved part folded with the rest as not answered', async () => {
+          waiting();
+          const card = await openCard();
+
+          fireEvent.click(await within(card).findByRole('button', { name: SAVE }));
+          expect(card).toHaveTextContent(
+            'Hand the 5 answered questions to the run now? The 3 open questions leave this page while the run works and return when the run asks them again. An answer typed but not saved is not handed over.',
+          );
+          // The keyboard's place moves with the buttons: to the choice that changes nothing, then back to the opener.
+          const keep = within(card).getByRole('button', { name: 'Keep waiting' });
+          expect(keep).toHaveFocus();
+          expect(keep).toHaveAccessibleDescription(/^Hand the 5 answered questions to the run now\?/);
+          fireEvent.click(keep);
+          expect(card).not.toHaveTextContent('Hand the 5 answered questions');
+          expect(within(card).getByRole('button', { name: SAVE })).toHaveFocus();
+          expect(posts).toEqual([]);
+
+          fireEvent.click(within(card).getByRole('button', { name: SAVE }));
+          fireEvent.click(within(card).getByRole('button', { name: 'Hand over the answers' }));
+
+          const conversation = screen.getByRole('region', { name: 'Conversation' });
+          const show = await within(conversation).findByRole('button', { name: 'Show the answers' });
+          expect(posts).toEqual([{ path: questionPath('save-in-part'), body: undefined }]);
+          expect(screen.queryByRole('region', { name: 'Question from the agent' })).toBeNull();
+          expect(conversation).toHaveTextContent('8 questions · Consultant 2 of 2 · Team 3 of 6');
+          expect(conversation).toHaveTextContent('Handed to the run in part');
+          expect(conversation).not.toHaveTextContent('Section 5');
+
+          fireEvent.click(show);
+          expect(conversation).toHaveTextContent('Section 4Answer: Compact');
+          expect(conversation).toHaveTextContent('Section 5Answer: not answered');
+          fireEvent.click(within(conversation).getByRole('button', { name: 'Show the questions and options' }));
+          expect(within(conversation).getAllByText('Not answered')).toHaveLength(3);
+        });
+
+        it('says one open question in the singular', async () => {
+          const one = round(8);
+          waiting({
+            ...one,
+            batch: true,
+            slots: one.slots.map((slot, index) => (index === 7 ? null : (slot ?? one.slots[0]))),
+          });
+          const card = await openCard();
+
+          fireEvent.click(await within(card).findByRole('button', { name: SAVE }));
+          expect(card).toHaveTextContent(
+            'Hand the 7 answered questions to the run now? The 1 open question leaves this page while the run works and returns when the run asks it again.',
+          );
+        });
+
+        it('says why when the hand-over is refused, and leaves the round open', async () => {
+          waiting();
+          partRefusal = { status: 409, code: 'QUESTION_NOTHING_SAVED', message: 'No answer is saved yet.' };
+          const card = await openCard();
+
+          fireEvent.click(await within(card).findByRole('button', { name: SAVE }));
+          fireEvent.click(within(card).getByRole('button', { name: 'Hand over the answers' }));
+
+          expect(await within(card).findByRole('alert')).toHaveTextContent('Not handed over: No answer is saved yet.');
+          expect(within(card).getByRole('button', { name: SAVE })).toBeEnabled();
+        });
+
+        it('reads the run again when the hand-over is refused because the run no longer waits', async () => {
+          waiting();
+          partRefusal = { status: 409, code: 'RUN_STATE_CONFLICT', message: 'The run is not waiting for answers' };
+          const card = await openCard();
+          const reads = () => requested.filter((url) => url.endsWith(`/cloud-agent-runs/${RUN_ID}`)).length;
+          const before = reads();
+
+          fireEvent.click(await within(card).findByRole('button', { name: SAVE }));
+          fireEvent.click(within(card).getByRole('button', { name: 'Hand over the answers' }));
+
+          expect(await within(card).findByRole('alert')).toHaveTextContent('The run is not waiting for answers');
+          await waitFor(() => expect(reads()).toBeGreaterThan(before));
+        });
+
+        /** What a poll shows once somebody else handed the round's saved answers to the run. */
+        const handedOverElsewhere = () => {
+          const open = (detail.questions as Array<Record<string, unknown>>)[0]!;
+          const slots = open.slots as Array<{ labels: string[] } | null>;
+          const saved = {
+            ...open,
+            state: 'answered',
+            answers: slots.map((slot) => ({ labels: slot?.labels ?? [] })),
+            answeredAt: '2026-10-10T10:30:00.000Z',
+            answeredBy: 'u2',
+          };
+          detail = { ...detail, status: 'running', questions: [saved], openQuestion: null };
+        };
+
+        it('says on the closed round what a member had typed and not saved when someone else handed it over', async () => {
+          waiting();
+          const router = mount(`/w/acme/agent-runs/${RUN_ID}`);
+          const card = await screen.findByRole('region', { name: 'Question from the agent' });
+          fireEvent.change(within(section(card, 'Section 5')).getByLabelText('Other answer'), {
+            target: { value: 'A long typed answer' },
+          });
+          fireEvent.click(within(section(card, 'Section 7')).getByRole('radio', { name: /Detailed/ }));
+
+          handedOverElsewhere();
+          await router.options.context.queryClient.refetchQueries({ queryKey: ['ws', 'ws1', 'agent-runs', RUN_ID] });
+
+          const conversation = screen.getByRole('region', { name: 'Conversation' });
+          expect(await within(conversation).findByRole('alert')).toHaveTextContent(
+            'The saved answers of this request were handed to the run meanwhile. What you typed for 2 questions was not saved (Section 5, Section 7). The run asks a question again if it still needs its answer.',
+          );
+          expect(screen.queryByRole('region', { name: 'Question from the agent' })).toBeNull();
+          // It stays when the folded round is opened.
+          fireEvent.click(within(conversation).getByRole('button', { name: 'Show the answers' }));
+          expect(within(conversation).getByRole('alert')).toHaveTextContent('What you typed for 2 questions');
+        });
+
+        it('says nothing of the kind to a member who had typed nothing, nor to the one who handed it over', async () => {
+          waiting();
+          const router = mount(`/w/acme/agent-runs/${RUN_ID}`);
+          await screen.findByRole('region', { name: 'Question from the agent' });
+          handedOverElsewhere();
+          await router.options.context.queryClient.refetchQueries({ queryKey: ['ws', 'ws1', 'agent-runs', RUN_ID] });
+          const conversation = screen.getByRole('region', { name: 'Conversation' });
+          await within(conversation).findByRole('button', { name: 'Show the answers' });
+          expect(within(conversation).queryByRole('alert')).toBeNull();
+
+          cleanup();
+          waiting();
+          const card = await openCard();
+          fireEvent.change(within(section(card, 'Section 5')).getByLabelText('Other answer'), {
+            target: { value: 'Typed, then left behind knowingly' },
+          });
+          fireEvent.click(await within(card).findByRole('button', { name: SAVE }));
+          fireEvent.click(within(card).getByRole('button', { name: 'Hand over the answers' }));
+          const after = screen.getByRole('region', { name: 'Conversation' });
+          await within(after).findByRole('button', { name: 'Show the answers' });
+          expect(within(after).queryByRole('alert')).toBeNull();
+        });
+
+        it('downloads every question of the run with its answer as a CSV file named after the run and the day', async () => {
+          waiting();
+          const made: Blob[] = [];
+          vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+            made.push(blob as Blob);
+            return 'blob:questions';
+          });
+          const revoked = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+          const clicked: Array<{ href: string; download: string }> = [];
+          vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+            clicked.push({ href: this.href, download: this.download });
+          });
+          await openCard();
+
+          fireEvent.click(screen.getByRole('button', { name: DOWNLOAD }));
+
+          expect(clicked).toEqual([
+            { href: 'blob:questions', download: expect.stringMatching(/^PROJ-7-questions-\d{4}-\d{2}-\d{2}\.csv$/) },
+          ]);
+          // Only once the click has been handled, so the browser still finds the file.
+          expect(revoked).not.toHaveBeenCalled();
+          await waitFor(() => expect(revoked).toHaveBeenCalledWith('blob:questions'));
+          expect(made[0]!.type).toBe('text/csv;charset=utf-8');
+          const bytes = new Uint8Array(await made[0]!.arrayBuffer());
+          expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+          const lines = new TextDecoder().decode(bytes).split('\r\n');
+          expect(lines).toHaveLength(10);
+          expect(lines[1]).toBe(
+            '1,Round 2,2026-10-10T09:00:00.000Z,consultant,Section 1,Which layout suits section 1?,"Compact: One line per item\nDetailed: One section per item",answered,Compact,2026-10-10T09:10:00.000Z,',
+          );
+          expect(lines[5]).toMatch(/^5,Round 2,2026-10-10T09:00:00.000Z,team,Section 5,.*,open,,,$/s);
+        });
+      });
+    });
+
+    it('shows neither progress nor a filter for a request of four questions or fewer', async () => {
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      expect(within(card).queryByRole('checkbox', { name: 'Unanswered only' })).toBeNull();
+      expect(card).not.toHaveTextContent(/\d of \d/);
+      // Nor the line of times: a small request reads as it did.
+      expect(card).not.toHaveTextContent(/waiting \d/);
+      expect(card).not.toHaveTextContent('last answer saved');
+      expect(within(card).getByText('The agent is waiting for an answer')).toBeInTheDocument();
+    });
+
+    it('shows the open questions full screen and back, keeping what was typed, with the mode in the URL', async () => {
+      const router = mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const strip = await screen.findByRole('region', { name: 'Run status' });
+      const card = screen.getByRole('region', { name: 'Question from the agent' });
+      const sections = screen.getByRole('navigation', { name: 'Workspace sections' });
+      const sidebar = screen.getByLabelText('Run details').closest('aside')!;
+      fireEvent.change(within(section(card, 'Formats')).getByLabelText('Other answer'), {
+        target: { value: 'Parquet' },
+      });
+
+      fireEvent.click(within(strip).getByRole('button', { name: 'Full screen' }));
+      const exit = await within(strip).findByRole('button', { name: 'Exit full screen' });
+      expect(router.state.location.search).toEqual({ focus: true });
+      expect(sections).toHaveAttribute('hidden');
+      expect(screen.queryByRole('navigation', { name: 'Workspace sections' })).toBeNull();
+      expect(screen.queryByRole('banner')).toBeNull();
+      expect(sidebar).toHaveAttribute('hidden');
+      expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+      // Only the open question is left of the conversation, in the same card.
+      expect(within(screen.getByRole('region', { name: 'Conversation' })).getAllByRole('listitem')).toHaveLength(1);
+      expect(screen.getByRole('region', { name: 'Question from the agent' })).toBe(card);
+      expect(within(section(card, 'Formats')).getByLabelText('Other answer')).toHaveValue('Parquet');
+
+      fireEvent.click(exit);
+      await within(strip).findByRole('button', { name: 'Full screen' });
+      expect(router.state.location.search).toEqual({});
+      // The toggle replaces the history entry, so Back leaves the page and does not return to full screen.
+      expect(router.history.length).toBe(1);
+      expect(sections).not.toHaveAttribute('hidden');
+      expect(sidebar).not.toHaveAttribute('hidden');
+      expect(screen.getByRole('heading', { level: 1, name: 'PROJ-7' })).toBeInTheDocument();
+      expect(within(section(card, 'Formats')).getByLabelText('Other answer')).toHaveValue('Parquet');
+    });
+
+    it('opens full screen from a link and leaves it on Escape', async () => {
+      const router = mount(`/w/acme/agent-runs/${RUN_ID}?focus=true`);
+      const strip = await screen.findByRole('region', { name: 'Run status' });
+      expect(within(strip).getByRole('button', { name: 'Exit full screen' })).toBeInTheDocument();
+      expect(screen.queryByRole('navigation', { name: 'Workspace sections' })).toBeNull();
+
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      await within(strip).findByRole('button', { name: 'Full screen' });
+      expect(router.state.location.search).toEqual({});
+      expect(screen.getByRole('navigation', { name: 'Workspace sections' })).toBeInTheDocument();
+    });
+
+    it('says so when nothing waits in full screen, and offers full screen only for an open question', async () => {
+      detail = run({ status: 'running', questions: [], assumptions: [] });
+      mount(`/w/acme/agent-runs/${RUN_ID}?focus=true`);
+      const strip = await screen.findByRole('region', { name: 'Run status' });
+      expect(screen.getByText('No question is waiting for an answer.')).toBeInTheDocument();
+
+      fireEvent.click(within(strip).getByRole('button', { name: 'Exit full screen' }));
+      await waitFor(() => expect(within(strip).queryByRole('button', { name: 'Exit full screen' })).toBeNull());
+      expect(within(strip).queryByRole('button', { name: 'Full screen' })).toBeNull();
+    });
+
+    it('keeps full screen on Escape pressed in an answer field, and on the Escape that closes a drawer', async () => {
+      specs = [spec(2, 'draft', { markdown: '# Plan\n\nTwo ways forward.' })];
+      const asked = { ...openQuestion(), draftVersion: 2 };
+      detail = { ...detail, openQuestion: asked, questions: [asked] };
+      const router = mount(`/w/acme/agent-runs/${RUN_ID}?focus=true`);
+      const strip = await screen.findByRole('region', { name: 'Run status' });
+      const card = screen.getByRole('region', { name: 'Question from the agent' });
+
+      const field = within(section(card, 'Formats')).getByLabelText('Other answer');
+      fireEvent.change(field, { target: { value: 'Parquet' } });
+      fireEvent.keyDown(field, { key: 'Escape' });
+      fireEvent.keyDown(document.body, { key: 'Escape', isComposing: true });
+
+      fireEvent.click(within(card).getByRole('button', { name: 'Draft v2' }));
+      const drawer = await screen.findByRole('dialog', { name: 'Spec' });
+      expect(router.state.location.search).toEqual({ focus: true, spec: 2 });
+      fireEvent.keyDown(drawer, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Spec' })).toBeNull());
+
+      expect(router.state.location.search).toEqual({ focus: true });
+      expect(within(strip).getByRole('button', { name: 'Exit full screen' })).toBeInTheDocument();
+      expect(field).toHaveValue('Parquet');
+    });
+
+    it('keeps the navigation when a run asked for in full screen does not load', async () => {
+      const answer = fetch;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string, init?: RequestInit) =>
+          new URL(url, 'http://local.test').pathname === `/api/v1/workspaces/ws1/cloud-agent-runs/${RUN_ID}`
+            ? new Response(JSON.stringify({ statusCode: 404, message: 'Run not found' }), { status: 404 })
+            : answer(url, init),
+        ),
+      );
+      mount(`/w/acme/agent-runs/${RUN_ID}?focus=true`);
+      expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+      expect(screen.getByRole('navigation', { name: 'Workspace sections' })).toBeInTheDocument();
+      expect(screen.getByRole('banner')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Exit full screen' })).toBeNull();
+    });
+
+    it('puts the wrap class over a question, its options and a long unbroken link in them', async () => {
+      const link = `https://files.example.test/${'exports-and-reports-'.repeat(12)}guide.html`;
+      const asked = {
+        ...openQuestion(),
+        questions: [
+          {
+            question: `Which layout from ${link} applies?`,
+            header: 'Layout',
+            options: [
+              { label: 'First', description: `As described at ${link}` },
+              { label: 'Second', description: 'The other one' },
+            ],
+            multiSelect: false,
+          },
+        ],
+      };
+      detail = { ...detail, openQuestion: asked, questions: [asked] };
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      const card = await screen.findByRole('region', { name: 'Question from the agent' });
+      expect(within(card).getByRole('link', { name: link }).closest('.wrap-anywhere')).not.toBeNull();
+      expect(within(card).getByText(`As described at ${link}`).closest('.wrap-anywhere')).not.toBeNull();
+      // The row with the free-text field is not a wrapping one: its label keeps its width.
+      expect(within(card).getByText('Other').closest('label')).toHaveClass('shrink-0');
+    });
+
     it('saves each question on its own and sends with the last one, after a warning', async () => {
       mount(`/w/acme/agent-runs/${RUN_ID}`);
       const card = await screen.findByRole('region', { name: 'Question from the agent' });
@@ -1051,6 +1571,7 @@ describe('agent runs routes', () => {
     });
 
     it.each([
+      ['RUN_STATE_CONFLICT', 'The run is not waiting for answers'],
       ['QUESTION_ALREADY_ANSWERED', 'This question has already been answered'],
       ['QUESTION_SLOTS_CHANGED', 'The saved answers of this group changed. Check them and submit again.'],
       ['RUN_TERMINAL', 'The run has already ended'],
@@ -2531,6 +3052,38 @@ describe('agent runs routes', () => {
         .map((row) => row.textContent);
       expect(rows.indexOf(rows.find((row) => row?.includes('Colour · Formats'))!)).toBe(4);
       expect(rows[4]).toMatch(/Ask.*Colour · Formats.*answered.*Colour.*Blue.*Formats.*CSV, Other: Parquet/);
+    });
+
+    it('says of a round handed to the run in part that it was saved in part, with no answer where none was saved', async () => {
+      detail = run({
+        status: 'running',
+        currentTurn: null,
+        questions: [
+          {
+            ...openQuestion(),
+            state: 'answered',
+            batch: true,
+            answers: [{ labels: ['Blue'] }, { labels: [] }],
+            slots: [{ labels: ['Blue'], answeredBy: null, answeredAt: at(8) }, null],
+            askedAt: at(5),
+            answeredAt: at(9),
+            answeredBy: 'u1',
+            askedInTurnId: 'turn-1',
+          },
+        ],
+      });
+      mount(`/w/acme/agent-runs/${RUN_ID}`);
+      fireEvent.click(await screen.findByRole('button', { name: 'Trace of turn 1' }));
+
+      const first = within(await screen.findByRole('dialog', { name: 'Trace' })).getByRole('list', {
+        name: 'Scope 1 trace',
+      });
+      const row = within(first)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent)
+        .find((text) => text?.includes('Colour · Formats'));
+      expect(row).toMatch(/Ask.*Colour · Formats.*saved in part \d\d:\d\d.*Colour.*Blue.*Formats—$/);
+      expect(row).not.toMatch(/Colour · Formats\s*answered/);
     });
 
     it('counts the skills and tools the agent used', async () => {

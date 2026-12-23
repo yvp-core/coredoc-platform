@@ -46,7 +46,7 @@
   },
   "dependencies": {
     "@coredoc/core": "workspace:*",
-    "@ladybugdb/core": "0.19.1",
+    "@ladybugdb/core": "0.20.4",
     "@libsql/client": "^0.14.0"
   },
   "optionalDependencies": {

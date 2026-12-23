@@ -4,7 +4,13 @@
  */
 import { lstat, readFile } from 'node:fs/promises';
 import type { CanUseTool, HookJSONOutput, PreToolUseHookInput } from '@anthropic-ai/claude-agent-sdk';
-import { MAX_SPEC_MARKDOWN_CHARS, ReportQuestionRequestSchema, type TurnAssignment } from '@coredoc/core/agent-runner';
+import {
+  AskedQuestionSchema,
+  MAX_QUESTIONS_PER_CALL,
+  MAX_SPEC_MARKDOWN_CHARS,
+  type TurnAssignment,
+} from '@coredoc/core/agent-runner';
+import { z } from 'zod';
 import type { TurnIO } from '../runner.js';
 
 export const ASK_USER_QUESTION = 'AskUserQuestion';
@@ -20,6 +26,8 @@ const NOT_DELIVERED =
 
 const QUESTION_SHAPE =
   'AskUserQuestion takes one to four questions, each with a question, a short header and two to four options with a label and a description.';
+
+const CallQuestionsSchema = z.array(AskedQuestionSchema).min(1).max(MAX_QUESTIONS_PER_CALL);
 
 export interface QuestionState {
   parkedQuestion: string | null;
@@ -75,7 +83,7 @@ export class QuestionBridge {
       return decide('allow', { updatedInput: { ...toolInput, answers: answer.answers } });
     }
 
-    const questions = ReportQuestionRequestSchema.shape.questions.safeParse(toolInput.questions);
+    const questions = CallQuestionsSchema.safeParse(toolInput.questions);
     if (!questions.success) return decide('deny', { reason: QUESTION_SHAPE });
     let reported: Awaited<ReturnType<TurnIO['reportQuestion']>>;
     try {
@@ -120,7 +128,7 @@ export class QuestionBridge {
 }
 
 /** Undefined for anything that cannot go with a question: the question is then asked without a document, never refused. */
-async function documentAt(path: string): Promise<string | undefined> {
+export async function documentAt(path: string): Promise<string | undefined> {
   try {
     const stat = await lstat(path);
     if (!stat.isFile() || stat.size > MAX_SPEC_MARKDOWN_CHARS) return undefined;

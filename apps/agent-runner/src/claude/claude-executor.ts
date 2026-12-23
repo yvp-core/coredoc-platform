@@ -10,6 +10,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import {
   MAX_STATE_ARCHIVE_BYTES,
+  type PhaseEffort,
   PhaseGate,
   RepositoryMode,
   type ResolvedManifest,
@@ -26,7 +27,7 @@ import {
 import { Git, gitEnvironment } from '../git/git.js';
 import { SecretScanner } from '../git/secret-scan.js';
 import { listBaseCandidates } from '../git/branch-scan.js';
-import { repositoryReader } from '../git/read-repo.js';
+import { branchLister, repositoryReader } from '../git/read-repo.js';
 import { type Clone, TurnGit } from '../git/turn-git.js';
 import { type BotGithubOptions, botGithub, checkBotPermissions, requireBot } from '../github/bot-github.js';
 import { pullFeedback } from '../github/pull-feedback.js';
@@ -58,6 +59,7 @@ import { SessionEvents } from './session-events.js';
 import { extractStateArchive, packStateArchive } from './state-archive.js';
 import {
   epochMs,
+  limitNames,
   type PlanUsage,
   type SubscriptionKey,
   type SubscriptionKeys,
@@ -118,6 +120,11 @@ export interface ClaudeExecutorOptions extends BotGithubOptions {
   /** Development only: the subscription tokens to rotate through; `modelApiKey` is then unused. */
   subscriptionKeys?: SubscriptionKeys;
   modelBaseUrl?: string;
+  /**
+   * Development only: the session's `coredoc` server is this one, on another deployment, with a
+   * read-only token. The turn's own server still answers Jira and Google.
+   */
+  coredocMcp?: { url: string; token: string };
   hostEnv: NodeJS.ProcessEnv;
   packageRegistries?: PackageRegistry[];
   maxArchiveBytes?: number;
@@ -138,10 +145,24 @@ interface SessionOutcome {
   checkpoint: boolean;
   /** The subscription key reached its limit and another one is free: continue the session with it. */
   rotate?: boolean;
+  /** What the session ended on: a second invocation in the same turn starts there. */
+  ranOn?: SessionModel;
+}
+
+/** What one session invocation runs on. */
+interface SessionModel {
+  model: string | null | undefined;
+  effort?: PhaseEffort;
+  /** The phase's backup, while the session is on the phase's own model. */
+  fallback?: SessionModel;
+  /** On the backup: the phase's own model, which no key could run. */
+  fallbackFor?: string;
 }
 
 const PLAN_USAGE_TIMEOUT_MS = 5_000;
 const KEY_ROTATED = 'Continue where you stopped.';
+/** Starts the activity line of a session on its phase's fallback; the run page reads the line by it. */
+const FALLBACK_TAG = '[fallback] ';
 
 /** Shared by every session invocation in the same turn. */
 interface SessionLimits {
@@ -263,7 +284,10 @@ export class ClaudeExecutor implements TurnExecutor {
       resultPath: join(paths.work, RESULT_FILE),
       startsFromInput: startsFromInput(turn),
     };
-    if (turn.branchScan) control.readRepository = repositoryReader(git, turn.branchScan, paths.work);
+    if (turn.branchScan) {
+      control.readRepository = repositoryReader(git, turn.branchScan, paths.work);
+      control.listBranches = branchLister(git, turn.branchScan, paths.work);
+    }
     control.readPullFeedback = () =>
       pullFeedback(
         botGithub(this.options),
@@ -324,7 +348,10 @@ export class ClaudeExecutor implements TurnExecutor {
         return { spend, outcome: await keep(failed(cloneFailure)), repositories: turnGit.untouchedReports(clones) };
       }
       // Classified from the runner's own state: a recorded result outlives a late SDK error.
-      if (session.failure && (session.failure.code !== RunFailureCode.AgentError || !control.submitted)) {
+      if (
+        session.failure &&
+        (session.failure.code !== RunFailureCode.AgentError || !(control.submitted || control.questionsAsked))
+      ) {
         return {
           spend,
           outcome: await keep(sessionFailureOutcome(session.failure)),
@@ -374,6 +401,7 @@ export class ClaudeExecutor implements TurnExecutor {
           ...limits,
           budgetUsd,
         },
+        session.ranOn,
       );
       result = session.result ?? result;
     }
@@ -500,7 +528,10 @@ export class ClaudeExecutor implements TurnExecutor {
           candidateKeys: candidates?.listings.map(({ key }) => key) ?? [],
         };
     control.startsFromInput = startsFromInput(turn);
-    if (branchScan) control.readRepository = repositoryReader(git, branchScan, paths.work);
+    if (branchScan) {
+      control.readRepository = repositoryReader(git, branchScan, paths.work);
+      control.listBranches = branchLister(git, branchScan, paths.work);
+    }
     const questions = new QuestionBridge(turn, io, control.resultPath);
     if (io.checkpoint.aborted) throw new TurnAbandoned();
     const session = await this.runSession(turn, io, paths, prompt, resume, control, questions);
@@ -508,7 +539,8 @@ export class ClaudeExecutor implements TurnExecutor {
     if (io.signal.aborted) return { spend };
     const lastMessage = lastMessageOf(session.result);
 
-    const closed = control.proposedVersion !== null || control.submitted;
+    // A recorded batch of questions closes the turn as a proposal or a result does: people are already answering it.
+    const closed = control.proposedVersion !== null || control.submitted || control.questionsAsked === true;
     if (session.failure && (session.failure.code !== RunFailureCode.AgentError || !closed)) {
       // Classified from the runner's own state: a recorded proposal or result outlives a late SDK error.
       return {
@@ -524,7 +556,10 @@ export class ClaudeExecutor implements TurnExecutor {
     return { spend, outcome: archived ?? { kind: checkpoint ? 'checkpoint' : 'ended' }, lastMessage };
   }
 
-  /** One session, continued under the next subscription key each time the current one reaches its limit. */
+  /**
+   * One session, continued under the next subscription key each time the current one reaches its limit.
+   * When no key can run the phase's model it moves to the phase's fallback, and stays there until it ends.
+   */
   private async runSession(
     turn: TurnAssignment,
     io: TurnIO,
@@ -537,16 +572,49 @@ export class ClaudeExecutor implements TurnExecutor {
       deadlineAt: Date.now() + turn.run.maxTurnDurationSeconds * 1000,
       budgetUsd: turn.run.remainingSpendUsd,
     },
+    startOn?: SessionModel,
   ): Promise<SessionOutcome> {
     const keys = this.options.subscriptionKeys;
-    const model = this.phase(turn).phase.model ?? turn.run.model;
+    const { phase } = this.phase(turn);
+    let session: SessionModel = startOn ?? {
+      model: phase.model ?? turn.run.model,
+      effort: phase.effort,
+      ...(phase.model && phase.fallback
+        ? {
+            fallback: {
+              model: phase.fallback.model,
+              effort: phase.fallback.effort ?? phase.effort,
+              fallbackFor: phase.model,
+            },
+          }
+        : {}),
+    };
+    // What an earlier invocation of this turn recorded does not close this one: the session that repairs a
+    // scan-blocked push starts with the result already handed in, and is closed only by handing one in again.
+    const closesBefore = control.closes ?? 0;
     let previous: SessionOutcome | null = null;
     for (;;) {
-      const key = keys?.current(model) ?? null;
-      if (keys && !key) {
-        return { failure: allKeysExhausted(keys, model), result: previous?.result ?? null, checkpoint: false };
+      const next = keys ? runnable(keys, session) : null;
+      if (keys && !next) {
+        return {
+          failure: allKeysExhausted(keys, session),
+          result: previous?.result ?? null,
+          checkpoint: false,
+          ranOn: session,
+        };
       }
+      const key = next?.key ?? null;
       const continuing = previous !== null && sessionExists(paths, turn.run.sessionId);
+      if (keys && next && next.session !== session) {
+        session = next.session;
+        this.log(
+          `no subscription key can run ${session.fallbackFor}: the session is on the fallback model ${session.model} with ${key?.label}`,
+        );
+        // The line is for people reading the run; a session is not lost over it.
+        await io.emit([{ type: 'raw', text: fallbackNotice(keys, session) }]).catch((error) => {
+          this.log(`the fallback notice was not recorded: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      }
       const outcome = await this.runSessionOnce(
         turn,
         io,
@@ -557,10 +625,16 @@ export class ClaudeExecutor implements TurnExecutor {
         questions,
         limits,
         key,
+        session,
+        closesBefore,
       );
       outcome.result ??= previous?.result ?? null;
+      outcome.ranOn = session;
       if (!outcome.rotate) return outcome;
-      this.log(`subscription key ${key?.label} reached its limit; continuing with ${keys?.current(model)?.label}`);
+      const then = keys && runnable(keys, session);
+      this.log(
+        `subscription key ${key?.label} reached its limit${then && then.session === session ? `; continuing with ${then.key.label}` : ''}`,
+      );
       previous = outcome;
     }
   }
@@ -575,6 +649,8 @@ export class ClaudeExecutor implements TurnExecutor {
     questions: QuestionBridge,
     limits: SessionLimits,
     key: SubscriptionKey | null,
+    session: SessionModel,
+    closesBefore: number,
   ): Promise<SessionOutcome> {
     const keys = this.options.subscriptionKeys;
     const abort = new AbortController();
@@ -613,7 +689,7 @@ export class ClaudeExecutor implements TurnExecutor {
       outcome.failure ??= failure;
       stop();
     };
-    const model = this.phase(turn).phase.model ?? turn.run.model;
+    const { model } = session;
     // A model API failure arrives as a synthetic assistant message naming its kind, then the result.
     let apiError: SDKAssistantMessageError | null = null;
     const activity = new SessionEvents();
@@ -626,6 +702,7 @@ export class ClaudeExecutor implements TurnExecutor {
     let backgroundTasks = 0;
     // A rejected window alone is not a failure: extra usage may still carry the session.
     let rejectedResetsAt: number | null | undefined;
+    let atLimit = false;
     try {
       const stream = this.options.query({
         prompt,
@@ -641,12 +718,13 @@ export class ClaudeExecutor implements TurnExecutor {
           () => windDown,
           limits.budgetUsd,
           key?.token ?? this.options.modelApiKey,
+          session,
         ),
       });
       for await (const message of stream) {
         if (keys && key && message.type === 'rate_limit_event') {
           const info = message.rate_limit_info;
-          keys.recordRateLimit(key.label, info, model);
+          keys.recordRateLimit(key.label, info, model, session.fallbackFor !== undefined);
           if (info.status === 'rejected')
             rejectedResetsAt = info.resetsAt === undefined ? null : epochMs(info.resetsAt);
         }
@@ -664,18 +742,32 @@ export class ClaudeExecutor implements TurnExecutor {
         if (message.type === 'result') {
           outcome.result = message;
           // A parked question ends the session by design, whatever subtype the SDK gives it.
-          const parked = message.terminal_reason === TOOL_DEFERRED && questions.state.parkedQuestion !== null;
+          // So does a recorded batch: an error of the call that only ends the turn neither fails nor restarts it.
+          const parked =
+            control.questionsAsked === true ||
+            (message.terminal_reason === TOOL_DEFERRED && questions.state.parkedQuestion !== null);
+          // A turn that recorded what it ends with is over: a limit after that neither continues the session nor fails it.
+          const closed = (control.closes ?? 0) > closesBefore;
           // The SDK turn cap is a runaway guard, not a failure: a checkpoint like the duration limit.
           if (message.subtype === 'error_max_turns') outcome.checkpoint = true;
-          else if (!parked && message.terminal_reason === 'api_error') {
+          else if (message.terminal_reason === 'api_error') {
             const text = message.subtype === 'success' ? message.result : (message.errors ?? []).join('; ');
             if (keys && key && (rejectedResetsAt !== undefined || usageLimitReached(text))) {
-              // Read before the key is set aside: the windows say when it resets if the stream did not.
-              await recordPlanUsage(keys, key.label, stream.planUsage);
-              keys.markExhausted(key.label, rejectedResetsAt ?? null, text, model);
-              if (keys.current(model)) outcome.rotate = true;
-              else fail(allKeysExhausted(keys, model));
-            } else {
+              atLimit = true;
+              if (limitNames(text, session.fallbackFor)) {
+                // A helper that names the phase's model was refused. The fallback itself is not at a limit, so
+                // the key is left as it is: set aside for this, it could run no model at all.
+                if (!closed) fail(helperRefused(keys, session));
+              } else {
+                // Read before the key is set aside: the windows say when it resets if the stream did not.
+                await recordPlanUsage(keys, key.label, stream.planUsage);
+                keys.markExhausted(key.label, rejectedResetsAt ?? null, text, model);
+                if (!closed) {
+                  if (runnable(keys, session)) outcome.rotate = true;
+                  else fail(allKeysExhausted(keys, session));
+                }
+              }
+            } else if (!parked) {
               const failure = classifyModelFailure({
                 error: apiError,
                 status: message.subtype === 'success' ? message.api_error_status : undefined,
@@ -693,7 +785,7 @@ export class ClaudeExecutor implements TurnExecutor {
         }
         const events = activity.eventsFor(message);
         if (message.type === 'result') {
-          if (keys && key && !outcome.rotate && !outcome.failure) {
+          if (keys && key && !atLimit && !outcome.failure) {
             await recordPlanUsage(keys, key.label, stream.planUsage);
           }
           const waking =
@@ -764,9 +856,9 @@ export class ClaudeExecutor implements TurnExecutor {
     windDown: () => string | null,
     budgetUsd: number,
     modelApiKey: string,
+    { model, effort }: SessionModel,
   ): Options {
     const { workflow, phase } = this.phase(turn);
-    const model = phase.model ?? turn.run.model;
     const denied = deniedTools(workflow.allowTools);
     // The run state records the entry skill once invoked; a resumed session that did is not asked again.
     const invokedMarker = join(paths.state, 'entry-skill-invoked');
@@ -828,6 +920,17 @@ export class ClaudeExecutor implements TurnExecutor {
             timeoutMs: MCP_TOOL_TIMEOUT_MS,
           })
         : undefined;
+    // Both the run's copy of the workflow and this image's: the server refuses a batch the run did not start with.
+    control.questionBatches =
+      workflow.questionBatches && turn.workflow.questionBatches
+        ? {
+            // Not the turn's tmp directory: a file there is gone when the answers arrive.
+            roots: [paths.work, paths.state],
+            parked: (requestId) => {
+              questions.state.parkedQuestion = requestId;
+            },
+          }
+        : undefined;
     const mcpServers: Options['mcpServers'] = {
       [RUN_CONTROL_SERVER]: runControlServer(io, control, phase.gate, entrySkill),
     };
@@ -847,6 +950,14 @@ export class ClaudeExecutor implements TurnExecutor {
       if (workflow.tools.google.includes(ToolAccess.Read)) {
         mcpServers.google = { ...server, url: `${server.url}?toolset=agent-google` };
       }
+    }
+    if (this.options.coredocMcp) {
+      mcpServers.coredoc = {
+        type: 'http',
+        url: this.options.coredocMcp.url,
+        headers: { Authorization: `Bearer ${this.options.coredocMcp.token}` },
+        timeout: MCP_TOOL_TIMEOUT_MS,
+      };
     }
     // A deployment's own servers: they learn which run is calling from these headers, not from the agent.
     const runContext = {
@@ -878,7 +989,7 @@ export class ClaudeExecutor implements TurnExecutor {
       cwd: paths.work,
       ...(resume ? { resume: turn.run.sessionId } : { sessionId: turn.run.sessionId }),
       ...(model ? { model } : {}),
-      ...(phase.effort ? { effort: phase.effort } : {}),
+      ...(effort ? { effort } : {}),
       env: sessionEnvironment({
         hostEnv: this.options.hostEnv,
         paths,
@@ -971,11 +1082,41 @@ function missingLimit(turn: TurnAssignment): TurnOutcome | null {
   return null;
 }
 
-function allKeysExhausted(keys: SubscriptionKeys, model: string | null | undefined): SessionFailure {
-  const resetsAt = keys.nextResetAt(model)?.toISOString();
+/** The key and the model the session can run on now: the model it is on, else the phase's fallback. */
+function runnable(
+  keys: SubscriptionKeys,
+  session: SessionModel,
+): { key: SubscriptionKey; session: SessionModel } | null {
+  const key = keys.current(session.model);
+  if (key) return { key, session };
+  const { fallback } = session;
+  const backup = fallback && keys.current(fallback.model);
+  return fallback && backup ? { key: backup, session: fallback } : null;
+}
+
+/** The activity line of a session that moved to its phase's fallback; the run page shows what follows the tag. */
+function fallbackNotice(keys: SubscriptionKeys, session: SessionModel): string {
+  const resetsAt = keys.nextResetAt(session.fallbackFor)?.toISOString();
+  return `${FALLBACK_TAG}Ran on the backup model ${session.model}: ${session.fallbackFor} was at its usage limit${resetsAt ? ` until ${resetsAt}` : ''}.`;
+}
+
+function helperRefused(keys: SubscriptionKeys, session: SessionModel): SessionFailure {
+  const resetsAt = keys.nextResetAt(session.fallbackFor)?.toISOString();
   return {
     code: RunFailureCode.AgentError,
-    reason: `Every subscription key is at its usage limit${resetsAt ? `; the first resets at ${resetsAt}` : ''}.`,
+    reason: `The session ran on the fallback model ${session.model}, and a request for ${session.fallbackFor} was refused there: that model is at its usage limit${resetsAt ? ` until ${resetsAt}` : ''}. A helper agent that names ${session.fallbackFor} cannot run while the session is on the fallback.`,
+  };
+}
+
+function allKeysExhausted(keys: SubscriptionKeys, session: SessionModel): SessionFailure {
+  const own = session.fallbackFor ?? session.model;
+  const backup = session.fallbackFor ? session.model : session.fallback?.model;
+  const resets = [own, ...(backup ? [backup] : [])].flatMap((model) => keys.nextResetAt(model)?.getTime() ?? []);
+  const resetsAt = resets.length > 0 ? new Date(Math.min(...resets)).toISOString() : null;
+  const models = backup ? ` for ${own} and for the fallback model ${backup}` : '';
+  return {
+    code: RunFailureCode.AgentError,
+    reason: `Every subscription key is at its usage limit${models}${resetsAt ? `; the first resets at ${resetsAt}` : ''}.`,
   };
 }
 

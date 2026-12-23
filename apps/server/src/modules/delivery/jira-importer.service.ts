@@ -44,7 +44,7 @@ const BASE_FIELDS = [
   'project',
 ];
 
-/** Only these project keys ever reach a JQL clause, which Jira reads unquoted. */
+/** Only these project keys ever reach a JQL clause, so quoting them needs no escaping. */
 export const PROJECT_KEY_RE = /^[A-Z][A-Z0-9]{1,9}$/;
 const ISSUE_KEY_RE = /^[A-Z][A-Z0-9_]+-\d+$/;
 /** Stays under the client's 100-issue search page, so one `key in (...)` call suffices. */
@@ -436,7 +436,8 @@ export class JiraImporterService {
 
   private buildJql(cursor: string | null, projectKeys: string[]): string {
     const clauses: string[] = [];
-    if (projectKeys.length > 0) clauses.push(`project in (${projectKeys.join(', ')})`);
+    // Quoted: a key that is a reserved JQL word (INT, DO) is a 400 when bare.
+    if (projectKeys.length > 0) clauses.push(`project in (${projectKeys.map((key) => `"${key}"`).join(', ')})`);
     if (cursor) {
       const literal = formatJqlDate(new Date(new Date(cursor).getTime() - JIRA_JQL_TZ_SAFETY_MS));
       clauses.push(`updated >= "${literal}"`);

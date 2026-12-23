@@ -26,18 +26,32 @@ export type ConsultantQuestion = AskedQuestion & { index: number };
 export interface ConsultantQuestionRecord {
   requestId: string;
   state: 'open' | 'answered' | 'cancelled';
+  /** The heading the agent gave a round of questions asked as one request; absent from servers that predate it. */
+  label?: string | null;
   /** Only the consultant's questions of the record. */
   questions: ConsultantQuestion[];
-  /** One entry per question; on an open record null marks a question with no saved answer yet. */
+  /**
+   * One entry per question; on an open record null marks a question with no saved answer yet, on an
+   * answered one a question the record was closed without (`leftUnanswered`).
+   */
   answers: (QuestionAnswer | null)[] | null;
-  /** The record's other questions, answered by the team, that have no saved answer yet. */
+  /** 1 while any of the record's other questions, answered by the team, has no saved answer yet; else 0. */
   otherOpen: number;
   askedAt: string;
   answeredAt: string | null;
 }
 
+/**
+ * The team handed the record's saved answers on before this question had one. It is not open any
+ * more: the run asks it again, in a record of its own, if it still needs the answer.
+ */
+export function leftUnanswered(record: Pick<ConsultantQuestionRecord, 'state' | 'answers'>, position: number): boolean {
+  return record.state === 'answered' && record.answers?.[position] == null;
+}
+
 export interface ConsultantRunQuestions {
-  run: Omit<ConsultantRun, 'openQuestions' | 'unansweredQuestions'>;
+  /** `active` is false once the run has ended; absent from servers that predate it. */
+  run: Omit<ConsultantRun, 'openQuestions' | 'unansweredQuestions'> & { active?: boolean };
   records: ConsultantQuestionRecord[];
 }
 
@@ -74,5 +88,19 @@ export function saveConsultantAnswer(params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...params.answer, final: params.final }),
     },
+  );
+}
+
+/** Returns one unanswered question to the team, with an optional comment; it leaves the consultant's records. */
+export function returnConsultantQuestion(params: {
+  wsId: string;
+  runId: string;
+  requestId: string;
+  index: number;
+  note: string;
+}): Promise<ConsultantRunQuestions> {
+  return request<ConsultantRunQuestions>(
+    `${base(params.wsId)}/${params.runId}/questions/${params.requestId}/return/${params.index}`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: params.note }) },
   );
 }

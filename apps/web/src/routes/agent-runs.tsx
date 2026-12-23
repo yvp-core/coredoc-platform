@@ -40,7 +40,7 @@ import {
 } from '@/features/agent-runs/run-list-filters';
 import type { RunStatus } from '@/features/agent-runs/types';
 import { Table, Td, Th, Tr } from '@/features/teams/table';
-import { hasAdminAccess } from '@/lib/roles';
+import { canPreviewConsultantView } from '@/lib/roles';
 import { formatRelativeTime } from '@/lib/time';
 
 import { findWorkspace } from './workspace';
@@ -57,7 +57,8 @@ const TRIGGER_LABELS: Record<string, string> = {
 function StartRunCard({ wsId, slug }: { wsId: string; slug: string }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const [issueKey, setIssueKey] = useState('');
+  const { issue } = useSearch({ from: '/w/$slug/agent-runs' });
+  const [issueKey, setIssueKey] = useState(issue ?? '');
   const [inputValues, setInputValues] = useState<Record<string, string>>({});
   const [repositories, setRepositories] = useState('');
   const [notes, setNotes] = useState('');
@@ -395,6 +396,19 @@ function RunFilters({
           </Button>
         )}
       </div>
+      {search.epic && (
+        <div className="flex items-center gap-1.5 text-[12.5px] text-ink-3">
+          Epic
+          <button
+            type="button"
+            aria-label={`Stop filtering by epic ${search.epic}`}
+            onClick={() => set({ epic: undefined })}
+            className="rounded-full border border-brand bg-brand-wash px-2.5 py-0.5 font-mono text-brand-text"
+          >
+            {search.epic} ×
+          </button>
+        </div>
+      )}
       <fieldset className="flex flex-wrap items-center gap-1.5">
         <legend className="sr-only">Status</legend>
         <span aria-hidden className="mr-1 text-[12.5px] text-ink-3">
@@ -440,7 +454,7 @@ export function WorkspaceAgentRuns() {
         title="Agent runs"
         sub="Jira issues taken to draft pull requests by your agent runner"
         right={
-          hasAdminAccess(workspace.role) && (
+          canPreviewConsultantView(workspace.role) && (
             <Link
               to="/consultant/$slug"
               params={{ slug }}
@@ -511,6 +525,16 @@ export function WorkspaceAgentRuns() {
                                 >
                                   {run.displayTitle}
                                 </span>
+                              )}
+                              {run.epicKey && (
+                                <button
+                                  type="button"
+                                  title={`Show the runs of epic ${run.epicKey}`}
+                                  onClick={() => setSearch(withFilter(search, { epic: run.epicKey ?? undefined }))}
+                                  className="ml-2 rounded-full border border-border-soft px-2 py-0.5 font-mono text-[11.5px] text-ink-3 hover:bg-surface-2"
+                                >
+                                  {run.epicKey === run.issueKey ? 'epic' : run.epicKey}
+                                </button>
                               )}
                             </Td>
                             <Td>{run.workflow.title}</Td>

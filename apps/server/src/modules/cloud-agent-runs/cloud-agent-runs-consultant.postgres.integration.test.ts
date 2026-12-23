@@ -12,9 +12,15 @@ import { buildPrismaAdapter } from '../../database/create-prisma-client.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { PrismaClient } from '../../generated/prisma/client.js';
 import { CloudAgentRunConsultantService } from './cloud-agent-run-consultant.service.js';
-import { CloudAgentRunQuestionService } from './cloud-agent-run-questions.service.js';
+import { CloudAgentRunWorkflows } from './cloud-agent-run-workflows.service.js';
+import {
+  answerForTurn,
+  CloudAgentRunQuestionService,
+  recordQuestion,
+  undeliveredClosedBatch,
+} from './cloud-agent-run-questions.service.js';
 import { DECLINE_REPOSITORY } from './cloud-agent-run-repository-requests.service.js';
-import { RunFailureCode } from './run-states.js';
+import { QuestionAudience, RunFailureCode } from './run-states.js';
 import { failRun, lockRun } from './run-transitions.js';
 import { CloudAgentRunsConsultantController } from './cloud-agent-runs-consultant.controller.js';
 import { shuffledOrder } from './consultant-options.js';
@@ -70,7 +76,7 @@ const SHOWN = [
 ];
 
 const RUN_KEYS = ['createdAt', 'id', 'name', 'openQuestions', 'unansweredQuestions', 'updatedAt'];
-const RECORD_KEYS = ['answeredAt', 'answers', 'askedAt', 'otherOpen', 'questions', 'requestId', 'state'];
+const RECORD_KEYS = ['answeredAt', 'answers', 'askedAt', 'label', 'otherOpen', 'questions', 'requestId', 'state'];
 
 describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration)', () => {
   let prisma: PrismaClient;
@@ -177,6 +183,7 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
         ControlPlaneService,
         CloudAgentRunConsultantService,
         CloudAgentRunQuestionService,
+        CloudAgentRunWorkflows,
         {
           provide: AuthService,
           useValue: {
@@ -303,6 +310,8 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
     expect(body.run).toEqual({
       id: run.id,
       name: 'Export schedule',
+      // The run has ended.
+      active: false,
       createdAt: run.createdAt.toISOString(),
       updatedAt: run.updatedAt.toISOString(),
     });
@@ -314,6 +323,7 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
     expect(body.records[1]).toEqual({
       requestId: answered.requestId,
       state: 'answered',
+      label: null,
       questions: SHOWN,
       answers: [{ labels: ['Detailed'] }],
       otherOpen: 0,
@@ -322,7 +332,7 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
     });
     expect(body.records[0]).toMatchObject({ state: 'open', answers: null, answeredAt: null });
     expect(Object.keys(body).sort()).toEqual(['records', 'run']);
-    expect(Object.keys(body.run).sort()).toEqual(['createdAt', 'id', 'name', 'updatedAt']);
+    expect(Object.keys(body.run).sort()).toEqual(['active', 'createdAt', 'id', 'name', 'updatedAt']);
     for (const record of body.records) expect(Object.keys(record).sort()).toEqual(RECORD_KEYS);
   });
 
@@ -338,13 +348,13 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
     expect(foreignRun.body).toEqual(missing.body);
   });
 
-  it('admits consultant, admin and owner; refuses member, product, support and non-members', async () => {
+  it('admits consultant, admin, owner and product; refuses member, support and non-members', async () => {
     const run = await createRun(NO_REPOSITORY);
-    for (const as of [CONSULTANT, ADMIN, OWNER]) {
+    for (const as of [CONSULTANT, ADMIN, OWNER, PRODUCT]) {
       await get('', as).expect(200);
       await get(`/${run.id}/questions`, as).expect(200);
     }
-    for (const as of [MEMBER, PRODUCT, SUPPORT]) {
+    for (const as of [MEMBER, SUPPORT]) {
       await get('', as).expect(403);
       await get(`/${run.id}/questions`, as).expect(403);
     }
@@ -895,6 +905,63 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
       expect(await prisma.cloudAgentRunTurn.count({ where: { runId: run.id } })).toBe(1);
     });
 
+    it('a consultant returns an unanswered question to the team, which then answers it; a saved one stays', async () => {
+      const { run, question } = await mixed();
+      const giveBack = (index: number, as: { id: string } = CONSULTANT) =>
+        request(app.getHttpServer())
+          .post(
+            `/api/v1/workspaces/${workspaceId}/consultant-runs/${run.id}/questions/${question.requestId}/return/${index}`,
+          )
+          .set('Authorization', `Bearer jwt:${as.id}`)
+          .send({ note: ' Legal must decide this. ' });
+      await save(run.id, question.requestId, 0, { labels: ['Compact'], final: false }).expect(200);
+
+      // The team's question, and one with a saved answer, are not the consultant's to return.
+      expect((await giveBack(1).expect(404)).body.code).toBe('QUESTION_NOT_FOUND');
+      expect((await giveBack(0).expect(409)).body.code).toBe('QUESTION_SLOT_SAVED');
+      await giveBack(2, UNASSIGNED).expect(404);
+
+      const returned = await giveBack(2).expect(200);
+      expect(returned.body.records[0].questions.map((q: { index: number }) => q.index)).toEqual([0]);
+      // Two of the team's are open now; the consultant learns only that some are.
+      expect(returned.body.records[0].otherOpen).toBe(1);
+      await save(run.id, question.requestId, 2, { labels: ['Detailed'], final: false }).expect(404);
+      // The team reads the comment on the question; handing it over again drops it.
+      const teamView = async () =>
+        (await app.get(CloudAgentRunQuestionService).forRun(workspaceId, run.id)).find(
+          (row) => row.requestId === question.requestId,
+        )!.questions[2];
+      expect(await teamView()).toMatchObject({ audience: 'team', returnNote: 'Legal must decide this.' });
+      const questions = app.get(CloudAgentRunQuestionService);
+      await questions.setAudience(workspaceId, run.id, question.requestId, 2, QuestionAudience.Consultant);
+      expect(await teamView()).not.toHaveProperty('returnNote');
+      await questions.setAudience(workspaceId, run.id, question.requestId, 2, null);
+
+      await teamSave(run.id, question.requestId, 1, ['JSON'], false);
+      await teamSave(run.id, question.requestId, 2, ['Detailed'], true);
+      expect((await stored(question.id)).state).toBe('answered');
+    });
+
+    it('a product member previewing writes only where the workflow lets it answer', async () => {
+      const { run, question } = await mixed();
+      const responders = (workflowResponders: object) =>
+        prisma.agentRunSettings.upsert({
+          where: { workspaceId },
+          create: { workspaceId, workflowResponders },
+          update: { workflowResponders },
+        });
+      await responders({ [NO_REPOSITORY.id]: { minRole: 'admin' } });
+      try {
+        const refused = await save(run.id, question.requestId, 0, { labels: ['Compact'], final: false }, PRODUCT);
+        expect(refused.status).toBe(403);
+        // The consultant's grant is its assignment, whatever the rule says.
+        await save(run.id, question.requestId, 0, { labels: ['Compact'], final: false }).expect(200);
+      } finally {
+        await responders({});
+      }
+      await save(run.id, question.requestId, 2, { labels: ['Detailed'], final: false }, PRODUCT).expect(200);
+    });
+
     it('a question taken back from the consultant is no longer saved by it, and a record without any is hidden', async () => {
       const run = await createRun(NO_REPOSITORY, 'Archive policy', workspaceId, 'awaiting_answer');
       const question = await ask(run.id, 'clarification', 'open', 600 + seed);
@@ -930,6 +997,381 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
       expect((await stored(question.id)).answers).toBeNull();
     });
   });
+  describe('a round of questions asked as one request', () => {
+    const BATCHES: WorkflowShape = { ...NO_REPOSITORY, questionBatches: true };
+    const TURN = '0b0f6a54-5f0e-4c58-9f43-7d1a3f6f2c10';
+    /** Every fifth question is the consultant's: 40 of 200. */
+    const round = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        ...LAYOUT,
+        question: `Which layout suits section ${index + 1}?${index % 5 === 0 ? ' [consultant]' : ''}`,
+        header: `Section ${index + 1}`,
+      }));
+    const report = (shape: WorkflowShape, body: Parameters<typeof recordQuestion>[3]) =>
+      prisma.$transaction(async (tx) => {
+        const run = await createRun(shape, 'Archive policy', workspaceId, 'running');
+        return { run, answer: await recordQuestion(tx, (await lockRun(tx, workspaceId, run.id))!, TURN, body, base) };
+      });
+    const save = (runId: string, requestId: string, index: number, body: object) =>
+      request(app.getHttpServer())
+        .put(`/api/v1/workspaces/${workspaceId}/consultant-runs/${runId}/questions/${requestId}/answers/${index}`)
+        .set('Authorization', `Bearer jwt:${CONSULTANT.id}`)
+        .send(body);
+
+    it('records 200 questions as one request, takes their answers slot by slot, and resumes with the answers numbered', async () => {
+      const questions = round(200);
+      const { run, answer } = await report(BATCHES, {
+        toolUseId: 'ask_questions',
+        questions,
+        batch: { label: 'Round 2' },
+      });
+      if (answer.state !== 'open') throw new Error(`expected an open request, got ${answer.state}`);
+      const row = await prisma.cloudAgentRunQuestion.findUniqueOrThrow({ where: { requestId: answer.requestId } });
+      expect(row.toolUseId).toBe('ask_questions:Round 2');
+      expect(row.questions).toHaveLength(200);
+      expect((await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: run.id } })).status).toBe('awaiting_answer');
+      const [event] = await prisma.cloudAgentRunEvent.findMany({ where: { runId: run.id, type: 'question' } });
+      expect(event).toMatchObject({ truncated: false, payload: { requestId: answer.requestId, count: 200 } });
+
+      const shown = (await get(`/${run.id}/questions`).expect(200)).body;
+      expect(shown.run.active).toBe(true);
+      // Not 160: how many questions the team has stays out of the consultant's view.
+      expect(shown.records[0]).toMatchObject({ label: 'Round 2', state: 'open', otherOpen: 1 });
+      expect(shown.records[0].questions).toHaveLength(40);
+
+      const answers = app.get(CloudAgentRunQuestionService);
+      for (let index = 0; index < 200; index += 1) {
+        const final = index === 199;
+        if (index % 5 === 0) {
+          await save(run.id, answer.requestId, index, {
+            labels: [],
+            other: `Line one\nline two ${index + 1}`,
+            final,
+          }).expect(200);
+        } else {
+          await answers.saveAnswer(
+            workspaceId,
+            run.id,
+            answer.requestId,
+            index,
+            ADMIN.id,
+            { labels: ['Compact'] },
+            final,
+          );
+        }
+      }
+
+      const answered = await prisma.cloudAgentRunQuestion.findUniqueOrThrow({ where: { id: row.id } });
+      expect(answered.state).toBe('answered');
+      const [turn] = await prisma.cloudAgentRunTurn.findMany({ where: { runId: run.id } });
+      const lines = turn!.inputText!.split('\n');
+      expect(lines).toHaveLength(202);
+      expect(lines[0]).toBe('These are the answers to the 200 questions of Round 2, in the order of the file:');
+      expect(lines[1]).toBe('1. Line one line two 1');
+      expect(lines[2]).toBe('2. Compact');
+      expect(lines[200]).toBe('200. Compact');
+      expect(lines[201]).toBe('Continue where you stopped.');
+      expect(turn!.inputText).not.toContain('Which layout');
+      // No deferred call waits for these answers.
+      expect(await answerForTurn(prisma, workspaceId, turn!.id)).toBeNull();
+    }, 120_000);
+
+    it('keeps the answers saved on a batch the waiting limit closed for the turn that continues the run, and only those', async () => {
+      const { run, answer } = await report(BATCHES, { toolUseId: 'ask_questions', questions: round(6), batch: {} });
+      if (answer.state !== 'open') throw new Error(`expected an open request, got ${answer.state}`);
+      const answers = app.get(CloudAgentRunQuestionService);
+      await save(run.id, answer.requestId, 0, { labels: [], other: 'Line one\u2028line two', final: false }).expect(
+        200,
+      );
+      await answers.saveAnswer(workspaceId, run.id, answer.requestId, 2, ADMIN.id, { labels: ['Detailed'] }, false);
+      expect(await undeliveredClosedBatch(prisma, run)).toBeNull();
+      const expire = (runId: string) =>
+        prisma.$transaction(async (tx) => {
+          await failRun(tx, (await lockRun(tx, workspaceId, runId))!, RunFailureCode.WaitingExpired, null, new Date());
+        });
+
+      await expire(run.id);
+
+      const closed = await undeliveredClosedBatch(prisma, run);
+      expect(closed?.text.split('\n')).toEqual([
+        'The questions were closed before all were answered. These are the answers saved, in the order of the file:',
+        '1. Line one line two',
+        '2.',
+        '3. Detailed',
+        '4.',
+        '5.',
+        '6.',
+      ]);
+      await prisma.cloudAgentRunQuestion.update({ where: { id: closed!.id }, data: { resumeTurnId: TURN } });
+      expect(await undeliveredClosedBatch(prisma, run)).toBeNull();
+
+      // Closed with nothing saved: nothing to tell.
+      const empty = await report(BATCHES, { toolUseId: 'ask_questions', questions: round(6), batch: {} });
+      await expire(empty.run.id);
+      expect(await undeliveredClosedBatch(prisma, empty.run)).toBeNull();
+    });
+
+    describe('saved in part', () => {
+      const handOver = (runId: string, requestId: string, inWorkspace = workspaceId) =>
+        app.get(CloudAgentRunQuestionService).saveInPart(inWorkspace, runId, requestId, OWNER.id);
+      const teamSave = (runId: string, requestId: string, index: number, label: string, final = false) =>
+        app
+          .get(CloudAgentRunQuestionService)
+          .saveAnswer(workspaceId, runId, requestId, index, ADMIN.id, { labels: [label] }, final);
+      const refusal = (code: string) => ({ response: expect.objectContaining({ code }) });
+      const stored = (requestId: string) => prisma.cloudAgentRunQuestion.findUniqueOrThrow({ where: { requestId } });
+      const turnsOf = (runId: string) => prisma.cloudAgentRunTurn.findMany({ where: { runId } });
+      /** A waiting run with an open round, by the request's id. */
+      async function asked(count: number, label?: string) {
+        const { run, answer } = await report(BATCHES, {
+          toolUseId: 'ask_questions',
+          questions: round(count),
+          batch: label ? { label } : {},
+        });
+        if (answer.state !== 'open') throw new Error(`expected an open request, got ${answer.state}`);
+        return { run, requestId: answer.requestId };
+      }
+
+      it('hands the answers saved so far to the run, which resumes once, and closes the request with the rest unanswered', async () => {
+        const { run, requestId } = await asked(6, 'Round 2');
+        await expect(handOver(run.id, requestId)).rejects.toMatchObject(refusal('QUESTION_NOTHING_SAVED'));
+        await save(run.id, requestId, 0, { labels: [], other: 'Line one\nline two', final: false }).expect(200);
+        await teamSave(run.id, requestId, 2, 'Detailed');
+
+        await handOver(run.id, requestId);
+
+        const row = await stored(requestId);
+        expect(row).toMatchObject({ state: 'answered', answeredBy: OWNER.id });
+        expect((row.answers as unknown[]).map((slot) => slot !== null)).toEqual([
+          true,
+          false,
+          true,
+          false,
+          false,
+          false,
+        ]);
+        expect((await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: run.id } })).status).toBe('running');
+        const turns = await turnsOf(run.id);
+        expect(turns.map((turn) => turn.inputText!.split('\n'))).toEqual([
+          [
+            'The answers of Round 2 were saved before all its questions were answered. These are the answers saved so far to its 6 questions, in the order of the file:',
+            '1. Line one line two',
+            '2.',
+            '3. Detailed',
+            '4.',
+            '5.',
+            '6.',
+            'A number with nothing after it has no answer yet.',
+            'Continue where you stopped.',
+          ],
+        ]);
+        expect(row.resumeTurnId).toBe(turns[0]!.id);
+
+        // The consultant keeps the answer she saved; her other question is closed with the request, not open.
+        const shown = (await get(`/${run.id}/questions`).expect(200)).body;
+        expect(shown.run.active).toBe(true);
+        expect(shown.records[0]).toMatchObject({
+          state: 'answered',
+          label: 'Round 2',
+          otherOpen: 0,
+          answers: [{ labels: [], other: 'Line one\nline two' }, null],
+        });
+        const listed = (await get('?limit=100').expect(200)).body.runs.find(({ id }: { id: string }) => id === run.id);
+        expect(listed).toMatchObject({ openQuestions: 0, unansweredQuestions: 0 });
+
+        // Nothing more is saved into the closed request. The consultant is told what became of her own
+        // question, and of any other index only what a closed request always said; the team is told more.
+        const late = (index: number) =>
+          save(run.id, requestId, index, { labels: ['Compact'], final: false }).expect(409);
+        expect((await late(5)).body).toEqual({
+          statusCode: 409,
+          error: 'Conflict',
+          code: 'QUESTION_ALREADY_ANSWERED',
+          message:
+            'The other answers of this group went on for processing before this question was answered. It returns as a new question if its answer is still needed.',
+        });
+        for (const index of [0, 1, 99]) {
+          expect((await late(index)).body).toMatchObject({
+            code: 'QUESTION_ALREADY_ANSWERED',
+            message: 'This question has already been answered',
+          });
+        }
+        await expect(teamSave(run.id, requestId, 1, 'Compact')).rejects.toMatchObject({
+          response: expect.objectContaining({ message: expect.stringContaining('already handed to the run') }),
+        });
+        // A second press changes nothing.
+        await expect(handOver(run.id, requestId)).rejects.toMatchObject(refusal('QUESTION_ALREADY_ANSWERED'));
+        expect((await stored(requestId)).answers).toEqual(row.answers);
+        expect(await turnsOf(run.id)).toHaveLength(1);
+
+        // The run fails before a runner takes the resume turn, which is abandoned with it: the answers reached
+        // nobody, so the turn that continues the run has them to carry. Once a turn has carried them, no more.
+        await prisma.$transaction(async (tx) => {
+          await failRun(tx, (await lockRun(tx, workspaceId, run.id))!, RunFailureCode.WaitingExpired, null, new Date());
+        });
+        expect(await undeliveredClosedBatch(prisma, run)).toEqual({ id: row.id, text: turns[0]!.inputText });
+        await prisma.cloudAgentRunTurn.update({ where: { id: turns[0]!.id }, data: { state: 'completed' } });
+        expect(await undeliveredClosedBatch(prisma, run)).toBeNull();
+      });
+
+      it('names no round in the resume of a request without a label', async () => {
+        const { run, requestId } = await asked(3);
+        await teamSave(run.id, requestId, 1, 'Compact');
+
+        await handOver(run.id, requestId);
+
+        expect((await turnsOf(run.id))[0]!.inputText!.split('\n')).toEqual([
+          'The answers were saved before all the questions were answered. These are the answers saved so far to the 3 questions, in the order of the file:',
+          '1.',
+          '2. Compact',
+          '3.',
+          'A number with nothing after it has no answer yet.',
+          'Continue where you stopped.',
+        ]);
+      });
+
+      it("refuses a request that is not a round, another workspace's run, and a run that is not waiting", async () => {
+        const single = await createRun(BATCHES, 'Archive policy', workspaceId, 'awaiting_answer');
+        const call = await ask(single.id, 'clarification', 'open', 1_200 + seed);
+        await expect(handOver(single.id, call.requestId)).rejects.toMatchObject(refusal('QUESTION_NOT_BATCH'));
+
+        const { run, requestId } = await asked(3);
+        await teamSave(run.id, requestId, 1, 'Compact');
+        await expect(handOver(run.id, requestId, otherWorkspaceId)).rejects.toMatchObject(refusal('RUN_NOT_FOUND'));
+        await prisma.cloudAgentRun.update({ where: { id: run.id }, data: { status: 'running' } });
+        await expect(handOver(run.id, requestId)).rejects.toMatchObject(refusal('RUN_STATE_CONFLICT'));
+
+        expect((await stored(call.requestId)).state).toBe('open');
+        expect((await stored(requestId)).state).toBe('open');
+        expect(await turnsOf(run.id)).toEqual([]);
+      });
+
+      /**
+       * Starts the calls one after another while this transaction holds the run's row lock, each only once
+       * the one before waits for it. A row lock is handed on in the order it was asked for, so the calls
+       * take it in the order given.
+       */
+      async function queued(runId: string, calls: Array<() => Promise<unknown>>) {
+        const settled: Array<Promise<PromiseSettledResult<unknown>>> = [];
+        await prisma.$transaction(
+          async (tx) => {
+            await tx.$queryRaw`SELECT id FROM cloud_agent_runs WHERE id = ${runId}::uuid FOR UPDATE`;
+            const [holder] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+            const ahead = [holder!.pid];
+            for (const call of calls) {
+              settled.push(
+                call().then(
+                  (value) => ({ status: 'fulfilled' as const, value }),
+                  (reason: unknown) => ({ status: 'rejected' as const, reason }),
+                ),
+              );
+              const deadline = Date.now() + 10_000;
+              for (;;) {
+                // Blocked by this transaction, or by a call that already waits for it.
+                const waiting = await tx.$queryRaw<Array<{ pid: number }>>`
+                  SELECT pid FROM pg_stat_activity
+                  WHERE pg_blocking_pids(pid) && string_to_array(${ahead.join(',')}, ',')::int[]`;
+                const next = waiting.find(({ pid }) => !ahead.includes(pid));
+                if (next) {
+                  ahead.push(next.pid);
+                  break;
+                }
+                if (Date.now() > deadline) throw new Error('a call never waited for the run lock');
+                await new Promise((resolve) => setTimeout(resolve, 20));
+              }
+            }
+          },
+          { timeout: 30_000 },
+        );
+        return Promise.all(settled);
+      }
+
+      it('hands over an answer whose save took the run lock first, and refuses one whose save took it second', async () => {
+        const before = await asked(6);
+        await teamSave(before.run.id, before.requestId, 1, 'Compact');
+        const [saved, handed] = await queued(before.run.id, [
+          () => teamSave(before.run.id, before.requestId, 2, 'Detailed'),
+          () => handOver(before.run.id, before.requestId),
+        ]);
+        expect([saved!.status, handed!.status]).toEqual(['fulfilled', 'fulfilled']);
+        expect(((await stored(before.requestId)).answers as unknown[])[2]).toMatchObject({ labels: ['Detailed'] });
+        const carried = await turnsOf(before.run.id);
+        expect(carried).toHaveLength(1);
+        expect(carried[0]!.inputText!.split('\n')[3]).toBe('3. Detailed');
+
+        const after = await asked(6);
+        await teamSave(after.run.id, after.requestId, 1, 'Compact');
+        const [first, late] = await queued(after.run.id, [
+          () => handOver(after.run.id, after.requestId),
+          () => teamSave(after.run.id, after.requestId, 2, 'Detailed'),
+        ]);
+        expect(first!.status).toBe('fulfilled');
+        expect(late).toMatchObject({ status: 'rejected', reason: refusal('QUESTION_ALREADY_ANSWERED') });
+        const row = await stored(after.requestId);
+        expect(row.state).toBe('answered');
+        expect((row.answers as unknown[])[2]).toBeNull();
+        const resumed = await turnsOf(after.run.id);
+        expect(resumed).toHaveLength(1);
+        expect(resumed[0]!.inputText!.split('\n')[3]).toBe('3.');
+      });
+
+      it('resumes the run once when the save that fills the last slot and the hand-over meet, in either order', async () => {
+        const WHOLE = 'These are the answers to the 2 questions, in the order of the file:';
+        const IN_PART =
+          'The answers were saved before all the questions were answered. These are the answers saved so far to the 2 questions, in the order of the file:';
+        for (const fillFirst of [true, false]) {
+          const { run, requestId } = await asked(2);
+          await teamSave(run.id, requestId, 1, 'Compact');
+          const fill = () => teamSave(run.id, requestId, 0, 'Detailed', true);
+          const hand = () => handOver(run.id, requestId);
+
+          const [first, second] = await queued(run.id, fillFirst ? [fill, hand] : [hand, fill]);
+
+          expect(first!.status).toBe('fulfilled');
+          expect(second).toMatchObject({ status: 'rejected', reason: refusal('QUESTION_ALREADY_ANSWERED') });
+          expect((await stored(requestId)).state).toBe('answered');
+          const turns = await turnsOf(run.id);
+          expect(turns).toHaveLength(1);
+          expect(turns[0]!.inputText!.split('\n')[0]).toBe(fillFirst ? WHOLE : IN_PART);
+        }
+      });
+    });
+
+    it('refuses a report without a batch whose tool use id is the batch marker', async () => {
+      for (const toolUseId of ['ask_questions', 'ask_questions:Round 9']) {
+        const forged = await report(BATCHES, { toolUseId, questions: round(2) });
+        expect(forged.answer).toMatchObject({ state: 'refused', stop: false });
+        expect(await prisma.cloudAgentRunQuestion.count({ where: { runId: forged.run.id } })).toBe(0);
+      }
+    });
+
+    it('refuses a batch from a workflow without question batches, and more than four questions outside a batch', async () => {
+      const off = await report(NO_REPOSITORY, { toolUseId: 'ask_questions', questions: round(5), batch: {} });
+      expect(off.answer).toMatchObject({ state: 'refused', reason: expect.stringContaining('one request') });
+      const call = await report(BATCHES, { toolUseId: 'toolu_1', questions: round(5) });
+      expect(call.answer).toMatchObject({ state: 'refused', reason: 'One call asks at most 4 questions.' });
+      const runs = [off.run.id, call.run.id];
+      expect(await prisma.cloudAgentRunQuestion.count({ where: { runId: { in: runs } } })).toBe(0);
+      expect((await prisma.cloudAgentRun.findMany({ where: { id: { in: runs } } })).map((run) => run.status)).toEqual([
+        'running',
+        'running',
+      ]);
+    });
+
+    it('under the assume policy answers the whole batch at once and keeps the run going', async () => {
+      const { run, answer } = await prisma.$transaction(async (tx) => {
+        const created = await createRun(BATCHES, 'Archive policy', workspaceId, 'running');
+        await tx.cloudAgentRun.update({ where: { id: created.id }, data: { scopeQuestionsPolicy: 'assume' } });
+        const locked = (await lockRun(tx, workspaceId, created.id))!;
+        const body = { toolUseId: 'ask_questions', questions: round(6), batch: {} };
+        return { run: created, answer: await recordQuestion(tx, locked, TURN, body, base) };
+      });
+      expect(answer.state).toBe('auto_answered');
+      expect(Object.keys((answer as { answers: object }).answers)).toHaveLength(6);
+      expect((await prisma.cloudAgentRun.findUniqueOrThrow({ where: { id: run.id } })).status).toBe('running');
+    });
+  });
+
   describe('runs assigned to a consultant', () => {
     const save = (runId: string, requestId: string, as: { id: string }) =>
       request(app.getHttpServer())
@@ -970,7 +1412,7 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
       expect(await listed(UNASSIGNED)).toContain(run.id);
     });
 
-    it('a run with no consultant is visible to no consultant, and to every admin and owner', async () => {
+    it('a run with no consultant is visible to no consultant, and to every admin, owner and product member', async () => {
       const { run, question } = await waiting([]);
 
       for (const as of [CONSULTANT, UNASSIGNED]) {
@@ -978,7 +1420,7 @@ describe.skipIf(!TEST_DATABASE_URL)('consultant runs API (PostgreSQL integration
         await get(`/${run.id}/questions`, as).expect(404);
         await save(run.id, question.requestId, as).expect(404);
       }
-      for (const as of [ADMIN, OWNER]) {
+      for (const as of [ADMIN, OWNER, PRODUCT]) {
         expect(await listed(as)).toContain(run.id);
         await get(`/${run.id}/questions`, as).expect(200);
       }

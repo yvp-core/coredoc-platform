@@ -95,6 +95,8 @@ export interface AgentRun {
   input: Record<string, string> | null;
   /** The name the run was given; null shows the issue key. */
   displayTitle: string | null;
+  /** The issue's epic, or its own key for an epic; null without one and on runs from before it was kept. */
+  epicKey?: string | null;
   workflow: RunWorkflow;
   status: RunStatus;
   phase: TurnKind;
@@ -148,6 +150,10 @@ export interface AgentRunSpec {
   droppedSeeds: Array<{ key: string; reason: string }>;
   /** Product questions the PRD leaves open, each with what it blocks. */
   candidates: Array<{ question: string; blocks: string }>;
+  /** A proposal of a run on an epic: its stories, what each builds on and the repositories it touches. */
+  stories?: Array<{ key: string; dependsOn: string[]; repositories: string[] }>;
+  /** A proposal of a run on a story: where it departs from its epic's specification, and the stories that affects. */
+  epicDeviations?: Array<{ stories: string[]; text: string }>;
   /** Review decisions on product intent that accepting this version makes, as the person who accepts it. */
   intentReview?: {
     authorizingSource: { kind: string; ref: string; localId: string; revision?: string };
@@ -204,10 +210,17 @@ export interface AgentRunQuestion {
   kind: 'clarification' | 'repository_request';
   phase: TurnKind;
   state: 'open' | 'answered' | 'auto_answered' | 'cancelled';
+  /** A round of questions asked as one request; absent from servers that predate it. */
+  batch?: boolean;
+  /** The heading the agent gave a round of questions asked as one request; absent from servers that predate it. */
+  label?: string | null;
   /** `audience` says who answers each question; absent from servers that predate it. */
-  questions: Array<AskedQuestion & { audience?: 'consultant' | 'team' }>;
+  questions: Array<AskedQuestion & { audience?: 'consultant' | 'team'; returnNote?: string }>;
   answers: QuestionAnswer[] | null;
-  /** Saved answers one per question, null where none; null when nothing is saved. Absent on older servers. */
+  /**
+   * Saved answers one per question, null where none; null when nothing is saved. Absent on older servers.
+   * An answered round with a null here was saved in part: handed to the run before that question had an answer.
+   */
   slots?: (AgentRunAnswerSlot | null)[] | null;
   askedAt: string;
   answeredAt: string | null;
@@ -291,6 +304,32 @@ export interface AgentRunChangeRun {
   createdAt: string;
 }
 
+/** A run of the epic, with its pull requests and the story whose branch each opens into. */
+export interface AgentRunEpicRun extends AgentRunChangeRun {
+  pullRequests: Array<
+    Pick<AgentRunPullRequest, 'repository' | 'number' | 'url' | 'state'> & { stackedOn: string | null }
+  >;
+}
+
+/** The epic of a run's issue: its stories as the accepted plan lists them, or those that have runs. */
+export interface AgentRunEpic {
+  key: string;
+  /** The run whose accepted proposal lists the stories, and that proposal's version. */
+  planRun: { id: string; version: number } | null;
+  stories: Array<{
+    key: string;
+    title: string | null;
+    dependsOn: string[];
+    /** A story of the plan that never had a run and whose dependencies each have a run that is done. */
+    ready: boolean;
+    runs: AgentRunEpicRun[];
+    /** Departures from the plan that other stories' runs recorded against this story. */
+    deviations: Array<{ runId: string; text: string }>;
+  }>;
+  /** Runs of the epic on issues the plan does not list. */
+  otherRuns: AgentRunEpicRun[];
+}
+
 /** An accepted proposal (`spec`) or a result document of another run of the change, without its text. */
 export interface AgentRunChangeDocument {
   runId: string;
@@ -310,6 +349,7 @@ export interface AgentRunDetail extends AgentRun {
   changeRuns?: AgentRunChangeRun[];
   /** Those runs' documents, newest first; each opens on its own run's page. */
   changeDocuments?: AgentRunChangeDocument[];
+  epic?: AgentRunEpic | null;
   /** Members whose role is consultant, assigned to this run; only they of the consultants see it. */
   consultants: RunConsultant[];
   repositories: RunRepository[];

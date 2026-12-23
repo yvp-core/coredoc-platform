@@ -1,11 +1,13 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { BookmarkCheck, Check, ChevronDown, Clock, Pencil, TriangleAlert } from 'lucide-react';
+import { BookmarkCheck, Check, ChevronDown, Clock, Minus, Pencil, TriangleAlert } from 'lucide-react';
 import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { ApiError } from '@/api/client';
 import {
   type ConsultantQuestionRecord,
   consultantRunQuestionsQueryOptions,
+  leftUnanswered,
+  returnConsultantQuestion,
   saveConsultantAnswer,
 } from '@/api/queries/consultant-runs';
 import { Badge } from '@/components/ui/badge';
@@ -42,13 +44,15 @@ export function When({ iso }: { iso: string }) {
   );
 }
 
-type TileState = 'waiting' | 'editing' | 'saved' | 'answered' | 'cancelled';
+/** `skipped`: the record's answers were handed on before this question had one (`leftUnanswered`). */
+type TileState = 'waiting' | 'editing' | 'saved' | 'answered' | 'skipped' | 'cancelled';
 
 const PILL = {
   waiting: { label: 'Waiting for an answer', variant: 'warn', Icon: Clock },
   saved: { label: 'Saved', variant: 'info', Icon: BookmarkCheck },
   editing: { label: 'Saved, being changed', variant: 'info', Icon: Pencil },
   answered: { label: 'Answered', variant: 'ok', Icon: Check },
+  skipped: { label: 'Not answered', variant: 'neutral', Icon: Minus },
   cancelled: { label: 'Closed without an answer', variant: 'err', Icon: TriangleAlert },
 } as const;
 
@@ -266,6 +270,7 @@ function QuestionTile({
   onSubmit,
   onChange,
   onKeep,
+  onReturn,
   saving,
   notice,
   othersUnsaved,
@@ -287,6 +292,8 @@ function QuestionTile({
   onSubmit: () => void;
   onChange: () => void;
   onKeep: () => void;
+  /** Hands the question back to the team; offered only while it has no saved answer. */
+  onReturn: (note: string) => void;
   saving: boolean;
   notice: string | null;
   /** Other questions of the record for the consultant with no answer saved on the server. */
@@ -308,6 +315,10 @@ function QuestionTile({
   // The consultant's part is done after this one, but the team still has questions of the group open.
   const restWithTeam = state === 'waiting' && othersUnsaved === 0 && teamOpen > 0;
   const blocked = last && blockedBy.length > 0;
+  // Null until Return is chosen; then the optional comment for the team.
+  const [returnNote, setReturnNote] = useState<string | null>(null);
+  const returnNoteId = `${ids}-return-note`;
+  const returnButton = useRef<HTMLButtonElement>(null);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -372,8 +383,9 @@ function QuestionTile({
             className={`size-4 shrink-0 text-ink-3 transition-transform ${expanded ? 'rotate-180' : ''}`}
           />
         </button>
-        <div className="flex flex-col gap-3 p-4">
-          <div className="flex flex-col items-start gap-2">
+        {/* A long link or address in a question, an option or an answer wraps inside the tile. */}
+        <div className="flex flex-col gap-3 p-4 wrap-anywhere">
+          <div className="flex min-w-0 flex-col items-start gap-2">
             <span className="rounded-md bg-border-soft px-2 py-0.5 text-[11.5px] font-medium text-ink-2">
               {question.header}
             </span>
@@ -393,6 +405,7 @@ function QuestionTile({
               {answerLine(answer)}
             </p>
           )}
+          {state === 'skipped' && <p className="text-[13px] text-ink-2">{HANDED_ON}</p>}
           {notice && <Notice text={notice} />}
           {state === 'saved' && !expanded && savedStrip}
           <div id={bodyId} hidden={!expanded}>
@@ -425,6 +438,48 @@ function QuestionTile({
                         those are answered too.
                       </p>
                     )}
+                    {state === 'waiting' && returnNote !== null && (
+                      <div className="flex flex-col gap-2 rounded-lg bg-surface-2 px-3 py-2.5">
+                        <label htmlFor={returnNoteId} className="text-[13px] text-ink-2">
+                          Comment for the team (optional)
+                        </label>
+                        <Textarea
+                          id={returnNoteId}
+                          autoFocus
+                          rows={2}
+                          maxLength={2000}
+                          value={returnNote}
+                          disabled={saving}
+                          className="bg-surface"
+                          onChange={(event) => setReturnNote(event.target.value)}
+                        />
+                        <span className="flex flex-wrap justify-end gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={saving}
+                            className="min-h-11 sm:min-h-7"
+                            onClick={() => {
+                              setReturnNote(null);
+                              // Cancel unmounts with the panel: back to the button that opened it.
+                              returnButton.current?.focus();
+                            }}
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={saving}
+                            className="min-h-11 sm:min-h-7"
+                            onClick={() => onReturn(returnNote)}
+                          >
+                            Return the question
+                          </Button>
+                        </span>
+                      </div>
+                    )}
                     {blocked && (
                       <p id={reasonId} className="text-[13px] text-ink-2">
                         {blockedBy.length === 1
@@ -452,6 +507,18 @@ function QuestionTile({
                             onClick={onKeep}
                           >
                             Keep the saved answer
+                          </Button>
+                        )}
+                        {state === 'waiting' && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            ref={returnButton}
+                            disabled={saving}
+                            className="min-h-11 sm:min-h-8"
+                            onClick={() => setReturnNote('')}
+                          >
+                            Return to the team
                           </Button>
                         )}
                         <Button
@@ -491,6 +558,11 @@ const RESOLVED_MEANWHILE = {
   cancelled: 'This question was closed meanwhile. Your unsaved answer was not used.',
 } as const;
 
+const HANDED_ON =
+  'The other answers of this group went on for processing before this question was answered. It returns as a new question if its answer is still needed.';
+const HANDED_ON_MEANWHILE =
+  'The other answers of this group went on for processing meanwhile. Your unsaved answer was not used.';
+
 const SAVED_MEANWHILE =
   'An answer to this question was saved meanwhile. Keep the saved answer, or submit yours to replace it.';
 const SLOTS_CHANGED =
@@ -520,11 +592,17 @@ export function QuestionRecord({
   wsId,
   runId,
   pageStore,
+  unansweredOnly = false,
+  onReturned,
 }: {
   record: ConsultantQuestionRecord;
   wsId: string;
   runId: string;
   pageStore: PageStore;
+  /** Shows only the questions still to answer, and one whose saved answer is being changed. */
+  unansweredOnly?: boolean;
+  /** A question of this record went back to the team; its tile is gone, so the run view says so. */
+  onReturned: (header: string) => void;
 }) {
   const queryClient = useQueryClient();
   const questionsKey = consultantRunQuestionsQueryOptions(wsId, runId).queryKey;
@@ -584,8 +662,12 @@ export function QuestionRecord({
     if (!kept || record.state === 'open') return;
     anchor.current = null;
     const now = tileTop(kept.index);
-    const area = document.getElementById(`q-${record.requestId}-${kept.index}`)?.closest('main');
-    if (now !== undefined && area) area.scrollTop += now - kept.top;
+    if (now === undefined) return;
+    const tile = document.getElementById(`q-${record.requestId}-${kept.index}`);
+    // The column scrolls on a wide screen, the page area on a small one; the one that does not scroll ignores this.
+    for (const area of [tile?.closest('main'), tile?.closest('[data-page-scroll]')]) {
+      if (area) area.scrollTop += now - kept.top;
+    }
   }, [record.state]);
 
   // Submit and Change unmount the focused button: move focus deliberately, without scrolling.
@@ -593,6 +675,11 @@ export function QuestionRecord({
     const request = focusAfter.current;
     if (!request) return;
     const tileElement = document.getElementById(`q-${record.requestId}-${request.index}`);
+    // The tile left the view with its answer (returned, or filtered out once saved): nothing to focus.
+    if (!tileElement) {
+      focusAfter.current = null;
+      return;
+    }
     let target: HTMLElement | null | undefined;
     if (request.target === 'change') {
       target = tileElement?.querySelector<HTMLElement>('[data-focus="change"]');
@@ -684,18 +771,45 @@ export function QuestionRecord({
     },
   });
 
+  const giveBack = useMutation({
+    mutationFn: returnConsultantQuestion,
+    onMutate: async ({ index }) => {
+      setNotice(index, null);
+      await queryClient.cancelQueries({ queryKey: questionsKey });
+    },
+    onSuccess: (data, { index }) => {
+      // Dropped before the record changes, so the run view does not report it as taken back by the team.
+      setDraft(index, EMPTY_DRAFT);
+      queryClient.setQueryData(questionsKey, data);
+      const header = record.questions.find((q) => q.index === index)?.header;
+      if (header) onReturned(header);
+    },
+    onError: (error, { index }) => {
+      const reason = error instanceof ApiError ? error.message : 'the connection failed. Try again.';
+      setNotice(index, `The question was not returned: ${reason}`);
+      void queryClient.invalidateQueries({ queryKey: questionsKey });
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({
+        queryKey: ['ws', wsId, 'consultant-runs'],
+        predicate: (query) => typeof query.queryKey[3] === 'number',
+      });
+    },
+  });
+
   const wasOpen = useRef(record.state === 'open');
   // biome-ignore lint/correctness/useExhaustiveDependencies: reacts only to the record leaving the open state.
   useEffect(() => {
     if (wasOpen.current && record.state !== 'open') {
       pageStore.drafts.delete(record.requestId);
       if (!answeredByUs.current) {
-        const text = RESOLVED_MEANWHILE[record.state];
+        const { state } = record;
         setNotices((all) => {
           const next = { ...all };
-          for (const q of record.questions) {
-            if (!next[q.index] && (hasInput(draftOf(q.index)) || reopened[q.index])) next[q.index] = text;
-          }
+          record.questions.forEach((q, position) => {
+            if (next[q.index] || !(hasInput(draftOf(q.index)) || reopened[q.index])) return;
+            next[q.index] = leftUnanswered(record, position) ? HANDED_ON_MEANWHILE : RESOLVED_MEANWHILE[state];
+          });
           return next;
         });
       }
@@ -705,7 +819,9 @@ export function QuestionRecord({
 
   const states: TileState[] = record.questions.map((q, position) =>
     record.state !== 'open'
-      ? record.state
+      ? leftUnanswered(record, position)
+        ? 'skipped'
+        : record.state
       : savedOnServer[position]
         ? reopened[q.index]
           ? 'editing'
@@ -725,6 +841,7 @@ export function QuestionRecord({
         const blockedBy = isLast ? blockingChanges(record.questions, editing, position).map((q) => q.header) : [];
         const answer = open ? (savedAt(position) ?? undefined) : (record.answers?.[position] ?? undefined);
         const expanded = choices[index] ?? openAtLoad[index] ?? false;
+        if (unansweredOnly && state !== 'waiting' && state !== 'editing' && !notices[index]) return null;
         return (
           <QuestionTile
             key={index}
@@ -767,7 +884,8 @@ export function QuestionRecord({
               focusAfter.current = { index, target: 'change' };
               announce(index, 'The saved answer is kept.');
             }}
-            saving={save.isPending}
+            onReturn={(note) => giveBack.mutate({ wsId, runId, requestId: record.requestId, index, note })}
+            saving={save.isPending || giveBack.isPending}
             notice={notices[index] ?? null}
             othersUnsaved={othersUnsaved}
             teamOpen={open ? record.otherOpen : 0}

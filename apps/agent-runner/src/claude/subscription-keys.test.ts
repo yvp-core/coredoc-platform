@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { parseSubscriptionKeys, planUsageOf, SubscriptionKeys, usageLimitReached } from './subscription-keys.js';
+import {
+  limitNames,
+  parseSubscriptionKeys,
+  planUsageOf,
+  SubscriptionKeys,
+  usageLimitReached,
+} from './subscription-keys.js';
 
 describe('parseSubscriptionKeys', () => {
   it('reads labelled tokens and labels a bare token by its position', () => {
@@ -194,6 +200,36 @@ describe('a model’s own limit', () => {
       { name: 'Opus', utilization: 80, resetsAt: null },
       { name: 'Fable', utilization: 90, resetsAt: null },
     ]);
+  });
+
+  it('on a fallback, does not take a full window with no model named for the session’s model', () => {
+    const pool = keys(() => 1_000_000);
+    const unnamed = { rateLimitType: 'seven_day_overage_included' } as const;
+    pool.recordRateLimit('a', { status: 'allowed_warning', ...unnamed, utilization: 0.9 }, FABLE, true);
+    expect(pool.report()[0]?.models).toEqual([{ name: 'Fable', utilization: 90, resetsAt: null }]);
+
+    // A helper that names the model the session fell back from was refused: this is that model's window.
+    pool.recordRateLimit('a', { status: 'rejected', ...unnamed }, FABLE, true);
+    pool.recordRateLimit('a', { status: 'allowed_warning', ...unnamed, utilization: 1 }, FABLE, true);
+    expect(pool.report()[0]?.models).toEqual([{ name: 'Fable', utilization: 90, resetsAt: null }]);
+    expect(pool.current(FABLE)?.label).toBe('a');
+
+    // A window the event names is recorded as it is, and so is the session's own off a fallback.
+    pool.recordRateLimit('a', { status: 'rejected', rateLimitType: 'seven_day_opus' }, FABLE, true);
+    pool.recordRateLimit('b', { status: 'rejected', ...unnamed }, FABLE);
+    expect(pool.report()[0]?.models).toContainEqual({ name: 'Opus', utilization: 100, resetsAt: null });
+    expect(pool.report()[1]?.models).toEqual([{ name: 'Fable', utilization: 100, resetsAt: null }]);
+  });
+});
+
+describe('limitNames', () => {
+  it('is true only for a refusal about the window of that model’s family', () => {
+    expect(limitNames("You've hit your Opus limit · resets Monday", 'claude-opus-5-5')).toBe(true);
+    expect(limitNames("You've reached your opus limit", 'claude-opus-5-6')).toBe(true);
+    expect(limitNames("You've hit your Opus limit", 'claude-sonnet-5-5')).toBe(false);
+    expect(limitNames("You've hit your session limit · resets 3pm", 'claude-opus-5-5')).toBe(false);
+    expect(limitNames("You've hit your Opus limit", 'opus')).toBe(false);
+    expect(limitNames("You've hit your Opus limit", undefined)).toBe(false);
   });
 });
 

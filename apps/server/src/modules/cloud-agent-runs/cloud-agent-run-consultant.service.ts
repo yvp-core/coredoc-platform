@@ -23,10 +23,12 @@ import {
 import {
   cloudAgentRunError,
   CloudAgentRunErrorCode,
+  isTerminalRunStatus,
   QuestionAudience,
   QuestionKind,
   QuestionState,
 } from './run-states.js';
+import type { Tx } from './run-store.js';
 import { lockRun } from './run-transitions.js';
 import { usesRepositories, workflowOf } from './run-workflow.js';
 
@@ -56,6 +58,7 @@ const RUN_FIELDS = {
   issueTitle: true,
   issueKey: true,
   workflowShape: true,
+  status: true,
   createdAt: true,
   updatedAt: true,
 } as const;
@@ -80,13 +83,13 @@ function shownAnswer(answer: QuestionAnswer, toShown: Map<string, string>): Ques
 
 /**
  * A record as the consultant sees it, open or closed: only the consultant's questions, each with
- * its index in the record, answers aligned to them, and how many of the record's other questions
- * are still open. The team's questions and answers are never shown, nor the team's pieces of a
+ * its index in the record, answers aligned to them, and whether any of the record's other questions
+ * is still open (`otherOpen` 1 or 0). The team's questions and answers are never shown, nor the team's pieces of a
  * question's text (`consultantText`). Options are mixed and unmarked (consultant-options.ts), answers
  * in the same labels.
  */
 export function projectRecord(row: CloudAgentRunQuestion) {
-  const { requestId, state, questions, askedAt, answeredAt } = projectQuestion(row);
+  const { requestId, state, label, questions, askedAt, answeredAt } = projectQuestion(row);
   const stored = asQuestions(row);
   const indexes = consultantIndexes(row);
   const answers = savedAnswers(row);
@@ -94,6 +97,7 @@ export function projectRecord(row: CloudAgentRunQuestion) {
   return {
     requestId,
     state,
+    label,
     questions: indexes.map((index, i) => {
       const { audience: _audience, ...question } = questions[index]!;
       return { index, ...question, question: consultantText(stored[index]!.question), options: views[i]!.options };
@@ -104,7 +108,8 @@ export function projectRecord(row: CloudAgentRunQuestion) {
         const answer = answers[index];
         return answer ? shownAnswer(answer, views[i]!.toShown) : null;
       }),
-    otherOpen: openSlotsOutside(row, indexes),
+    // 1 or 0: whether the team still answers, never how many of the record's questions are its own.
+    otherOpen: Math.min(1, openSlotsOutside(row, indexes)),
     askedAt,
     answeredAt,
   };
@@ -169,7 +174,11 @@ export class CloudAgentRunConsultantService {
       where: { ...VISIBLE_RECORDS, workspaceId, runId },
       orderBy: [{ askedAt: 'desc' }, { id: 'desc' }],
     });
-    return { run: projectRun(run), records: rows.map(projectRecord) };
+    // `active` is false once the run has ended: no further questions follow.
+    return {
+      run: { ...projectRun(run), active: !isTerminalRunStatus(run.status) },
+      records: rows.map(projectRecord),
+    };
   }
 
   /**
@@ -184,6 +193,56 @@ export class CloudAgentRunConsultantService {
     viewer: ConsultantViewer,
     { final, ...answer }: SaveAnswerInput,
   ) {
+    const visible = await this.visibleRecord(workspaceId, runId, requestId, viewer);
+    // The consultant answers in the labels it was shown; the agent and the checks use the stored ones.
+    // Questions never change once asked, so the mapping read here holds under the lock too.
+    const asked = projectQuestion(visible).questions[index];
+    const stored = asked
+      ? {
+          ...answer,
+          labels: answer.labels.map((label) => consultantOptions(requestId, index, asked).toStored.get(label) ?? label),
+        }
+      : answer;
+    try {
+      await this.answers.saveAnswer(workspaceId, runId, requestId, index, viewer.id, stored, final, {
+        kind: QuestionKind.Clarification,
+        audience: QuestionAudience.Consultant,
+        reachable: this.reachable(workspaceId, runId, viewer),
+      });
+    } catch (error) {
+      throw (await this.closedRefusal(error, workspaceId, requestId, index)) ?? error;
+    }
+    return this.questions(workspaceId, viewer, runId);
+  }
+
+  /**
+   * Returns one of the consultant's questions to the team, which then answers it: what the team's
+   * taking it back does, asked by the consultant, with an optional comment the team sees on the
+   * question. A question with a saved answer stays where it is.
+   */
+  async returnQuestion(
+    workspaceId: string,
+    runId: string,
+    requestId: string,
+    index: number,
+    viewer: ConsultantViewer,
+    note?: string,
+  ) {
+    await this.visibleRecord(workspaceId, runId, requestId, viewer);
+    try {
+      await this.answers.setAudience(workspaceId, runId, requestId, index, null, {
+        audience: QuestionAudience.Consultant,
+        reachable: this.reachable(workspaceId, runId, viewer),
+        note,
+      });
+    } catch (error) {
+      throw (await this.closedRefusal(error, workspaceId, requestId, index)) ?? error;
+    }
+    return this.questions(workspaceId, viewer, runId);
+  }
+
+  /** The record of a write, as the viewer may see it; a run or record out of its sight is missing. */
+  private async visibleRecord(workspaceId: string, runId: string, requestId: string, viewer: ConsultantViewer) {
     const runs = await this.visibleRuns(workspaceId, viewer);
     const [visibleRun, visible] = await Promise.all([
       this.prisma.cloudAgentRun.findFirst({
@@ -198,32 +257,18 @@ export class CloudAgentRunConsultantService {
     if (!visible) {
       throw cloudAgentRunError(CloudAgentRunErrorCode.QuestionNotFound, 'Question not found', HttpStatus.NOT_FOUND);
     }
-    // The consultant answers in the labels it was shown; the agent and the checks use the stored ones.
-    // Questions never change once asked, so the mapping read here holds under the lock too.
-    const asked = projectQuestion(visible).questions[index];
-    const stored = asked
-      ? {
-          ...answer,
-          labels: answer.labels.map((label) => consultantOptions(requestId, index, asked).toStored.get(label) ?? label),
-        }
-      : answer;
-    try {
-      await this.answers.saveAnswer(workspaceId, runId, requestId, index, viewer.id, stored, final, {
-        kind: QuestionKind.Clarification,
-        audience: QuestionAudience.Consultant,
-        // Again under the run lock, which unassign also takes: an unassign that came first is honoured.
-        reachable: async (tx) => {
-          const ids = await visibleRunIds(tx, workspaceId, viewer);
-          return ids === null || ids.includes(runId);
-        },
-      });
-    } catch (error) {
-      throw (await this.closedWithoutAnswer(error, workspaceId, requestId)) ?? error;
-    }
-    return this.questions(workspaceId, viewer, runId);
+    return visible;
   }
 
-  /** Every run for a workspace manager; only the runs it is assigned to for a consultant. */
+  /** Asked again under the run lock, which unassign also takes: an unassign that came first is honoured. */
+  private reachable(workspaceId: string, runId: string, viewer: ConsultantViewer) {
+    return async (tx: Tx) => {
+      const ids = await visibleRunIds(tx, workspaceId, viewer);
+      return ids === null || ids.includes(runId);
+    };
+  }
+
+  /** Every run for a team member previewing; only the runs it is assigned to for a consultant. */
   private async visibleRuns(workspaceId: string, viewer: ConsultantViewer): Promise<Prisma.CloudAgentRunWhereInput> {
     const ids = await visibleRunIds(this.prisma, workspaceId, viewer);
     return ids === null ? {} : { id: { in: ids } };
@@ -295,18 +340,27 @@ export class CloudAgentRunConsultantService {
     return run;
   }
 
-  /** The shared answer path reports a cancelled question as already answered; say what happened instead. */
-  private async closedWithoutAnswer(error: unknown, workspaceId: string, requestId: string) {
+  /**
+   * The shared answer path refuses a write to a closed record in the team's words, which tell whether
+   * any question of the record, the team's too, was left unanswered. The consultant is told what
+   * happened to the question at `index` alone, and only when it is its own.
+   */
+  private async closedRefusal(error: unknown, workspaceId: string, requestId: string, index: number) {
     if (!(error instanceof HttpException)) return null;
     const body = error.getResponse() as { code?: string };
     if (body.code !== CloudAgentRunErrorCode.QuestionAlreadyAnswered) return null;
-    const row = await this.prisma.cloudAgentRunQuestion.findFirst({
-      where: { workspaceId, requestId },
-      select: { state: true },
-    });
-    return row?.state === QuestionState.Cancelled
-      ? cloudAgentRunError(CloudAgentRunErrorCode.QuestionAlreadyAnswered, 'This question was closed without an answer')
-      : null;
+    const row = await this.prisma.cloudAgentRunQuestion.findFirst({ where: { workspaceId, requestId } });
+    if (!row) return null;
+    const leftUnanswered =
+      row.state === QuestionState.Answered && consultantIndexes(row).includes(index) && !savedAnswers(row)?.[index];
+    return cloudAgentRunError(
+      CloudAgentRunErrorCode.QuestionAlreadyAnswered,
+      row.state === QuestionState.Cancelled
+        ? 'This question was closed without an answer'
+        : leftUnanswered
+          ? 'The other answers of this group went on for processing before this question was answered. It returns as a new question if its answer is still needed.'
+          : 'This question has already been answered',
+    );
   }
 }
 

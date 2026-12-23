@@ -7,6 +7,7 @@ import {
   statusTone,
   waitingForRunnerSince,
 } from './agent-run-presentation.js';
+import { isLargeRequest, progressText, requestProgress } from './question-counts.js';
 import type {
   AgentRunDetail,
   AgentRunEvent,
@@ -173,7 +174,12 @@ export type ConversationItem =
   | { kind: 'result'; id: string; at: string; result: AgentRunResult; points: string[]; pulls: AgentRunPullRequest[] }
   | { kind: 'delivery'; id: string; at: string; pulls: AgentRunPullRequest[]; lines: JiraLine[] }
   | { kind: 'ended'; id: string; at: string; status: 'done' | 'failed' | 'cancelled' | 'partial'; text: string }
+  | { kind: 'fallback'; id: string; at: string; text: string }
   | { kind: 'continued'; id: string; at: string; text: string; automatic: boolean };
+
+/** How a runner starts its line about a session on its phase's backup model; the words after it are the runner's. */
+const FALLBACK_TAG = '[fallback] ';
+const ISO_TIME = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g;
 
 const TRIGGER_TEXT: Record<string, string> = {
   jira_label: 'Started by the Jira label',
@@ -323,6 +329,21 @@ export function conversationItems(
     });
   }
 
+  for (const event of events) {
+    const line = event.type === 'raw' ? text(event.payload?.text) : null;
+    if (!line?.startsWith(FALLBACK_TAG)) continue;
+    items.push({
+      kind: 'fallback',
+      id: `fallback-${event.seq}`,
+      at: event.createdAt,
+      text: line
+        .slice(FALLBACK_TAG.length)
+        .replace(ISO_TIME, (time) =>
+          new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }),
+        ),
+    });
+  }
+
   const pulls = run.pullRequests ?? [];
   if (run.result) {
     const resultEvent = [...events].reverse().find((event) => event.type === 'result');
@@ -446,7 +467,13 @@ export function runStatusLine(
         team > 0 ? `${team} for the team` : null,
         consultant > 0 ? `${consultant} for the consultant` : null,
       ].filter(Boolean);
-      parts.push(waiting.length > 0 ? `open questions: ${waiting.join(', ')}` : 'every answer is saved');
+      parts.push(
+        waiting.length === 0
+          ? 'every answer is saved'
+          : isLargeRequest(run.openQuestion.questions.length)
+            ? progressText(requestProgress(run.openQuestion))
+            : `open questions: ${waiting.join(', ')}`,
+      );
     }
   }
   if (waitingForRunnerSince(run)) parts.push('waiting for an agent runner');

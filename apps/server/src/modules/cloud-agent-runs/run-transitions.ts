@@ -2,6 +2,7 @@
 import type { CloudAgentRun, Prisma } from '../../generated/prisma/client.js';
 import { FAILURE_MESSAGES } from './failure-codes.js';
 import {
+  type JiraCommentOutcome,
   jiraOutcomeOf,
   queueStatusTransition,
   queueWaitingComment,
@@ -13,6 +14,7 @@ import {
   isTerminalRunStatus,
   QuestionState,
   type RunFailureCode,
+  RunPhase,
   RunStatus,
   RunTrigger,
   ServerEventType,
@@ -22,6 +24,8 @@ import { appendRunEvents, type NewRunEvent, type Tx } from './run-store.js';
 import { issueStatusFor } from './run-workflow.js';
 
 const WAITING_STATUSES: readonly string[] = [RunStatus.AwaitingAnswer, RunStatus.AwaitingScopeAcceptance];
+/** What the member who started the run hears about in Slack. A run they cancelled is no news to them. */
+const SLACK_STATUSES: readonly string[] = [...WAITING_STATUSES, RunStatus.Done, RunStatus.Failed];
 
 /** Every state-advancing write starts here; a run of another workspace is neither locked nor returned. */
 export async function lockRun(tx: Tx, workspaceId: string, runId: string): Promise<CloudAgentRun | null> {
@@ -53,6 +57,9 @@ export async function setRunStatus(
       // Nobody started a run a status started, so nobody watches it: Jira tells the issue's people it waits.
       ...(WAITING_STATUSES.includes(to) && run.trigger === RunTrigger.JiraStatus && run.jiraIssueId !== null
         ? { jiraOutcome: queueWaitingComment(jiraOutcomeOf(run), at) as unknown as Prisma.InputJsonObject }
+        : {}),
+      ...(SLACK_STATUSES.includes(to) && run.startedBy !== null
+        ? { slackNotice: { state: 'pending', attempts: 0, nextAttemptAt: at.toISOString() } }
         : {}),
       ...(isTerminalRunStatus(to) ? { finishedAt: at } : {}),
       ...data,
@@ -104,6 +111,34 @@ export async function markRunDone(
   events: NewRunEvent[],
 ): Promise<void> {
   await endRun(tx, run, RunStatus.Done, at, data, events);
+}
+
+/** A run with nothing to deliver ends through the same done comment and transition as a delivered one. */
+export async function endWithoutDelivery(
+  tx: Tx,
+  run: CloudAgentRun,
+  at: Date,
+  data: Record<string, unknown> = {},
+  events: NewRunEvent[] = [],
+): Promise<void> {
+  // Only a workflow that needs no issue gets here without one: there is no comment to wait for.
+  if (run.jiraIssueId === null) {
+    await markRunDone(tx, run, at, data, events);
+    return;
+  }
+  const done: JiraCommentOutcome = { state: 'pending', attempts: 0, nextAttemptAt: at.toISOString() };
+  await setRunStatus(
+    tx,
+    run,
+    RunStatus.Delivering,
+    at,
+    {
+      ...data,
+      phase: RunPhase.Delivery,
+      jiraOutcome: { ...jiraOutcomeOf(run), done } as unknown as Prisma.InputJsonObject,
+    },
+    events,
+  );
 }
 
 /**

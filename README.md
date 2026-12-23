@@ -134,6 +134,28 @@ Until `agent-runner.env` holds a token, the runner logs `not configured` with
 the missing variables and waits. It does not exit, so it does not restart in a
 loop.
 
+Try a change to the runner, a manifest or a plugin on one turn, with no server
+and no workspace:
+
+```bash
+docker compose run --rm --no-deps -v "$PWD/case.json:/case.json:ro" -v "$PWD:/out" agent-runner \
+  sh -c 'tsc && node dist/eval.js /case.json /out/eval-output.json'
+```
+
+The case file names the task: `{"issueKey": "PROJ-1", "prd": "<the issue in
+Markdown>", "repositories": ["owner/name"]}`. `workflow` picks a workflow other
+than the manifest's first. `owner/name@<commit>`, with the full commit, reads a repository as it
+was at that commit. `phase` with `acceptedSpec` (the accepted scope in Markdown)
+runs a later phase, such as implement.
+
+A stand-in server hands the runner that turn and answers its questions as a run
+under automatic answers does. Each repository is a local copy with its default
+branch only: a phase that writes pushes its run branch to the copy, never to
+GitHub. The output file holds the proposal or the result, the questions, the
+events, the spend, and per repository the patch the turn pushed. The settings
+are those of `agent-runner.env`, without the workspace ID and the runner token.
+No server checks what the runner sends.
+
 Watch the logs:
 
 ```bash

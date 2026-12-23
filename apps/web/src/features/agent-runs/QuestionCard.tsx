@@ -1,17 +1,27 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 
 import { ApiError } from '@/api/client';
-import { answerAgentRunQuestion, saveAgentRunAnswer, setAgentRunQuestionAudience } from '@/api/queries/agent-runs';
+import {
+  agentRunSettingsQueryOptions,
+  answerAgentRunQuestion,
+  saveAgentRunAnswer,
+  saveAgentRunAnswersInPart,
+  setAgentRunQuestionAudience,
+} from '@/api/queries/agent-runs';
+import { meQueryOptions } from '@/api/queries/me';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHead } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { IntentMarkdown } from '@/features/intent/intent-markdown';
 import { formatRelativeTime } from '@/lib/time';
+import { plural } from '@coredoc/core/browser/format';
 
-import { phaseActivity } from './agent-run-presentation';
+import { durationText } from './agent-run-page';
+import { phaseActivity, workflowRuleAdmits } from './agent-run-presentation';
 import { blockingChanges, completesRecord } from './answer-slots';
+import { isBatch, isLargeRequest, progressText, requestProgress, requestTimes, savedInPart } from './question-counts';
 import type { AgentRunAnswerSlot, AgentRunDetail, AgentRunQuestion, AskedQuestion, QuestionAnswer } from './types';
 
 /** One question's draft: chosen labels, free text, and (single choice) whether "Other" is the choice. */
@@ -23,9 +33,14 @@ interface Draft {
 
 const EMPTY: Draft = { labels: [], other: '', otherChosen: false };
 
-/** The questions of one card, each its own block between hairlines. */
-const QUESTION_LIST = 'flex flex-col divide-y divide-border-soft';
+/** The questions of one card, each its own block between hairlines. A long link or address wraps inside the card. */
+const QUESTION_LIST = 'flex flex-col divide-y divide-border-soft wrap-anywhere';
 const QUESTION_BLOCK = 'py-4 first:pt-0 last:pb-0';
+
+/** Memoized: a card of a few hundred questions renders again on every keystroke, and the text never changes. */
+const QuestionText = memo(function QuestionText({ text }: { text: string }) {
+  return <IntentMarkdown inline noRemote text={text} />;
+});
 
 function isAnswered(question: AskedQuestion, draft: Draft): boolean {
   if (question.multiSelect) return draft.labels.length > 0 || draft.other.trim() !== '';
@@ -60,11 +75,11 @@ function QuestionFields({
   };
 
   return (
-    <fieldset className="flex flex-col gap-2">
+    <fieldset className="flex min-w-0 flex-col gap-2">
       <legend className="flex flex-wrap items-center gap-2 text-[13.5px] text-ink-1">
         <Badge variant="neutral">{question.header}</Badge>
-        <IntentMarkdown inline noRemote text={question.question} />
-        {question.multiSelect && <span className="text-[12px] text-ink-4">Choose any</span>}
+        <QuestionText text={question.question} />
+        {question.multiSelect && <span className="whitespace-nowrap text-[12px] text-ink-4">Choose any</span>}
       </legend>
       {question.options.map((option) => (
         <label
@@ -93,7 +108,7 @@ function QuestionFields({
       {freeText && (
         <div className="flex items-center gap-2 px-3 text-[13.5px]">
           {!question.multiSelect && (
-            <label className="flex items-center gap-2">
+            <label className="flex shrink-0 items-center gap-2">
               <input
                 type="radio"
                 name={name}
@@ -221,6 +236,7 @@ const RELOAD_CODES = new Set([
   'RUN_TERMINAL',
   'QUESTION_ALREADY_ANSWERED',
   'RUN_USES_REPOSITORIES',
+  'RUN_STATE_CONFLICT',
 ]);
 
 /**
@@ -245,16 +261,249 @@ function DraftLink({ question, onOpenDraft }: { question: AgentRunQuestion; onOp
   );
 }
 
+/** The date and time of a request's event, in the reader's locale. */
+function onDate(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+/** When the request was asked and last answered, and how long it has waited or did wait. */
+function RequestTimes({ question }: { question: AgentRunQuestion }) {
+  const { askedAt, lastSavedAt, waitedSeconds } = requestTimes(question, new Date());
+  const open = question.state === 'open';
+  return (
+    <p className="text-[12.5px] text-ink-4">
+      {[
+        `Asked ${onDate(askedAt)}`,
+        ...(lastSavedAt ? [`last answer saved ${onDate(lastSavedAt)}`] : []),
+        ...(waitedSeconds === null ? [] : [`${open ? 'waiting' : 'waited'} ${durationText(waitedSeconds)}`]),
+      ].join(' · ')}
+    </p>
+  );
+}
+
+/**
+ * One open question's form. Memoized with stable handlers: a card of a few hundred questions keeps
+ * every draft, so a keystroke in one form would otherwise render them all again.
+ */
+const QuestionForm = memo(function QuestionForm({
+  question,
+  index,
+  draft,
+  saved,
+  notice,
+  isLast,
+  only,
+  blocked,
+  blockedBy,
+  busy,
+  saving,
+  canHandOver,
+  onDraft,
+  onSave,
+  onKeep,
+  onHandOver,
+}: {
+  question: AgentRunQuestion['questions'][number];
+  index: number;
+  draft: Draft;
+  /** The question has a saved answer, which this form changes. */
+  saved: boolean;
+  notice: string | null;
+  /** Saving this one sends all answers to the agent. */
+  isLast: boolean;
+  /** The request's only question. */
+  only: boolean;
+  /** How many other questions are being changed, which holds the last one back; `blockedBy` names the first. */
+  blocked: number;
+  blockedBy: string | null;
+  busy: boolean;
+  saving: boolean;
+  canHandOver: boolean;
+  onDraft: (index: number, draft: Draft) => void;
+  onSave: (index: number, answer: QuestionAnswer, final: boolean) => void;
+  onKeep: (index: number) => void;
+  onHandOver: (index: number) => void;
+}) {
+  const ready = isAnswered(question, draft);
+  const final = isLast && blocked === 0;
+  return (
+    // The form's own fieldset is the question's group, named by its topic and text.
+    <div className={QUESTION_BLOCK}>
+      <form
+        className="flex flex-col gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!ready || busy || blocked > 0) return;
+          onSave(index, toAnswer(question, draft), final);
+        }}
+      >
+        {question.returnNote && (
+          <p className="text-[13px] text-ink-2">The consultant returned this question: {question.returnNote}</p>
+        )}
+        <QuestionFields question={question} draft={draft} onChange={(next) => onDraft(index, next)} freeText />
+        {isLast && (
+          <p className="text-[12.5px] text-warn-text">
+            {only
+              ? 'Saving sends this answer to the agent. It cannot be changed afterwards.'
+              : 'This is the last open question. Saving it sends all answers to the agent; they cannot be changed afterwards.'}
+          </p>
+        )}
+        {blocked > 0 && (
+          <p className="text-[12.5px] text-ink-3">
+            {blocked === 1
+              ? `Finish or cancel the change to “${blockedBy}” first.`
+              : 'Finish or cancel the changes to the other questions first.'}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="submit" size="sm" disabled={!ready || busy || blocked > 0}>
+            {saving ? 'Saving…' : final ? 'Save and send' : 'Save answer'}
+          </Button>
+          {saved ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              aria-label={`Keep saved answer: ${question.header}`}
+              onClick={() => onKeep(index)}
+            >
+              Keep saved answer
+            </Button>
+          ) : canHandOver ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              aria-label={`Hand to consultant: ${question.header}`}
+              onClick={() => onHandOver(index)}
+            >
+              Hand to consultant
+            </Button>
+          ) : null}
+        </div>
+        {notice && (
+          <p role="alert" className="text-[13px] text-danger-text">
+            {notice}
+          </p>
+        )}
+      </form>
+    </div>
+  );
+});
+
+/**
+ * Hands the answered questions of an open round to the run before the rest is answered. The person
+ * confirms it first: the open questions leave the page with it. The server admits whoever may both
+ * answer the workflow's runs and start the workflow; the button is not shown to a person the
+ * workspace's rules are known to refuse. When the rules cannot be read, the server's refusal says so.
+ */
+function SaveInPart({
+  wsId,
+  workflowId,
+  answered,
+  unanswered,
+  confirming,
+  busy,
+  pending,
+  error,
+  onConfirming,
+  onConfirm,
+}: {
+  wsId: string;
+  workflowId: string;
+  answered: number;
+  unanswered: number;
+  confirming: boolean;
+  busy: boolean;
+  pending: boolean;
+  error: string | null;
+  onConfirming: (confirming: boolean) => void;
+  onConfirm: () => void;
+}) {
+  const settings = useQuery(agentRunSettingsQueryOptions(wsId));
+  const { data: me } = useQuery(meQueryOptions);
+  // The buttons replace one another, so the keyboard's place moves with them: to the choice that changes
+  // nothing when the confirmation opens, and back to the button that opened it when it closes.
+  const opener = useRef<HTMLButtonElement>(null);
+  const keep = useRef<HTMLButtonElement>(null);
+  const wasConfirming = useRef(false);
+  const confirmationId = useId();
+  useEffect(() => {
+    if (confirming) keep.current?.focus();
+    else if (wasConfirming.current) opener.current?.focus();
+    wasConfirming.current = confirming;
+  }, [confirming]);
+  const role = me?.workspaces.find((workspace) => workspace.id === wsId)?.role;
+  if (settings.isPending || !me || role === undefined) return null;
+  const user = { id: me.user.id, role };
+  const refused =
+    settings.data &&
+    !(
+      workflowRuleAdmits(settings.data.workflowResponders[workflowId], user) &&
+      workflowRuleAdmits(settings.data.workflowAccess[workflowId], user)
+    );
+  if (refused) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[13px]">
+      {confirming ? (
+        <>
+          <span id={confirmationId} className="text-ink-2">
+            Hand the {plural(answered, 'answered question', 'answered questions')} to the run now?{' '}
+            {unanswered === 1
+              ? 'The 1 open question leaves this page while the run works and returns when the run asks it again.'
+              : `The ${unanswered} open questions leave this page while the run works and return when the run asks them again.`}{' '}
+            An answer typed but not saved is not handed over.
+          </span>
+          <Button type="button" size="sm" aria-describedby={confirmationId} disabled={busy} onClick={onConfirm}>
+            {pending ? 'Handing over…' : 'Hand over the answers'}
+          </Button>
+          <Button
+            ref={keep}
+            type="button"
+            size="sm"
+            variant="ghost"
+            aria-describedby={confirmationId}
+            disabled={busy}
+            onClick={() => onConfirming(false)}
+          >
+            Keep waiting
+          </Button>
+        </>
+      ) : (
+        <Button
+          ref={opener}
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={answered === 0 || busy}
+          onClick={() => onConfirming(true)}
+        >
+          Save the answers so far
+        </Button>
+      )}
+      {error && (
+        <span role="alert" className="text-danger-text">
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function ClarificationCard({
   wsId,
   run,
   open,
   onOpenDraft,
+  onClosedUnsaved,
 }: {
   wsId: string;
   run: AgentRunDetail;
   open: AgentRunQuestion;
   onOpenDraft: OpenDraft;
+  onClosedUnsaved: ClosedUnsaved;
 }) {
   const queryClient = useQueryClient();
   const detailKey = ['ws', wsId, 'agent-runs', run.id] as const;
@@ -307,11 +556,72 @@ function ClarificationCard({
     },
     onError: (error, { index }) => onFailed(index, 'Not changed')(error),
   });
-  const busy = save.isPending || audience.isPending;
+  const [confirmingPart, setConfirmingPart] = useState(false);
+  const part = useMutation({
+    mutationFn: saveAgentRunAnswersInPart,
+    onMutate: () => queryClient.cancelQueries({ queryKey: detailKey }),
+    onSuccess: (data) => {
+      // The confirmation said that what is typed and not saved stays behind.
+      closedHere.current = true;
+      onDone(data);
+    },
+    onError: (error) => {
+      setConfirmingPart(false);
+      if (error instanceof ApiError && (error.status === 404 || (error.code && RELOAD_CODES.has(error.code)))) {
+        void queryClient.invalidateQueries({ queryKey: detailKey });
+      }
+    },
+  });
+  const busy = save.isPending || audience.isPending || part.isPending;
+  // The card goes when its request closes. What this member typed and did not save goes with it, so the
+  // topics are handed to the conversation, which says so on the closed request.
+  const closedHere = useRef(false);
+  const typedIn = useRef<string[]>([]);
+  typedIn.current = open.questions.flatMap((question, index) => {
+    const draft = drafts[index] ?? EMPTY;
+    return draft.labels.length > 0 || draft.other.trim() !== '' ? [question.header] : [];
+  });
+  const closedUnsaved = useRef(onClosedUnsaved);
+  closedUnsaved.current = onClosedUnsaved;
+  useEffect(
+    () => () => {
+      if (!closedHere.current && typedIn.current.length > 0) closedUnsaved.current(open.requestId, typedIn.current);
+    },
+    [open.requestId],
+  );
   // Only a run that works on no repository has questions a consultant can answer.
   const canHandOver = run.workflow.repositories === 'none';
   const ids = useId();
   const headerId = (index: number) => `${ids}-q${index}`;
+  const large = isLargeRequest(open.questions.length);
+  const [unansweredOnly, setUnansweredOnly] = useState(false);
+  // Stable, so typing in one question's form leaves the forms of the others as they are.
+  const onDraft = useCallback(
+    (index: number, draft: Draft) => setDrafts((all) => all.map((current, i) => (i === index ? draft : current))),
+    [],
+  );
+  const { mutate: saveAnswer } = save;
+  const { mutate: handOver } = audience;
+  const { requestId } = open;
+  const runId = run.id;
+  const onSave = useCallback(
+    (index: number, answer: QuestionAnswer, final: boolean) =>
+      saveAnswer({ wsId, runId, requestId, index, answer, final }),
+    [saveAnswer, wsId, runId, requestId],
+  );
+  const onKeep = useCallback((index: number) => {
+    const at =
+      <T,>(value: T) =>
+      (all: T[]) =>
+        all.map((current, i) => (i === index ? value : current));
+    setEditing(at(false));
+    setDrafts(at(EMPTY));
+    setNotices(at<string | null>(null));
+  }, []);
+  const onHandOver = useCallback(
+    (index: number) => handOver({ wsId, runId, requestId, index, audience: 'consultant' }),
+    [handOver, wsId, runId, requestId],
+  );
 
   // Someone else saved or handed over a question this member was typing in: say so instead of hiding the draft.
   const stateKey = open.questions
@@ -342,16 +652,53 @@ function ClarificationCard({
   return (
     <Card role="region" aria-label="Question from the agent">
       <CardHead
-        title="The agent is waiting for an answer"
+        title={open.label || 'The agent is waiting for an answer'}
         sub={`Asked ${formatRelativeTime(open.askedAt)}, while ${phaseActivity(open.phase)}. Each answer is saved on its own; the session resumes once every question has one.`}
       />
       <CardBody className="flex flex-col gap-4">
         <DraftLink question={open} onOpenDraft={onOpenDraft} />
+        {large && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px]">
+            <output className="font-medium text-ink-1">{progressText(requestProgress(open))}</output>
+            <label className="flex items-center gap-2 text-ink-2">
+              <input
+                type="checkbox"
+                checked={unansweredOnly}
+                onChange={(event) => setUnansweredOnly(event.target.checked)}
+              />
+              Unanswered only
+            </label>
+          </div>
+        )}
+        {large && <RequestTimes question={open} />}
+        {isBatch(open) && open.questions.length > 1 && (
+          <SaveInPart
+            wsId={wsId}
+            workflowId={run.workflow.id}
+            answered={saved.filter(Boolean).length}
+            unanswered={saved.filter((one) => !one).length}
+            confirming={confirmingPart}
+            busy={busy}
+            pending={part.isPending}
+            error={
+              part.error
+                ? `Not handed over: ${part.error instanceof ApiError ? part.error.message : 'the connection failed. Try again.'}`
+                : null
+            }
+            onConfirming={(confirming) => {
+              part.reset();
+              setConfirmingPart(confirming);
+            }}
+            onConfirm={() => part.mutate({ wsId, runId, requestId })}
+          />
+        )}
         <div className={QUESTION_LIST}>
           {open.questions.map((question, index) => {
             const slot = slots[index];
             const forConsultant = question.audience === 'consultant';
             const notice = notices[index];
+            // A saved answer being changed, or one with something to tell, stays in view.
+            if (large && unansweredOnly && slot && !editing[index] && !notice) return null;
             const header = (
               <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-ink-1">
                 <Badge variant="neutral" id={headerId(index)}>
@@ -360,8 +707,11 @@ function ClarificationCard({
                 {canHandOver && (
                   <Badge variant={forConsultant ? 'replace' : 'info'}>{forConsultant ? 'Consultant' : 'Team'}</Badge>
                 )}
-                <IntentMarkdown inline noRemote text={question.question} />
+                <QuestionText text={question.question} />
               </div>
+            );
+            const returnLine = question.returnNote && (
+              <p className="text-[13px] text-ink-2">The consultant returned this question: {question.returnNote}</p>
             );
             const noticeLine = notice && (
               <p role="alert" className="text-[13px] text-danger-text">
@@ -380,6 +730,7 @@ function ClarificationCard({
                   className={`flex flex-col gap-1.5 ${QUESTION_BLOCK}`}
                 >
                   {header}
+                  {returnLine}
                   <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-ink-1">
                     <span>
                       <span className="text-ink-3">Saved answer: </span>
@@ -445,100 +796,29 @@ function ClarificationCard({
               );
             }
 
-            const draft = drafts[index]!;
-            const ready = isAnswered(question, draft);
             const isLast = !slot && completesRecord(saved, index);
             const blockedBy = isLast ? blockingChanges(open.questions, changing, index).map((q) => q.header) : [];
-            const final = isLast && blockedBy.length === 0;
             return (
-              // The form's own fieldset is the question's group, named by its topic and text.
-              <div
+              <QuestionForm
                 // biome-ignore lint/suspicious/noArrayIndexKey: questions are a fixed list and their text can repeat.
                 key={index}
-                className={QUESTION_BLOCK}
-              >
-                <form
-                  className="flex flex-col gap-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    if (!ready || busy || blockedBy.length > 0) return;
-                    save.mutate({
-                      wsId,
-                      runId: run.id,
-                      requestId: open.requestId,
-                      index,
-                      answer: toAnswer(question, draft),
-                      final,
-                    });
-                  }}
-                >
-                  <QuestionFields
-                    question={question}
-                    draft={draft}
-                    onChange={(next) => setAt(setDrafts, index, next)}
-                    freeText
-                  />
-                  {isLast && (
-                    <p className="text-[12.5px] text-warn-text">
-                      {open.questions.length === 1
-                        ? 'Saving sends this answer to the agent. It cannot be changed afterwards.'
-                        : 'This is the last open question. Saving it sends all answers to the agent; they cannot be changed afterwards.'}
-                    </p>
-                  )}
-                  {blockedBy.length > 0 && (
-                    <p className="text-[12.5px] text-ink-3">
-                      {blockedBy.length === 1
-                        ? `Finish or cancel the change to “${blockedBy[0]}” first.`
-                        : 'Finish or cancel the changes to the other questions first.'}
-                    </p>
-                  )}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button type="submit" size="sm" disabled={!ready || busy || blockedBy.length > 0}>
-                      {save.isPending && save.variables?.index === index
-                        ? 'Saving…'
-                        : final
-                          ? 'Save and send'
-                          : 'Save answer'}
-                    </Button>
-                    {slot ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={busy}
-                        aria-label={`Keep saved answer: ${question.header}`}
-                        onClick={() => {
-                          setAt(setEditing, index, false);
-                          setAt(setDrafts, index, EMPTY);
-                          setAt(setNotices, index, null);
-                        }}
-                      >
-                        Keep saved answer
-                      </Button>
-                    ) : canHandOver ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={busy}
-                        aria-label={`Hand to consultant: ${question.header}`}
-                        onClick={() =>
-                          audience.mutate({
-                            wsId,
-                            runId: run.id,
-                            requestId: open.requestId,
-                            index,
-                            audience: 'consultant',
-                          })
-                        }
-                      >
-                        Hand to consultant
-                      </Button>
-                    ) : null}
-                  </div>
-                  {noticeLine}
-                </form>
-              </div>
+                question={question}
+                index={index}
+                draft={drafts[index]!}
+                saved={slot !== null}
+                notice={notice ?? null}
+                isLast={isLast}
+                only={open.questions.length === 1}
+                blocked={blockedBy.length}
+                blockedBy={blockedBy[0] ?? null}
+                busy={busy}
+                saving={save.isPending && save.variables?.index === index}
+                canHandOver={canHandOver}
+                onDraft={onDraft}
+                onSave={onSave}
+                onKeep={onKeep}
+                onHandOver={onHandOver}
+              />
             );
           })}
         </div>
@@ -553,16 +833,40 @@ export function QuestionCard({
   run,
   question,
   onOpenDraft,
+  onClosedUnsaved,
 }: {
   wsId: string;
   run: AgentRunDetail;
   question: AgentRunQuestion;
   onOpenDraft: OpenDraft;
+  onClosedUnsaved: ClosedUnsaved;
 }) {
   return question.kind === 'repository_request' ? (
     <OpenQuestion key={question.requestId} wsId={wsId} run={run} open={question} />
   ) : (
-    <ClarificationCard key={question.requestId} wsId={wsId} run={run} open={question} onOpenDraft={onOpenDraft} />
+    <ClarificationCard
+      key={question.requestId}
+      wsId={wsId}
+      run={run}
+      open={question}
+      onOpenDraft={onOpenDraft}
+      onClosedUnsaved={onClosedUnsaved}
+    />
+  );
+}
+
+/** Told once when a clarification's card closes while this member has typed answers it did not save: their topics. */
+export type ClosedUnsaved = (requestId: string, topics: string[]) => void;
+
+/** What became of answers a member had typed and not saved when the request closed under them. */
+function UnsavedNotice({ question, topics }: { question: AgentRunQuestion; topics: string[] }) {
+  const typed = `What you typed for ${plural(topics.length, 'question')} was not saved (${topics.slice(0, 5).join(', ')}${topics.length > 5 ? ', …' : ''}).`;
+  return (
+    <p role="alert" className="text-[13px] text-danger-text">
+      {savedInPart(question)
+        ? `The saved answers of this request were handed to the run meanwhile. ${typed} The run asks a question again if it still needs its answer.`
+        : `This request was closed meanwhile. ${typed}`}
+    </p>
   );
 }
 
@@ -572,36 +876,88 @@ const RESOLUTION: Record<Exclude<AgentRunQuestion['state'], 'open'>, string> = {
   cancelled: 'Cancelled: the run ended',
 };
 
-/** The date and time an answer was saved, in the reader's locale. */
-function answeredOn(iso: string): string {
-  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+/** How a closed request ended, and for one that people answered, when it was asked and how long it waited. */
+function Resolution({ question }: { question: AgentRunQuestion }) {
+  if (question.state === 'open') return null;
+  return (
+    <div className="flex flex-col gap-0.5">
+      <p className="text-[12.5px] text-ink-4">
+        {savedInPart(question) ? 'Handed to the run in part' : RESOLUTION[question.state]}
+        {question.answeredAt ? ` ${formatRelativeTime(question.answeredAt)}` : ''}
+      </p>
+      {question.kind === 'clarification' &&
+        question.state !== 'auto_answered' &&
+        isLargeRequest(question.questions.length) && <RequestTimes question={question} />}
+    </div>
+  );
 }
 
 /**
  * Folded: each question shows its topic and the answer given; the question's full text and its
  * options open with one control for the card.
  */
-export function AnsweredQuestion({ question, onOpenDraft }: { question: AgentRunQuestion; onOpenDraft: OpenDraft }) {
+export function AnsweredQuestion({
+  question,
+  onOpenDraft,
+  unsaved,
+}: {
+  question: AgentRunQuestion;
+  onOpenDraft: OpenDraft;
+  /** Topics of the answers this member had typed and not saved when the request closed. */
+  unsaved?: string[];
+}) {
   const [expanded, setExpanded] = useState(false);
+  const notice = unsaved && unsaved.length > 0 ? <UnsavedNotice question={question} topics={unsaved} /> : null;
   const detailsId = useId();
+  const large = isLargeRequest(question.questions.length);
+  const inPart = savedInPart(question);
+  // A long round stays one line in the conversation until someone asks for its answers.
+  const [listed, setListed] = useState(!large);
+  if (!listed) {
+    return (
+      <div className="flex flex-col gap-1.5">
+        {notice}
+        <DraftLink question={question} onOpenDraft={onOpenDraft} />
+        <p className="text-[13px] text-ink-1">
+          {question.questions.length} questions
+          {question.state === 'auto_answered' ? '' : ` · ${progressText(requestProgress(question))}`}
+        </p>
+        <Resolution question={question} />
+        <button
+          type="button"
+          onClick={() => setListed(true)}
+          className="self-start text-[12.5px] text-blue hover:underline"
+        >
+          Show the answers
+        </button>
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-3">
+      {notice}
       <DraftLink question={question} onOpenDraft={onOpenDraft} />
       <div id={detailsId} className={QUESTION_LIST}>
         {question.questions.map((asked, index) => {
           const answer = question.answers?.[index] ?? null;
           const slot = question.slots?.[index];
           const given = answer ? slotLine(answer) : '';
+          // A round handed to the run in part: this question had no answer then.
+          const unanswered = inPart && !slot;
           return (
             <div key={asked.question} className={`flex flex-col gap-1.5 ${QUESTION_BLOCK}`}>
               <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-ink-1">
                 <Badge variant="neutral">{asked.header}</Badge>
                 {expanded ? (
-                  <IntentMarkdown inline noRemote text={asked.question} />
+                  <QuestionText text={asked.question} />
                 ) : (
                   <span className="text-[13px]">
                     <span className="text-ink-3">Answer: </span>
-                    {given || <span className="text-ink-4">none</span>}
+                    {unanswered ? (
+                      <span className="text-ink-4">not answered</span>
+                    ) : (
+                      given || <span className="text-ink-4">none</span>
+                    )}
                   </span>
                 )}
                 <TypedAnswerBadge answer={answer} />
@@ -635,11 +991,12 @@ export function AnsweredQuestion({ question, onOpenDraft }: { question: AgentRun
                   )}
                 </ul>
               )}
+              {expanded && unanswered && <p className="text-[12.5px] text-ink-4">Not answered</p>}
               {slot?.answeredAt && (
                 <p className="text-[12.5px] text-ink-4">
                   Answered
                   {slot.answeredBy?.email ? ` by ${slot.answeredBy.email}` : ''}
-                  {` on ${answeredOn(slot.answeredAt)}`}
+                  {` on ${onDate(slot.answeredAt)}`}
                 </p>
               )}
             </div>
@@ -647,12 +1004,7 @@ export function AnsweredQuestion({ question, onOpenDraft }: { question: AgentRun
         })}
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        {question.state !== 'open' && (
-          <p className="text-[12.5px] text-ink-4">
-            {RESOLUTION[question.state]}
-            {question.answeredAt ? ` ${formatRelativeTime(question.answeredAt)}` : ''}
-          </p>
-        )}
+        <Resolution question={question} />
         <button
           type="button"
           aria-expanded={expanded}

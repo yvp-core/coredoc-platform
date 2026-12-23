@@ -123,6 +123,8 @@ model WorkspaceMember {
   userId      String   @map("user_id")
   email       String
   displayName String?  @map("display_name")
+  /// The member's email in Slack, set by an admin when it differs from `email`. Lowercase.
+  slackEmail  String?  @map("slack_email")
   // True while the member was invited by email but has not logged in yet. On
   // first login PrismaOAuthStore re-keys the row to the real userId (profile_id)
   // and clears this flag.
@@ -1750,6 +1752,8 @@ model CloudAgentRun {
   /// Groups the runs of one piece of work: the runs of one issue, a re-run and its original, and
   /// every run of a change whose run attached an issue that had runs. A new change unless creation names one.
   changeId               String    @default(dbgenerated("gen_random_uuid()")) @map("change_id") @db.Uuid
+  /// The issue's epic, or its own key for an epic; written when a turn is assigned. Null without an epic or an issue.
+  epicKey                String?   @map("epic_key") @db.VarChar(64)
   /// The member the run acts as; removal is detected at runtime (`run_owner_removed`).
   runOwnerId             String    @map("run_owner_id") @db.VarChar(256)
   status                 String    @db.VarChar(32)
@@ -1788,6 +1792,8 @@ model CloudAgentRun {
   waitingSince           DateTime? @map("waiting_since") @db.Timestamptz
   pullRequests           Json      @default("[]") @map("pull_requests") @db.JsonB
   jiraOutcome            Json      @default("{}") @map("jira_outcome") @db.JsonB
+  /// The Slack message that tells the member who started the run that it waits or ended; each replaces the last one.
+  slackNotice           Json?     @map("slack_notice") @db.JsonB
   assumptions            Json      @default("[]") @db.JsonB
   outcomeLessCount       Int       @default(0) @map("outcome_less_count")
   /// How many times a person continued the run after it ended; numbers its Jira comment markers.
@@ -1818,6 +1824,7 @@ model CloudAgentRun {
   @@index([workspaceId, createdAt])
   @@index([workspaceId, jiraIssueId])
   @@index([workspaceId, changeId])
+  @@index([workspaceId, epicKey])
   @@map("cloud_agent_runs")
 }
 
@@ -1934,7 +1941,8 @@ model CloudAgentRunQuestion {
   phase         String    @db.VarChar(16)
   /// `open`, `answered`, `auto_answered` or `cancelled`.
   state         String    @db.VarChar(16)
-  /// The AskUserQuestion call; the resume turn re-runs it with the answers.
+  /// The AskUserQuestion call; the resume turn re-runs it with the answers. For a request made
+  /// through `ask_questions`, that name, then `:` and the request's label when it has one.
   toolUseId     String?   @map("tool_use_id") @db.VarChar(255)
   /// The repository a `repository_request` question decides; null for clarifications.
   repositoryKey String?   @map("repository_key") @db.VarChar(255)

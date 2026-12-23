@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveManifest, workflowShape } from './manifest.js';
+import { ManifestError, resolveManifest, workflowShape } from './manifest.js';
 
 const DEFAULT_PLUGIN = '/opt/coredoc-workflows';
 
@@ -221,12 +221,99 @@ describe('resolveManifest', () => {
     expect(workflowShape(workflow!).issue).toBe(false);
   });
 
+  it('keeps `questionBatches: true` in the advertised shape, leaves `false` out, and allows it only on no repository', () => {
+    const [on] = resolveManifest(v2({ x: { ...review, questionBatches: true } }), DEFAULT_PLUGIN).workflows;
+    const [off] = resolveManifest(v2({ x: { ...review, questionBatches: false } }), DEFAULT_PLUGIN).workflows;
+    const [absent] = resolveManifest(v2({ x: review }), DEFAULT_PLUGIN).workflows;
+    expect(workflowShape(on!).questionBatches).toBe(true);
+    expect(workflowShape(off!)).not.toHaveProperty('questionBatches');
+    expect(workflowShape(absent!)).toEqual(workflowShape(off!));
+    expect(() =>
+      resolveManifest(v2({ x: { ...review, repositories: 'write', questionBatches: true } }), DEFAULT_PLUGIN),
+    ).toThrow(/x: questionBatches needs repositories "none"/);
+    expect(() => resolveManifest(v2({ x: { ...review, questionBatches: 'yes' } }), DEFAULT_PLUGIN)).toThrow(
+      ManifestError,
+    );
+  });
+
+  describe('a phase’s fallback', () => {
+    const [gated, record] = review.phases;
+    const withFallback = (fallback: unknown, phase: Record<string, unknown> = record!) =>
+      v2({ x: { ...review, phases: [gated, { ...phase, fallback }] } });
+
+    it('keeps the fallback model, with or without an effort, for the runner only', () => {
+      const [bare] = resolveManifest(withFallback({ model: 'claude-haiku-5-5' }), DEFAULT_PLUGIN).workflows;
+      expect(bare!.phases[1]!.fallback).toEqual({ model: 'claude-haiku-5-5' });
+      const [full] = resolveManifest(
+        withFallback({ model: 'claude-haiku-5-5', effort: 'high' }),
+        DEFAULT_PLUGIN,
+      ).workflows;
+      expect(full!.phases[1]!.fallback).toEqual({ model: 'claude-haiku-5-5', effort: 'high' });
+
+      const [absent] = resolveManifest(v2({ x: review }), DEFAULT_PLUGIN).workflows;
+      expect(absent!.phases[1]).not.toHaveProperty('fallback');
+      expect(workflowShape(full!)).toEqual(workflowShape(absent!));
+    });
+
+    it('refuses a fallback that names the phase’s own model, and one on a phase without a model', () => {
+      expect(() => resolveManifest(withFallback({ model: 'claude-sonnet-5-5' }), DEFAULT_PLUGIN)).toThrow(
+        "x: the fallback of phase record names the phase's own model",
+      );
+      const { model: _model, ...modelless } = record!;
+      expect(() => resolveManifest(withFallback({ model: 'claude-haiku-5-5' }, modelless), DEFAULT_PLUGIN)).toThrow(
+        'x: phase record names a fallback, so it must name its own model',
+      );
+    });
+
+    it('refuses a fallback of the phase’s own model family, whose usage limit it shares', () => {
+      expect(() => resolveManifest(withFallback({ model: 'claude-sonnet-5-6' }), DEFAULT_PLUGIN)).toThrow(
+        "x: the fallback of phase record is of the phase's own model family (sonnet), which has one usage limit",
+      );
+    });
+
+    it.each([
+      ['the fallback', { model: 'haiku' }, record!, 'haiku is not'],
+      ['the phase’s model', { model: 'claude-haiku-5-5' }, { ...record!, model: 'sonnet' }, 'sonnet is not'],
+      ['both', { model: 'haiku' }, { ...record!, model: 'sonnet' }, 'sonnet and haiku are not'],
+      ['an id of another form', { model: 'claude-3-5-haiku' }, record!, 'claude-3-5-haiku is not'],
+    ])('refuses an alias in place of a full model id: %s', (_case, fallback, phase, named) => {
+      expect(() => resolveManifest(withFallback(fallback, phase), DEFAULT_PLUGIN)).toThrow(
+        `x: phase record names a fallback, so its model and the fallback's must be full model ids (claude-<family>-…), which ${named}`,
+      );
+    });
+
+    it.each([
+      ['without a model', {}],
+      ['with an empty model', { model: ' ' }],
+      ['with an unknown effort', { model: 'claude-haiku-5-5', effort: 'extreme' }],
+      ['with an unknown key', { model: 'claude-haiku-5-5', gate: 'none' }],
+      ['that is a model name alone', 'claude-haiku-5-5'],
+    ])('refuses a fallback %s', (_case, fallback) => {
+      expect(() => resolveManifest(withFallback(fallback), DEFAULT_PLUGIN)).toThrow('The runner manifest is invalid');
+    });
+
+    it('refuses a fallback in a version 1 manifest', () => {
+      const manifest =
+        '{"version":1,"phases":{"scope":{"model":"claude-opus-5-5","fallback":{"model":"claude-sonnet-5-5"}}}}';
+      expect(() => resolveManifest(manifest, DEFAULT_PLUGIN)).toThrow('The runner manifest is invalid');
+    });
+  });
+
   it('keeps `browser: true` in the advertised shape, and refuses any other value of `browser`', () => {
     const [workflow] = resolveManifest(v2({ x: { ...review, browser: true } }), DEFAULT_PLUGIN).workflows;
     expect(workflowShape(workflow!).browser).toBe(true);
     expect(() => resolveManifest(v2({ x: { ...review, browser: false } }), DEFAULT_PLUGIN)).toThrow(
       'The runner manifest is invalid',
     );
+  });
+
+  it('keeps `acceptance` in the advertised shape, and refuses it on a workflow no phase of which proposes', () => {
+    const [workflow] = resolveManifest(v2({ x: { ...review, acceptance: 'automatic' } }), DEFAULT_PLUGIN).workflows;
+    expect(workflowShape(workflow!).acceptance).toBe('automatic');
+    const [plain] = resolveManifest(v2({ x: review }), DEFAULT_PLUGIN).workflows;
+    expect(workflowShape(plain!)).not.toHaveProperty('acceptance');
+    const single = { ...review, phases: [review.phases[1]], acceptance: 'automatic' };
+    expect(() => resolveManifest(v2({ x: single }), DEFAULT_PLUGIN)).toThrow('no phase that proposes');
   });
 
   it('keeps `writePaths` without their trailing slash, for the runner only', () => {
@@ -289,6 +376,12 @@ describe('resolveManifest', () => {
     ).toThrow('x: delivery "pull-request" needs repositories "write"');
   });
 
+  it('lets a workflow without delivery end on a phase a person accepts', () => {
+    const plan = { ...review, repositories: 'write', phases: [review.phases[0]] };
+    const [workflow] = resolveManifest(v2({ x: plan }), DEFAULT_PLUGIN).workflows;
+    expect(workflowShape(workflow!).phases).toEqual([{ id: 'review', gate: 'acceptance' }]);
+  });
+
   it.each([
     ['not JSON', '{version: 1'],
     ['an unknown key', '{"version":1,"phase":{}}'],
@@ -299,7 +392,10 @@ describe('resolveManifest', () => {
     ['an unknown phase', '{"version":1,"phases":{"delivery":{"model":"x"}}}'],
     ['an unsupported Jira access', '{"version":1,"tools":{"jira":["comment"]}}'],
     ['no workflows', v2({})],
-    ['a gated last phase', v2({ x: { ...review, phases: [review.phases[0]] } })],
+    [
+      'a gated last phase before pull requests',
+      v2({ x: { ...review, repositories: 'write', delivery: 'pull-request', phases: [review.phases[0]] } }),
+    ],
     ['an ungated phase before the last', v2({ x: { ...review, phases: [review.phases[1], review.phases[1]] } })],
     ['a repeated phase id', v2({ x: { ...review, phases: [review.phases[0], review.phases[0], review.phases[1]] } })],
     ['a phase named delivery', v2({ x: { ...review, phases: [{ ...review.phases[1], id: 'delivery' }] } })],
