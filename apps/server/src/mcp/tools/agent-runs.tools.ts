@@ -94,7 +94,7 @@ export class AgentRunsTools {
     name: 'agent_run_list',
     annotations: toolAnnotations('agent_run_list'),
     description:
-      'List the workspace’s agent runs, newest first: id, workflow, title, issue, status, phase, owner, branch, failure and spend; agent_run_get has the rest of a run. The list is every run of the workspace, other people’s too: with `mine`, only the runs the user owns. With `waiting`, only the runs waiting at a gate the user may respond to, each marked `yours` when the user owns it; `truncated` says the workspace has more runs at a gate than were looked at, so older ones may be missing.',
+      'List the workspace’s agent runs, newest first: id, workflow, title, issue, status, phase, owner (their email, or their id once they left the workspace), branch, failure and spend; agent_run_get has the rest of a run. The list is every run of the workspace, other people’s too: with `mine`, only the runs the user owns. With `waiting`, only the runs waiting at a gate the user may respond to, each marked `yours` when the user owns it; `truncated` says the workspace has more runs at a gate than were looked at, so older ones may be missing.',
     parameters: ListSchema,
   })
   agentRunList(args: unknown, _context: Context, request: Request) {
@@ -288,11 +288,7 @@ export class AgentRunsTools {
   }
 }
 
-/**
- * A run as the list shows it: what tells the runs apart and where each stands. The workflow's whole
- * definition and the run's input are the same text on every row of a workflow, so they stay in
- * agent_run_get and agent_run_workflows.
- */
+// The workflow's definition and the run's input repeat on every row; agent_run_get has them.
 function listed(run: Awaited<ReturnType<CloudAgentRunService['list']>>['runs'][number] & { yours?: boolean }) {
   return {
     id: run.id,
@@ -301,7 +297,8 @@ function listed(run: Awaited<ReturnType<CloudAgentRunService['list']>>['runs'][n
     issueKey: run.issueKey,
     status: run.status,
     phase: run.phase,
-    owner: run.runOwner.email,
+    // A former member has no email left: their id still tells their runs apart.
+    owner: run.runOwner.email ?? run.runOwner.userId,
     ...(run.yours === undefined ? {} : { yours: run.yours }),
     branch: run.branch,
     failureCode: run.failureCode,
