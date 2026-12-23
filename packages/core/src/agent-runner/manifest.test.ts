@@ -244,6 +244,15 @@ describe('resolveManifest', () => {
     );
   });
 
+  it('keeps `acceptance` in the advertised shape, and refuses it on a workflow no phase of which proposes', () => {
+    const [workflow] = resolveManifest(v2({ x: { ...review, acceptance: 'automatic' } }), DEFAULT_PLUGIN).workflows;
+    expect(workflowShape(workflow!).acceptance).toBe('automatic');
+    const [plain] = resolveManifest(v2({ x: review }), DEFAULT_PLUGIN).workflows;
+    expect(workflowShape(plain!)).not.toHaveProperty('acceptance');
+    const single = { ...review, phases: [review.phases[1]], acceptance: 'automatic' };
+    expect(() => resolveManifest(v2({ x: single }), DEFAULT_PLUGIN)).toThrow('no phase that proposes');
+  });
+
   it('keeps `writePaths` without their trailing slash, for the runner only', () => {
     const writing = { ...review, repositories: 'write', writePaths: ['e2e/', 'docs/qa', '.github'] };
     const [workflow] = resolveManifest(v2({ x: writing }), DEFAULT_PLUGIN).workflows;

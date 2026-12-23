@@ -9,6 +9,7 @@ import {
   type PhaseEffort,
   PHASE_ID_PATTERN,
   PhaseGate,
+  ScopeAcceptancePolicy,
   ToolAccess,
   ToolAccessListSchema,
   type WorkflowTools,
@@ -159,6 +160,7 @@ const WorkflowSchema = z.strictObject({
   prd: z.literal(false).optional(),
   issue: z.literal(false).optional(),
   browser: z.literal(true).optional(),
+  acceptance: z.enum(ScopeAcceptancePolicy).optional(),
   writePaths: z.array(writePath).min(1).max(16).optional(),
   questionBatches: z.boolean().optional(),
 });
@@ -200,6 +202,8 @@ export interface ResolvedWorkflow {
   issue?: false;
   /** `true`: the image this manifest ships in has a headless browser the agent may use. */
   browser?: true;
+  /** Whether a run waits for a person at its proposals; absent follows the workspace's setting. */
+  acceptance?: ScopeAcceptancePolicy;
   /** The only paths the runner pushes changes under, in every repository of a run; not advertised to the server. */
   writePaths?: string[];
   /** `true`: the sessions get `ask_questions`, which asks a whole round of questions from a file as one request. */
@@ -255,6 +259,9 @@ function workflowProblems(id: string, workflow: z.infer<typeof WorkflowSchema>):
       problems.push(`${id}: phase ${phase.id} is not the last one, so it must have gate "acceptance"`);
     }
   });
+  if (workflow.acceptance && !workflow.phases.some((phase) => phase.gate === PhaseGate.Acceptance)) {
+    problems.push(`${id}: acceptance is set, and the workflow has no phase that proposes`);
+  }
   const inputFields = workflow.input?.fields ?? [];
   const fields = inputFields.map((field) => field.name);
   if (new Set(fields).size !== fields.length) problems.push(`${id}: input field names must be unique`);
@@ -355,6 +362,7 @@ export function workflowShape(workflow: ResolvedWorkflow): WorkflowShape {
     ...(workflow.prd === false ? { prd: false as const } : {}),
     ...(workflow.issue === false ? { issue: false as const } : {}),
     ...(workflow.browser ? { browser: true as const } : {}),
+    ...(workflow.acceptance ? { acceptance: workflow.acceptance } : {}),
     ...(workflow.questionBatches ? { questionBatches: true as const } : {}),
   };
 }
