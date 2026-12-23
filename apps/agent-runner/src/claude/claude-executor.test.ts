@@ -2522,6 +2522,7 @@ describe('Claude executor in the runner loop', () => {
         answered('t5', 'Your result is recorded and your turn is over.'),
         // The session stopped before this call returned.
         assistant(use('t6', 'Edit', { file_path: `${cwd}/src/export.ts`, old_string: 'a', new_string: 'b' })),
+        assistant(use('t7', 'Agent', { subagent_type: 'reviewer', description: 'Review the diff', prompt: '…' })),
       ],
     });
 
@@ -2562,6 +2563,8 @@ describe('Claude executor in the runner loop', () => {
         points: ['orders-api: New export endpoint', 'billing: not built or tested here (Needs Docker)'],
       },
       { type: 'tool', name: 'Edit', target: 'src/export.ts', summary: 'no result', isError: false },
+      // A subagent call names which subagent it went to.
+      { type: 'tool', name: 'Agent', target: 'reviewer: Review the diff', summary: 'no result', isError: false },
     ]);
     // Agent text is reported as `message` events, not raw lines.
     expect(api.events.filter((event) => event.type === 'raw')).toEqual([{ type: 'raw', text: '[init] model=default' }]);
