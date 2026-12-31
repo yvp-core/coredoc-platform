@@ -36,6 +36,7 @@ import {
 import type {
   AgentRunSettings,
   AvailabilityReason,
+  KeyAlertMode,
   QuestionsPolicy,
   RepositoryEligibility,
   RunnerTokenStatus,
@@ -685,6 +686,12 @@ function WorkflowTriggersField({
   );
 }
 
+const lines = (text: string) =>
+  text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
 function SettingsForm({ wsId, settings }: { wsId: string; settings: AgentRunSettings }) {
   const queryClient = useQueryClient();
   const known = useQuery(agentRunJiraStatusesQueryOptions(wsId));
@@ -721,6 +728,10 @@ function SettingsForm({ wsId, settings }: { wsId: string; settings: AgentRunSett
   const [autoChecks, setAutoChecks] = useState(settings.autoContinueChecks.join('\n'));
   const [autoOnReview, setAutoOnReview] = useState(settings.autoContinueOnReview);
   const [autoMax, setAutoMax] = useState(String(settings.maxAutoContinuations));
+  const [alertMode, setAlertMode] = useState(settings.keyAlertMode);
+  const [alertFiveHour, setAlertFiveHour] = useState(String(settings.keyAlertFiveHourPercent));
+  const [alertSevenDay, setAlertSevenDay] = useState(String(settings.keyAlertSevenDayPercent));
+  const [alertRecipients, setAlertRecipients] = useState(settings.keyAlertRecipients.join('\n'));
   const save = useMutation({
     mutationFn: updateAgentRunSettings,
     onSuccess: (next) => queryClient.setQueryData(agentRunSettingsQueryOptions(wsId).queryKey, next),
@@ -745,13 +756,14 @@ function SettingsForm({ wsId, settings }: { wsId: string; settings: AgentRunSett
           maxStartedRuns: Number(startedRuns),
           maxRepositories: Number(repositories),
           // One per line: a check's name may hold a comma, as in "test (linux, node22)".
-          autoContinueChecks: autoChecks
-            .split('\n')
-            .map((pattern) => pattern.trim())
-            .filter(Boolean),
+          autoContinueChecks: lines(autoChecks),
           autoContinueOnReview: autoOnReview,
           maxAutoContinuations: Number(autoMax),
           model: model.trim() || null,
+          keyAlertMode: alertMode,
+          keyAlertFiveHourPercent: Number(alertFiveHour),
+          keyAlertSevenDayPercent: Number(alertSevenDay),
+          keyAlertRecipients: lines(alertRecipients),
           // The server refuses a named member who has left, so an untouched map is not resent.
           ...(accessChanged ? { workflowAccess } : {}),
           ...(respondersChanged ? { workflowResponders } : {}),
@@ -872,6 +884,49 @@ function SettingsForm({ wsId, settings }: { wsId: string; settings: AgentRunSett
           />
         </div>
       </fieldset>
+      <fieldset className="flex flex-col gap-3">
+        <legend className="text-[13px] text-ink-3">
+          Alert in Slack, every ten minutes until accepted, when the runner’s Claude subscription keys run out
+        </legend>
+        {!settings.slack.configured && (
+          <p className="text-[13px] text-ink-4">Slack is not set up on this server, so no alert is sent.</p>
+        )}
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[13px] font-medium text-ink-2">Alert when the percentage is reached by</span>
+          <Segmented<KeyAlertMode>
+            value={alertMode}
+            onChange={setAlertMode}
+            items={[
+              { value: 'average', label: 'The keys on average' },
+              { value: 'every', label: 'Every key' },
+            ]}
+          />
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <NumberField
+            id="agent-runs-alert-five-hour"
+            label="5-hour limit (%)"
+            value={alertFiveHour}
+            onChange={setAlertFiveHour}
+          />
+          <NumberField
+            id="agent-runs-alert-seven-day"
+            label="Weekly limits (%)"
+            value={alertSevenDay}
+            onChange={setAlertSevenDay}
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="agent-runs-alert-recipients">Send alerts to</Label>
+          <Textarea
+            id="agent-runs-alert-recipients"
+            value={alertRecipients}
+            placeholder={'One email, #channel or channel ID per line. Empty: no alerts.'}
+            onChange={(e) => setAlertRecipients(e.target.value)}
+          />
+          <p className="text-[12px] text-ink-4">Invite the Slack app to each channel first.</p>
+        </div>
+      </fieldset>
       <WorkflowTriggersField wsId={wsId} known={known.data?.statuses ?? []} value={triggers} onChange={setTriggers} />
       {noIssueType && (
         <p className={ERROR_CLASS}>Name at least one issue type for each workflow started by a status.</p>
@@ -930,7 +985,7 @@ function RepositoriesSection({ repositories }: { repositories: RepositoryEligibi
   );
 }
 
-export function AgentRunsPanel({ wsId }: { wsId: string }) {
+export function AgentRunsPanel({ wsId, slug }: { wsId: string; slug: string }) {
   const queryClient = useQueryClient();
   const settings = useQuery(agentRunSettingsQueryOptions(wsId));
   const [creating, setCreating] = useState(false);
@@ -991,9 +1046,14 @@ export function AgentRunsPanel({ wsId }: { wsId: string }) {
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between">
             <h3 className="text-[13.5px] font-medium text-ink-1">Runner tokens</h3>
-            <Button size="sm" variant="outline" onClick={() => setCreating(true)}>
-              Create runner token
-            </Button>
+            <div className="flex items-center gap-3">
+              <a href={`/w/${encodeURIComponent(slug)}/key-alerts`} className="text-[13px] text-ink-3 underline">
+                Key usage and alerts
+              </a>
+              <Button size="sm" variant="outline" onClick={() => setCreating(true)}>
+                Create runner token
+              </Button>
+            </div>
           </div>
           {data && data.runnerTokens.length === 0 ? (
             <EmptyNote>No runner tokens yet. Runs wait in the queue until a runner connects.</EmptyNote>

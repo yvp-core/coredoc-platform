@@ -1,13 +1,16 @@
 /**
- * Development runners only: several Claude subscription tokens, used one at a time. A key that reaches
- * a plan limit is set aside until the limit resets and the next one takes over; one that reaches a
- * model's own limit is set aside for that model only.
+ * Development runners only: several Claude subscription tokens, one per session. The server says which
+ * one, so runners spread over them; `current` is the choice from what this process knows alone. A key
+ * that reaches a plan limit is set aside until the limit resets and another takes over; one that
+ * reaches a model's own limit is set aside for that model only.
  */
 import type { SDKRateLimitInfo } from '@anthropic-ai/claude-agent-sdk';
 import {
+  chooseSubscriptionKey,
+  keyBlockedUntil,
   MAX_MODEL_WINDOWS,
   MAX_SUBSCRIPTION_KEYS,
-  modelFamily,
+  modelWindowName,
   type SubscriptionKeyStatus,
 } from '@coredoc/core/agent-runner';
 
@@ -38,16 +41,10 @@ export function usageLimitReached(text: string): boolean {
 const LIMIT_NAME = /you've (?:hit|reached) your ([\w-]+) limit/i;
 const titled = (name: string) => name.charAt(0).toUpperCase() + name.slice(1).toLowerCase();
 
-/** `claude-fable-5-2` is counted in the window Claude calls `Fable`. */
-function windowOf(model: string | null | undefined): string | null {
-  const family = modelFamily(model);
-  return family ? titled(family) : null;
-}
-
 /** True when the refusal is about the window of `model` itself, not about the plan's or another model's. */
 export function limitNames(refusal: string, model: string | null | undefined): boolean {
   const name = refusal.match(LIMIT_NAME)?.[1];
-  return name !== undefined && titled(name) === windowOf(model);
+  return name !== undefined && titled(name) === modelWindowName(model);
 }
 
 /** The windows the settings show, out of the SDK's `/usage` answer; null when the credential has no plan limits. */
@@ -104,6 +101,7 @@ interface KeyState {
 // hitting its limit once more. Persist it if runners restart often enough for that to matter.
 export class SubscriptionKeys {
   private readonly states = new Map<string, KeyState>();
+  private shared: SubscriptionKeyStatus[] = [];
 
   constructor(
     private readonly keys: SubscriptionKey[],
@@ -122,28 +120,38 @@ export class SubscriptionKeys {
   }
 
   /**
-   * The first key not at a limit, or null when every key is. A key whose window for `model` is full
-   * is passed over for that model only: it still serves the others.
+   * The least used key that can run `model`, or null when none can. A key whose window for `model` is
+   * full is passed over for that model only: it still serves the others.
    */
   current(model?: string | null): SubscriptionKey | null {
-    return this.keys.find((key) => this.blockedUntil(key.label, model) === null) ?? null;
+    const chosen = chooseSubscriptionKey(this.statuses(), { model, at: new Date(this.now()) });
+    return chosen && this.named(chosen.label);
+  }
+
+  named(label: string): SubscriptionKey | null {
+    return this.keys.find((key) => key.label === label) ?? null;
+  }
+
+  /**
+   * What the token's runners know together, for when a key is back. Kept apart from what this process
+   * learned: only that is reported, so it neither forgets its own refusal nor confirms another's.
+   */
+  recordShared(statuses: SubscriptionKeyStatus[]): void {
+    this.shared = statuses;
   }
 
   /** When the first key that cannot run `model` is usable again. */
   nextResetAt(model?: string | null): Date | null {
-    const resets = this.keys.flatMap((key) => this.blockedUntil(key.label, model) ?? []);
+    const at = new Date(this.now());
+    const resets = this.statuses().flatMap((own) => {
+      const shared = this.shared.find((key) => key.label === own.label);
+      const until = Math.max(
+        keyBlockedUntil(own, model, at) ?? 0,
+        shared ? (keyBlockedUntil(shared, model, at) ?? 0) : 0,
+      );
+      return until > 0 ? [until] : [];
+    });
     return resets.length > 0 ? new Date(Math.min(...resets)) : null;
-  }
-
-  private blockedUntil(label: string, model: string | null | undefined): number | null {
-    const state = this.states.get(label)!;
-    const family = windowOf(model);
-    const own = family ? state.models.get(family) : undefined;
-    const until = Math.max(
-      state.exhaustedUntil ?? 0,
-      (own?.utilization ?? 0) >= 100 && own?.resetsAt ? Date.parse(own.resetsAt) : 0,
-    );
-    return until > this.now() ? until : null;
   }
 
   /**
@@ -154,7 +162,7 @@ export class SubscriptionKeys {
     const state = this.states.get(label);
     if (!state) return;
     const name = refusal.match(LIMIT_NAME)?.[1]?.toLowerCase();
-    const family = windowOf(model);
+    const family = modelWindowName(model);
     if (family && limitNames(refusal, model)) {
       // The session's own model is full, and only it: the key is not set aside. Any other name sets
       // the whole key aside, so a refusal this does not understand cannot be retried on the same key.
@@ -216,7 +224,7 @@ export class SubscriptionKeys {
           : type === 'seven_day_sonnet'
             ? 'Sonnet'
             : type === 'seven_day_overage_included' && !(onFallback && (window.utilization ?? 0) >= 100)
-              ? windowOf(model)
+              ? modelWindowName(model)
               : null;
       if (type === 'five_hour') usage.fiveHour = window;
       else if (type === 'seven_day') usage.sevenDay = window;
@@ -227,12 +235,16 @@ export class SubscriptionKeys {
 
   report(): SubscriptionKeyStatus[] {
     const active = this.current()?.label;
+    return this.statuses().map((status) => ({ ...status, active: status.label === active }));
+  }
+
+  private statuses(): SubscriptionKeyStatus[] {
     return this.keys.map(({ label }) => {
       const state = this.states.get(label)!;
       const exhausted = state.exhaustedUntil !== null && state.exhaustedUntil > this.now();
       return {
         label,
-        active: label === active,
+        active: false,
         exhaustedUntil: exhausted ? new Date(state.exhaustedUntil!).toISOString() : null,
         exhaustedSince:
           exhausted && state.exhaustedSince !== null ? new Date(state.exhaustedSince).toISOString() : null,

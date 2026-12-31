@@ -447,6 +447,36 @@ export interface SubscriptionKeyStatus {
   checkedAt: string | null;
 }
 
+/** `average`: the mean usage of a runner's keys; `every`: the usage each of its keys has reached. */
+export type KeyAlertMode = 'average' | 'every';
+
+export interface KeyAlertLimit {
+  id: string;
+  name: string;
+  used: number;
+  threshold: number;
+  over: boolean;
+  /** Slack was told and is told again until the limit is under the percentage or silenced. */
+  alerting: boolean;
+  silencedUntil: string | null;
+  acceptedBy: string | null;
+}
+
+export interface KeyAlertRunner {
+  tokenId: string;
+  name: string;
+  keys: SubscriptionKeyStatus[];
+  limits: KeyAlertLimit[];
+  sendError: string | null;
+}
+
+export interface KeyAlertsView {
+  /** False while Slack or the recipients are not set up. */
+  sending: boolean;
+  mode: KeyAlertMode;
+  runners: KeyAlertRunner[];
+}
+
 export interface RunnerTokenStatus {
   id: string;
   name: string;
@@ -517,6 +547,13 @@ export interface AgentRunSettings {
   workflowResponders: Record<string, WorkflowAccess>;
   /** A workflow left out is not started by a status. */
   workflowTriggers: Record<string, WorkflowTrigger>;
+  keyAlertMode: KeyAlertMode;
+  keyAlertFiveHourPercent: number;
+  /** Also for each model's own weekly window. */
+  keyAlertSevenDayPercent: number;
+  /** Emails and Slack channels; empty turns the alerts off. */
+  keyAlertRecipients: string[];
+  slack: { configured: boolean };
   /**
    * Start, re-run and promotion need this; `repositoryReasons` stop only the workflows that use
    * repositories, `issueReasons` only those whose runs need a Jira issue.
@@ -557,6 +594,10 @@ export type AgentRunSettingsUpdate = Partial<
     | 'workflowAccess'
     | 'workflowResponders'
     | 'workflowTriggers'
+    | 'keyAlertMode'
+    | 'keyAlertFiveHourPercent'
+    | 'keyAlertSevenDayPercent'
+    | 'keyAlertRecipients'
   >
 > & { takeOverOwnership?: true };
 

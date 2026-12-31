@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
+  type AssignSubscriptionKeyRequest,
+  AssignSubscriptionKeyRequestSchema,
+  type AssignSubscriptionKeyResponse,
   AttachIssueRequestSchema,
   ClaimRequestSchema,
   type CompleteTurnRequest,
@@ -117,6 +120,9 @@ export class FakeCoredocApi {
     drop?: boolean;
   }> = [];
   readonly turnRequests: string[] = [];
+  readonly keyRequests: AssignSubscriptionKeyRequest[] = [];
+  /** Null stands for a server from before the route. */
+  assignKey: ((request: AssignSubscriptionKeyRequest) => AssignSubscriptionKeyResponse) | null = null;
   private readonly leases = new Map<string, string>();
   private server!: Server;
   baseUrl = '';
@@ -164,7 +170,7 @@ export class FakeCoredocApi {
 
     const match = path.match(
       new RegExp(
-        `^${prefix}/turns/([^/]+)/(heartbeat|events|complete|propose-scope|submit-result|request-repo|attach-issue|title|branches|questions|archive|images)(?:/([0-9a-f]{64}))?$`,
+        `^${prefix}/turns/([^/]+)/(heartbeat|subscription-key|events|complete|propose-scope|submit-result|request-repo|attach-issue|title|branches|questions|archive|images)(?:/([0-9a-f]{64}))?$`,
       ),
     );
     if (!match) return reply(404, { message: 'not found' });
@@ -197,6 +203,11 @@ export class FakeCoredocApi {
           stop: this.heartbeatAnswer === 'stop',
           leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
         });
+      case 'subscription-key': {
+        const request = AssignSubscriptionKeyRequestSchema.parse(body);
+        this.keyRequests.push(request);
+        return this.assignKey ? reply(200, this.assignKey(request)) : reply(404, { message: 'not found' });
+      }
       case 'events': {
         const batch = EventBatchSchema.parse(body);
         this.events.push(...batch.events);

@@ -621,6 +621,16 @@ run while it has no issue, so its pull requests are never opened. Upgrade the
 server first. Consultants, and the agent's own hand-off of a question to one
 (§6), remain for workflows with `repositories: "none"` only.
 
+#### Which subscription key a session runs on
+
+A development runner with several subscription keys asks the server before each
+session, and again when a key reaches a limit in the middle of one. The server
+names a key no running agent uses, and among those the least used one, by the
+fullest of its 5-hour, 7-day and model windows. When every key is in use it names
+the least used of all. A key Claude refused is left out until its limit resets.
+With a server from before this, or one that does not answer, the runner takes the
+least used key it knows of itself.
+
 #### A fallback model for a phase
 
 ```json
@@ -803,6 +813,31 @@ them the server does not start.
 - `SLACK_WORKSPACE_ID` is the id of the one Coredoc workspace whose runs send messages; runs of
   other workspaces on the same server send none. Changing either variable needs a server restart.
 - The server needs egress to `slack.com`.
+
+#### Alerts on the subscription keys
+
+A development runner that works through several Claude subscription keys
+(`CLAUDE_CODE_OAUTH_TOKENS`) can say in Slack that they run out, early enough to
+add one. Set it up in **Settings → Agent runs**; it uses the same two variables.
+
+| Setting | Effect |
+|---|---|
+| Send alerts to | One email, `#channel` or channel ID per line, 20 at most. Empty, the default, sends nothing. Invite the Slack app to each channel. |
+| 5-hour limit (%) | Held against the keys' 5-hour usage. Default 80. |
+| Weekly limits (%) | Held against their 7-day usage, and against each model's own weekly usage. Default 80. |
+| Alert when reached by | **The keys on average** (default), or **Every key**. |
+
+The keys are those of one runner token. A window past its reset, and a key not
+read yet, count as unused; a key at 100% of its 7-day limit counts as full under
+the other limits too, since it cannot run anything.
+
+The message lists the limits, each key's usage and a link to the **Key usage**
+page. It is sent again every ten minutes until the usage is under the percentage,
+because a key was added or a limit was reset, or until someone accepts it on that
+page. Every member who can open agent runs can accept. That silences the limits
+that were over for seven hours; if one is still over then, the messages resume.
+Another limit that crosses meanwhile is announced. The page also names a
+recipient Slack refused; the next repeat tries again.
 
 ## 4. Runner token and Secret
 

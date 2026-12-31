@@ -28,6 +28,7 @@ import { WorkspaceRoleGuard } from '../../auth/workspace-role.guard.js';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 import { CloudAgentRunActivityService } from './cloud-agent-run-activity.service.js';
 import { CloudAgentRunConsultantService } from './cloud-agent-run-consultant.service.js';
+import { CloudAgentRunKeyAlerts } from './cloud-agent-run-key-alerts.service.js';
 import { CloudAgentRunSettingsService } from './cloud-agent-run-settings.service.js';
 import { CloudAgentRunQuestionService } from './cloud-agent-run-questions.service.js';
 import { CloudAgentRunService } from './cloud-agent-run.service.js';
@@ -77,6 +78,7 @@ export class CloudAgentRunsController {
     private readonly activity: CloudAgentRunActivityService,
     private readonly workflows: CloudAgentRunWorkflows,
     private readonly consultants: CloudAgentRunConsultantService,
+    private readonly keyAlerts: CloudAgentRunKeyAlerts,
   ) {}
 
   // Declared before `/:runId`, so `settings` is never taken for a run id.
@@ -101,6 +103,24 @@ export class CloudAgentRunsController {
     @CurrentUser() user: AuthUser,
   ) {
     return this.settings.update(workspaceId, user.id, body);
+  }
+
+  @Get('key-alerts')
+  @WorkspaceRole('code')
+  getKeyAlerts(@Param('workspaceId') workspaceId: string) {
+    return this.keyAlerts.view(workspaceId);
+  }
+
+  /** Not admins only: whoever an alert reaches in Slack can silence it. */
+  @Post('key-alerts/:tokenId/accept')
+  @HttpCode(200)
+  @WorkspaceRole('code')
+  acceptKeyAlerts(
+    @Param('workspaceId') workspaceId: string,
+    @Param('tokenId', ParseUUIDPipe) tokenId: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.keyAlerts.accept(workspaceId, tokenId, user.id);
   }
 
   @Get('workflows')

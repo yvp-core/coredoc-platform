@@ -44,7 +44,7 @@ export function WorkspaceSettings() {
       </Card>
       {/* Both delivery endpoints are admin-gated, so a member has nothing to read here. */}
       {canManage && <DeliveryPanel wsId={workspace.id} />}
-      {canManage && <AgentRunsPanel wsId={workspace.id} />}
+      {canManage && <AgentRunsPanel wsId={workspace.id} slug={workspace.slug} />}
     </div>
   );
 }

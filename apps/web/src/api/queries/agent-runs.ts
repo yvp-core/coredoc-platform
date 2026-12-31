@@ -14,6 +14,7 @@ import type {
   AgentRunSpec,
   AgentRunWorkflow,
   JiraStatusChoices,
+  KeyAlertsView,
   QuestionAnswer,
   RunConsultant,
 } from '../../features/agent-runs/types.js';
@@ -272,6 +273,17 @@ export const agentRunSettingsQueryOptions = (wsId: string) =>
     queryFn: () => request<AgentRunSettings>(`${base(wsId)}/settings`),
     staleTime: 0,
   });
+
+export const keyAlertsQueryOptions = (wsId: string) =>
+  queryOptions({
+    queryKey: ['ws', wsId, 'key-alerts'] as const,
+    queryFn: () => request<KeyAlertsView>(`${base(wsId)}/key-alerts`),
+    refetchInterval: 30_000,
+  });
+
+export function acceptKeyAlerts(params: { wsId: string; tokenId: string }): Promise<KeyAlertsView> {
+  return request<KeyAlertsView>(`${base(params.wsId)}/key-alerts/${params.tokenId}/accept`, { method: 'POST' });
+}
 
 export const agentRunJiraStatusesQueryOptions = (wsId: string) =>
   queryOptions({

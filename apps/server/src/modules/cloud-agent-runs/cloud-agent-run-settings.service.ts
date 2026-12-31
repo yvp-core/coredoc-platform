@@ -1,3 +1,4 @@
+import type { RunnerVersions } from '@coredoc/core/agent-runner';
 import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/common';
 import { CONNECTORS_CONFIG, type ConnectorsConfig, configFromEnv } from '../../config/app-config.js';
 import { PrismaService } from '../../database/prisma.service.js';
@@ -12,6 +13,8 @@ import { canActAsRunOwner } from './run-checks.js';
 import { QuestionsPolicy, RunnerRefusal, RunnerSeenAction, ScopeAcceptancePolicy } from './run-states.js';
 import { CLOUD_AGENT_RUNS_CLOCK, type Clock, systemClock } from './run-store.js';
 import { storedWorkflowTriggers, workflowTriggersOf } from './run-workflow.js';
+import { KeyAlertMode } from './subscription-key-alerts.js';
+import { keysInUse, withUse } from './subscription-key-use.js';
 
 const ADMIN_ROLES = new Set(['admin', 'owner']);
 
@@ -42,6 +45,10 @@ function defaultSettings(workspaceId: string): AgentRunSettings {
     workflowAccess: {},
     workflowResponders: {},
     workflowTriggers: {},
+    keyAlertMode: KeyAlertMode.Average,
+    keyAlertFiveHourPercent: 80,
+    keyAlertSevenDayPercent: 80,
+    keyAlertRecipients: [],
     updatedBy: null,
     updatedAt: new Date(0),
   };
@@ -130,6 +137,11 @@ export class CloudAgentRunSettingsService {
       orderBy: { createdAt: 'asc' },
       include: { runnerSeen: true },
     });
+    const inUse = await keysInUse(
+      this.prisma,
+      tokens.map((token) => token.id),
+      this.now(),
+    );
     const memberIds = [...new Set([settings.runOwnerId, ...tokens.map((token) => token.createdBy)])].filter(
       (id): id is string => Boolean(id),
     );
@@ -180,6 +192,11 @@ export class CloudAgentRunSettingsService {
       workflowAccess: settings.workflowAccess,
       workflowResponders: settings.workflowResponders,
       workflowTriggers: settings.workflowTriggers,
+      keyAlertMode: settings.keyAlertMode,
+      keyAlertFiveHourPercent: settings.keyAlertFiveHourPercent,
+      keyAlertSevenDayPercent: settings.keyAlertSevenDayPercent,
+      keyAlertRecipients: settings.keyAlertRecipients,
+      slack: { configured: this.connectors.slack?.workspaceId === workspaceId },
       google: { configured: google !== null, sharedDriveId: google?.sharedDriveId ?? null },
       availability: {
         available: availability.available,
@@ -199,6 +216,7 @@ export class CloudAgentRunSettingsService {
       runnerTokens: tokens.map((token) => {
         const creator = members.get(token.createdBy);
         const seen = token.runnerSeen;
+        const versions = seen?.versions as RunnerVersions | undefined;
         const refusal =
           !creator || !ADMIN_ROLES.has(creator.role)
             ? RunnerRefusal.CreatorNotAdmin
@@ -217,7 +235,9 @@ export class CloudAgentRunSettingsService {
           lastSeenAt: seen?.lastSeenAt.toISOString() ?? null,
           lastAction: seen?.lastAction ?? null,
           protocolVersion: seen?.protocolVersion ?? null,
-          versions: seen?.versions ?? null,
+          versions: versions?.subscriptionKeys
+            ? { ...versions, subscriptionKeys: withUse(versions.subscriptionKeys, inUse.get(token.id)) }
+            : (versions ?? null),
           refusal,
           refusalDetail: seen?.refusedReason ?? null,
         };

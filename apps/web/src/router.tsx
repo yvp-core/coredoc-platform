@@ -11,6 +11,7 @@ import { meQueryOptions } from './api/queries/me.js';
 import { parseRunListSearch } from './features/agent-runs/run-list-filters.js';
 import { canOpenConsultantView, isConsultant } from './lib/roles.js';
 import { IndexPage, soleWorkspaceSlug } from './routes/index.js';
+import { WorkspaceKeyAlerts } from './routes/key-alerts.js';
 import { LoginPage } from './routes/login.js';
 import { WorkspaceOverview } from './routes/overview.js';
 import { WorkspaceRepos } from './routes/repos.js';
@@ -187,6 +188,12 @@ const workspaceAgentRunRoute = createRoute({
   component: WorkspaceAgentRun,
 });
 
+const workspaceKeyAlertsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: '/key-alerts',
+  component: WorkspaceKeyAlerts,
+});
+
 const workspaceSettingsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: '/settings',
@@ -204,6 +211,7 @@ const routeTree = rootRoute.addChildren([
     workspaceIntentRoute,
     workspaceAgentRunsRoute,
     workspaceAgentRunRoute,
+    workspaceKeyAlertsRoute,
     workspaceSettingsRoute,
   ]),
   consultantRoute,

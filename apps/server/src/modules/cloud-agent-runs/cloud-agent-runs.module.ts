@@ -10,6 +10,7 @@ import { CloudAgentRunConsultantService } from './cloud-agent-run-consultant.ser
 import { CloudAgentRunDeliveryService } from './cloud-agent-run-delivery.service.js';
 import { CloudAgentRunImplementService } from './cloud-agent-run-implement.service.js';
 import { CloudAgentRunJiraOutcomes } from './cloud-agent-run-jira-outcomes.service.js';
+import { CloudAgentRunKeyAlerts } from './cloud-agent-run-key-alerts.service.js';
 import { CloudAgentRunSlackNotices } from './cloud-agent-run-slack-notices.service.js';
 import { CloudAgentRunIssueReader } from './cloud-agent-run-issue-reader.js';
 import { CloudAgentRunScopeService } from './cloud-agent-run-scope.service.js';
@@ -55,6 +56,7 @@ export const cloudAgentRunsCoreProviders = [
   CloudAgentRunDeliveryService,
   CloudAgentRunJiraOutcomes,
   CloudAgentRunSlackNotices,
+  CloudAgentRunKeyAlerts,
   CloudAgentRunActivityService,
   CloudAgentRunConsultantService,
   GithubRepositoryResolver,

@@ -7,6 +7,8 @@ import { formatRelativeTime } from '@/lib/time';
 import type {
   AgentRun,
   AgentRunEvent,
+  KeyAlertLimit,
+  KeyAlertMode,
   RunnerTokenStatus,
   RunStatus,
   RunWorkflow,
@@ -212,6 +214,18 @@ export function runnerVersionsText(versions: RunnerTokenStatus['versions']): str
     if (plugins.length > 0) parts.push(`plugins: ${plugins.join(', ')}`);
   }
   return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/** What the runner's keys used of one limit together, and what became of the alert about it. */
+export function keyAlertLimitText(limit: KeyAlertLimit, mode: KeyAlertMode, now: Date = new Date()): string {
+  const used = `${Math.floor(limit.used)}%`;
+  const usage =
+    mode === 'every'
+      ? `${limit.name}: every key at ${used} or more, alert at ${limit.threshold}%`
+      : `${limit.name}: ${used} used on average, alert at ${limit.threshold}%`;
+  if (!limit.silencedUntil) return usage;
+  const by = limit.acceptedBy ? ` by ${limit.acceptedBy}` : '';
+  return `${usage} · accepted${by}, silence ends ${formatRelativeTime(limit.silencedUntil, now)}`;
 }
 
 function usageWindowText(name: string, window: SubscriptionKeyStatus['fiveHour'], now: Date): string {

@@ -9,6 +9,7 @@ import { redactSecrets } from '@coredoc/core/utils';
 import type { PrismaService } from '../../database/prisma.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { RUNNER_STARTUP_PROBLEM_TEXT, type RunnerSeenAction } from './run-states.js';
+import type { Tx } from './run-store.js';
 import type { RunnerPrincipal } from './turn-lease.js';
 
 /** The width of `agent_runner_seen.refused_reason`. */
@@ -31,15 +32,31 @@ export async function recordRunnerSeen(
   // ones, so the read and the write are one step per token: the lock also covers the first report,
   // when there is no row to lock.
   await prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`agent_runner_seen:${runner.tokenId}`}, 0))`;
-    const stored = await tx.agentRunnerSeen.findUnique({
-      where: { serviceTokenId: runner.tokenId },
-      select: { versions: true },
-    });
-    const known = (stored?.versions as RunnerVersions | undefined)?.subscriptionKeys ?? [];
-    const versions = { ...report.versions, subscriptionKeys: mergeKeyStatuses(known, reported, at) };
-    await writeRunnerSeen(tx, runner, action, { ...report, versions }, at);
+    const { keys } = await lockRunnerKeys(tx, runner.tokenId, reported, at);
+    await writeRunnerSeen(
+      tx,
+      runner,
+      action,
+      { ...report, versions: { ...report.versions, subscriptionKeys: keys } },
+      at,
+    );
   });
+}
+
+/** Takes the token's lock until the transaction ends, and merges a report into the keys stored under it. */
+export async function lockRunnerKeys(
+  tx: Tx,
+  tokenId: string,
+  reported: SubscriptionKeyStatus[],
+  at: Date,
+): Promise<{ versions: RunnerVersions | null; keys: StoredKeyStatus[] }> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`agent_runner_seen:${tokenId}`}, 0))`;
+  const stored = await tx.agentRunnerSeen.findUnique({
+    where: { serviceTokenId: tokenId },
+    select: { versions: true },
+  });
+  const versions = (stored?.versions as RunnerVersions | undefined) ?? null;
+  return { versions, keys: mergeKeyStatuses(versions?.subscriptionKeys ?? [], reported, at) };
 }
 
 async function writeRunnerSeen(

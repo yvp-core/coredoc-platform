@@ -1,8 +1,11 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { HttpStatus, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
+  type AssignSubscriptionKeyRequest,
+  type AssignSubscriptionKeyResponse,
   type AttachIssue,
   type AttachIssueResponse,
+  chooseSubscriptionKey,
   type ClaimRequest,
   type CompleteTurn,
   type CompleteTurnResponse,
@@ -11,6 +14,7 @@ import {
   type EventBatch,
   type EventBatchResponse,
   type HeartbeatResponse,
+  keyBlockedUntil,
   type ProposeScope,
   type ProposeScopeResponse,
   type ReportQuestion,
@@ -100,7 +104,8 @@ import {
   workflowOf,
 } from './run-workflow.js';
 import { jiraOutcomeOf, queueStatusTransition, StatusEvent } from './jira-outcome.js';
-import { recordRunnerSeen, startupProblemText } from './runner-seen.js';
+import { lockRunnerKeys, recordRunnerSeen, startupProblemText } from './runner-seen.js';
+import { keysInUse } from './subscription-key-use.js';
 import {
   type FencedTurn,
   fenceLiveTurn,
@@ -367,6 +372,7 @@ export class CloudAgentTurnService {
             lease_expires_at = ${new Date(at.getTime() + LEASE_MS)},
             claimed_by_token_id = ${runner.tokenId}::uuid,
             claimed_at = ${at},
+            subscription_key = NULL,
             runner_versions = ${JSON.stringify(request.versions)}::jsonb
         FROM next
         WHERE t.id = next.id
@@ -502,6 +508,46 @@ export class CloudAgentTurnService {
         this.now(),
       );
     return result;
+  }
+
+  /**
+   * The key the turn's next session runs on. The token's lock makes two runners that ask at once
+   * choose one after the other, so the second sees the first one's key in use.
+   */
+  async assignSubscriptionKey(
+    lease: TurnLease,
+    { model, keys: reported }: AssignSubscriptionKeyRequest,
+  ): Promise<AssignSubscriptionKeyResponse> {
+    const at = this.now();
+    return this.prisma.$transaction(async (tx) => {
+      const turn = await fenceLiveTurn(tx, lease, at);
+      const { tokenId } = lease.runner;
+      const { versions, keys } = await lockRunnerKeys(tx, tokenId, reported, at);
+      if (versions) {
+        await tx.agentRunnerSeen.update({
+          where: { serviceTokenId: tokenId },
+          data: { versions: { ...versions, subscriptionKeys: keys } as Prisma.InputJsonObject },
+        });
+      }
+      // A key the asking runner was just refused is never handed back, whatever another clock says of it.
+      const refused = new Set(
+        reported.filter((key) => keyBlockedUntil(key, model, at) !== null).map((key) => key.label),
+      );
+      const inUse = (await keysInUse(tx, [tokenId], at, turn.id)).get(tokenId);
+      const chosen = chooseSubscriptionKey(
+        keys.filter((key) => !refused.has(key.label)),
+        { model, inUse, at },
+      );
+      const label = chosen?.label ?? null;
+      await tx.cloudAgentRunTurn.update({ where: { id: turn.id }, data: { subscriptionKey: label } });
+      return {
+        label,
+        keys: keys.map(({ limitSeenAt, ...key }) => ({
+          ...key,
+          exhaustedSince: key.exhaustedUntil ? (limitSeenAt ?? null) : null,
+        })),
+      };
+    });
   }
 
   async recordEvents(lease: TurnLease, batch: EventBatch): Promise<EventBatchResponse> {

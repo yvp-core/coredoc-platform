@@ -1741,6 +1741,106 @@ describe('Claude executor in the runner loop', () => {
         ]);
       });
 
+      describe('with a server that assigns keys', () => {
+        const pool = () =>
+          new SubscriptionKeys([
+            { label: 'a', token: 'tok-a' },
+            { label: 'b', token: 'tok-b' },
+            { label: 'c', token: 'tok-c' },
+          ]);
+
+        it('runs the session on the key the server names', async () => {
+          api.assignKey = ({ keys }) => ({ label: 'c', keys });
+          const { done, sessions } = runWithKeys(pool());
+
+          await expect(done).resolves.toBe('completed');
+          expect(sessions.map(({ token }) => token)).toEqual(['tok-c']);
+          expect(api.keyRequests).toMatchObject([{ keys: [{ label: 'a' }, { label: 'b' }, { label: 'c' }] }]);
+        });
+
+        it('reports the refused key and continues the session on the one named next', async () => {
+          api.assignKey = ({ keys }) => ({ label: keys[0]!.exhaustedUntil ? 'c' : 'a', keys });
+          const { done, sessions } = runWithKeys(pool());
+
+          await expect(done).resolves.toBe('completed');
+          expect(sessions).toMatchObject([
+            { token: 'tok-a', resume: undefined },
+            { token: 'tok-c', prompt: 'Continue where you stopped.', resume: sessions[0]!.sessionId },
+          ]);
+          expect(api.keyRequests[1]!.keys[0]).toMatchObject({
+            label: 'a',
+            exhaustedUntil: new Date(resetsAt * 1000).toISOString(),
+            exhaustedSince: expect.any(String),
+          });
+        });
+
+        it('asks again after a refusal, also when every other key was at a limit as the session started', async () => {
+          const until = new Date(resetsAt * 1000).toISOString();
+          api.assignKey = ({ keys }) =>
+            keys[0]!.exhaustedUntil
+              ? { label: 'c', keys }
+              : { label: 'a', keys: keys.map((key, index) => (index > 0 ? { ...key, exhaustedUntil: until } : key)) };
+          const { done, sessions } = runWithKeys(pool());
+
+          await expect(done).resolves.toBe('completed');
+          expect(sessions.map(({ token }) => token)).toEqual(['tok-a', 'tok-c']);
+          expect(api.completions[0]!.body).toMatchObject({ outcome: { kind: 'ended' } });
+        });
+
+        it('reports the refusal of the last key before the turn fails, and that the session is over', async () => {
+          api.assignKey = ({ keys }) => ({ label: keys[0]!.exhaustedUntil ? null : 'a', keys });
+          const { done, sessions } = runWithKeys(new SubscriptionKeys([{ label: 'a', token: 'tok-a' }]));
+
+          await expect(done).resolves.toBe('completed');
+          expect(sessions).toHaveLength(1);
+          expect(api.keyRequests.map(({ keys }) => keys[0]!.exhaustedUntil)).toEqual([
+            null,
+            new Date(resetsAt * 1000).toISOString(),
+          ]);
+          expect(api.events.filter((event) => event.type === 'done')).toMatchObject([{ ok: false }]);
+          expect(api.completions[0]!.body).toMatchObject({
+            outcome: {
+              kind: 'failed',
+              reason: expect.stringContaining('Every subscription key is at its usage limit'),
+            },
+          });
+        });
+
+        it('fails with the reset the other runners learned when the server has no key left', async () => {
+          const until = new Date(resetsAt * 1000).toISOString();
+          api.assignKey = ({ keys }) => ({
+            label: null,
+            keys: keys.map((key) => ({ ...key, exhaustedUntil: until })),
+          });
+          const { done, sessions } = runWithKeys(pool());
+
+          await expect(done).resolves.toBe('completed');
+          expect(sessions).toEqual([]);
+          expect(api.completions[0]!.body).toMatchObject({
+            outcome: { kind: 'failed', reason: expect.stringContaining(`the first resets at ${until}`) },
+          });
+        });
+
+        it('chooses by itself when the server refuses the request', async () => {
+          api.assignKey = ({ keys }) => ({ label: 'c', keys });
+          api.faults.push({ action: 'subscription-key', status: 400 });
+          const keys = pool();
+          keys.recordUsage('a', { fiveHour: { utilization: 50, resetsAt: new Date(resetsAt * 1000).toISOString() } });
+          const { done, sessions } = runWithKeys(keys);
+
+          await expect(done).resolves.toBe('completed');
+          expect(sessions.map(({ token }) => token)).toEqual(['tok-b']);
+        });
+
+        it('stops the turn when the lease is lost, without a session', async () => {
+          api.faults.push({ action: 'subscription-key', status: 409, code: 'LEASE_LOST' });
+          const { done, sessions } = runWithKeys(pool());
+
+          await expect(done).resolves.toBe('lease_lost');
+          expect(sessions).toEqual([]);
+        });
+      });
+
       it('with every key at its limit the run fails and says when the first key resets', async () => {
         const { done, sessions } = runWithKeys(new SubscriptionKeys([{ label: 'a', token: 'tok-a' }]));
 

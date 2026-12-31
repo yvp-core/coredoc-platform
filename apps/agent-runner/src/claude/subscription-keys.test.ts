@@ -44,7 +44,56 @@ const keys = (now: () => number) =>
   );
 
 describe('SubscriptionKeys', () => {
-  it('uses the first key until it is exhausted, and returns to it once its limit resets', () => {
+  it('uses the least used key, which moves as usage is read', () => {
+    const now = 1_000_000;
+    const pool = keys(() => now);
+    const resetsAt = new Date(now + HOUR).toISOString();
+    pool.recordUsage('a', { fiveHour: { utilization: 40, resetsAt } });
+    expect(pool.current()?.label).toBe('b');
+    pool.recordUsage('b', { sevenDay: { utilization: 60, resetsAt } });
+    expect(pool.current()?.label).toBe('a');
+  });
+
+  describe('what the token’s runners know together', () => {
+    const free = { active: false, exhaustedUntil: null, fiveHour: null, sevenDay: null, checkedAt: null };
+
+    it('does not make this runner forget, or stop reporting, a key it was refused itself', () => {
+      const now = 1_000_000;
+      const pool = keys(() => now);
+      pool.markExhausted('a', now + HOUR);
+      pool.recordShared([
+        { ...free, label: 'a' },
+        { ...free, label: 'b' },
+      ]);
+
+      expect(pool.report()[0]).toMatchObject({ label: 'a', exhaustedUntil: new Date(now + HOUR).toISOString() });
+      expect(pool.current()?.label).toBe('b');
+    });
+
+    it('is not reported back as this runner’s own, so a later reading can lift another runner’s limit', () => {
+      let now = 1_000_000;
+      const pool = keys(() => now);
+      pool.recordShared([{ ...free, label: 'a', exhaustedUntil: new Date(now + 5 * HOUR).toISOString() }]);
+      now += HOUR;
+      pool.recordUsage('a', { fiveHour: { utilization: 5, resetsAt: new Date(now + HOUR).toISOString() } });
+
+      expect(pool.report()[0]).toMatchObject({ label: 'a', exhaustedUntil: null, fiveHour: { utilization: 5 } });
+    });
+
+    it('says when a key is back that this runner was never refused', () => {
+      const now = 1_000_000;
+      const pool = keys(() => now);
+      const until = (hours: number) => new Date(now + hours * HOUR).toISOString();
+      pool.markExhausted('a', now + 3 * HOUR);
+      pool.recordShared([
+        { ...free, label: 'a' },
+        { ...free, label: 'b', exhaustedUntil: until(2) },
+      ]);
+      expect(pool.nextResetAt()).toEqual(new Date(now + 2 * HOUR));
+    });
+  });
+
+  it('sets an exhausted key aside, and returns to it once its limit resets', () => {
     let now = 1_000_000;
     const pool = keys(() => now);
     expect(pool.current()?.label).toBe('a');
@@ -212,6 +261,7 @@ describe('a model’s own limit', () => {
     pool.recordRateLimit('a', { status: 'rejected', ...unnamed }, FABLE, true);
     pool.recordRateLimit('a', { status: 'allowed_warning', ...unnamed, utilization: 1 }, FABLE, true);
     expect(pool.report()[0]?.models).toEqual([{ name: 'Fable', utilization: 90, resetsAt: null }]);
+    pool.markExhausted('b', 1_000_000 + HOUR);
     expect(pool.current(FABLE)?.label).toBe('a');
 
     // A window the event names is recorded as it is, and so is the session's own off a fallback.

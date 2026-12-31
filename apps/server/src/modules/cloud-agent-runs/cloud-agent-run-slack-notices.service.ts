@@ -75,7 +75,7 @@ const TEXTS: Record<string, string> = {
 };
 const STATUSES = Object.keys(TEXTS);
 
-function slackFromEnv(): SlackNotices | null {
+export function slackFromEnv(): SlackNotices | null {
   const slack = configFromEnv().connectors.slack;
   return slack ? { client: new SlackClient(slack.botToken), workspaceId: slack.workspaceId } : null;
 }

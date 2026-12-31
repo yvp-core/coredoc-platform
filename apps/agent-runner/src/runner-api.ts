@@ -1,5 +1,8 @@
 import { setTimeout } from 'node:timers/promises';
 import {
+  type AssignSubscriptionKeyRequest,
+  type AssignSubscriptionKeyResponse,
+  AssignSubscriptionKeyResponseSchema,
   type AttachIssueRequest,
   type AttachIssueResponse,
   AttachIssueResponseSchema,
@@ -121,6 +124,20 @@ export class RunnerApiClient {
   async heartbeat(turn: TurnRef, versions: RunnerVersions): Promise<HeartbeatResponse> {
     const response = await this.send('POST', `/turns/${turn.turnId}/heartbeat`, { versions }, turn, 'never');
     return HeartbeatResponseSchema.parse(await this.json(response));
+  }
+
+  /** The latest answer stands, so a repeat is harmless. Null from a server without the route. */
+  async assignSubscriptionKey(
+    turn: TurnRef,
+    request: AssignSubscriptionKeyRequest,
+  ): Promise<AssignSubscriptionKeyResponse | null> {
+    try {
+      const response = await this.send('POST', `/turns/${turn.turnId}/subscription-key`, request, turn, 'idempotent');
+      return AssignSubscriptionKeyResponseSchema.parse(await this.json(response));
+    } catch (error) {
+      if (error instanceof RunnerApiError && error.status === 404) return null;
+      throw error;
+    }
   }
 
   /** Retried after an ambiguous failure too: a batch shown twice beats a turn lost to a blip. */

@@ -88,6 +88,7 @@ CLOUD_AGENT_RUNS_TEST_DATABASE_URL="${database_url}" \
     src/modules/cloud-agent-runs/cloud-agent-runs-request-repo.postgres.integration.test.ts \
     src/modules/cloud-agent-runs/cloud-agent-run-trigger.postgres.integration.test.ts \
     src/modules/cloud-agent-runs/cloud-agent-runs-limits.postgres.integration.test.ts \
+    src/modules/cloud-agent-runs/cloud-agent-runs-keys.postgres.integration.test.ts \
     src/modules/cloud-agent-runs/cloud-agent-runs-workflows.postgres.integration.test.ts \
     src/modules/cloud-agent-runs/cloud-agent-runs-google.postgres.integration.test.ts \
     src/modules/cloud-agent-runs/cloud-agent-runs-consultant.postgres.integration.test.ts \

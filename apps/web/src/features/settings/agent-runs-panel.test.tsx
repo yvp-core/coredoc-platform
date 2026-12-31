@@ -58,6 +58,11 @@ beforeEach(() => {
     autoContinueOnReview: false,
     maxAutoContinuations: 3,
     model: null,
+    keyAlertMode: 'average',
+    keyAlertFiveHourPercent: 80,
+    keyAlertSevenDayPercent: 80,
+    keyAlertRecipients: [],
+    slack: { configured: true },
     google: { configured: false, sharedDriveId: null },
     availability: { available: true, reasons: [], repositoryReasons: [], issueReasons: [] },
     trigger: { ready: false, projectKeys: ['ORD'], reasons: [] },
@@ -108,7 +113,7 @@ async function choose(select: string, option: string) {
 function mount() {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <AgentRunsPanel wsId="ws1" />
+      <AgentRunsPanel wsId="ws1" slug="acme" />
     </QueryClientProvider>,
   );
 }
@@ -130,6 +135,29 @@ describe('AgentRunsPanel', () => {
       expect(writes).toEqual([{ method: 'PUT', path: SETTINGS_PATH, body: { takeOverOwnership: true } }]),
     );
     expect(await screen.findByText(/Jira-triggered runs act as admin@x.test/)).toBeInTheDocument();
+  });
+
+  it('saves whom to alert about the subscription keys, and when', async () => {
+    settings = { ...settings, enabled: true, slack: { configured: false } };
+    mount();
+    expect(await screen.findByText(/Slack is not set up on this server/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Every key' }));
+    fireEvent.change(screen.getByLabelText('5-hour limit (%)'), { target: { value: '70' } });
+    fireEvent.change(screen.getByLabelText('Weekly limits (%)'), { target: { value: '90' } });
+    fireEvent.change(screen.getByLabelText('Send alerts to'), {
+      target: { value: '#agent-keys\n\n ops@x.test ' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+
+    await waitFor(() =>
+      expect(writes[0]?.body).toMatchObject({
+        keyAlertMode: 'every',
+        keyAlertFiveHourPercent: 70,
+        keyAlertSevenDayPercent: 90,
+        keyAlertRecipients: ['#agent-keys', 'ops@x.test'],
+      }),
+    );
+    expect(screen.getByRole('link', { name: 'Key usage and alerts' })).toHaveAttribute('href', '/w/acme/key-alerts');
   });
 
   it('mints a runner token shown once, lists it, and revokes it', async () => {
@@ -275,6 +303,10 @@ describe('AgentRunsPanel', () => {
             autoContinueOnReview: true,
             maxAutoContinuations: 2,
             model: 'test-model',
+            keyAlertMode: 'average',
+            keyAlertFiveHourPercent: 80,
+            keyAlertSevenDayPercent: 80,
+            keyAlertRecipients: [],
           },
         },
       ]),

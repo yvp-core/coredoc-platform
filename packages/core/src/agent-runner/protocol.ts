@@ -534,6 +534,27 @@ export const HeartbeatResponseSchema = z.object({
 });
 export type HeartbeatResponse = z.infer<typeof HeartbeatResponseSchema>;
 
+/**
+ * Which subscription key the turn's session should run on. Asked before each session and after each
+ * limit, so the runners of one token spread over their keys. Added within protocol version 2: a
+ * server without the route answers 404 and the runner chooses by what it knows itself.
+ */
+export const AssignSubscriptionKeyRequestSchema = z.object({
+  /** The model the session will run; null means Claude Code's default model. */
+  model: z.string().max(128).nullable(),
+  /** The keys as this runner knows them, in configured order. */
+  keys: z.array(SubscriptionKeyStatusSchema).min(1).max(MAX_SUBSCRIPTION_KEYS),
+});
+export type AssignSubscriptionKeyRequest = z.infer<typeof AssignSubscriptionKeyRequestSchema>;
+
+export const AssignSubscriptionKeyResponseSchema = z.object({
+  /** Null when no key can run the model now. */
+  label: z.string().nullable(),
+  /** The same keys as all runners of the token know them together. */
+  keys: z.array(SubscriptionKeyStatusSchema),
+});
+export type AssignSubscriptionKeyResponse = z.infer<typeof AssignSubscriptionKeyResponseSchema>;
+
 export const AGENT_TODO_STATUSES = ['pending', 'in_progress', 'completed'] as const;
 
 const boundedText = z.string().max(16_384);

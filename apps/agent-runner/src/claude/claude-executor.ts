@@ -16,6 +16,7 @@ import {
   type ResolvedManifest,
   type ResolvedWorkflow,
   RunFailureCode,
+  type RunnerEvent,
   RunnerStartupProblemCode,
   ToolAccess,
   defaultRetryDelay,
@@ -33,7 +34,7 @@ import { type BotGithubOptions, botGithub, checkBotPermissions, requireBot } fro
 import { pullFeedback } from '../github/pull-feedback.js';
 import { sdkPlugins } from '../manifest.js';
 import { type PackageRegistry, writeUserRegistryConfig } from '../package-registries.js';
-import type { RunnerApiClient } from '../runner-api.js';
+import { LeaseLostError, type RunnerApiClient } from '../runner-api.js';
 import { type TurnExecutor, type TurnIO, type TurnResult, TurnAbandoned } from '../runner.js';
 import { deliver } from '../delivery/deliver.js';
 import { failedOutcome as failed, reportingFailures, TurnFailure } from '../turn-failure.js';
@@ -594,8 +595,13 @@ export class ClaudeExecutor implements TurnExecutor {
     const closesBefore = control.closes ?? 0;
     let previous: SessionOutcome | null = null;
     for (;;) {
-      const next = keys ? runnable(keys, session) : null;
+      const next = keys ? await this.nextKey(io, keys, session) : null;
       if (keys && !next) {
+        if (previous?.result) {
+          await io.emit([doneEvent(previous.result, false, turn)]).catch((error) => {
+            this.log(`the session's end was not recorded: ${error instanceof Error ? error.message : String(error)}`);
+          });
+        }
         return {
           failure: allKeysExhausted(keys, session),
           result: previous?.result ?? null,
@@ -631,12 +637,44 @@ export class ClaudeExecutor implements TurnExecutor {
       outcome.result ??= previous?.result ?? null;
       outcome.ranOn = session;
       if (!outcome.rotate) return outcome;
-      const then = keys && runnable(keys, session);
-      this.log(
-        `subscription key ${key?.label} reached its limit${then && then.session === session ? `; continuing with ${then.key.label}` : ''}`,
-      );
+      this.log(`subscription key ${key?.label} reached its limit`);
       previous = outcome;
     }
+  }
+
+  /** The key and the model the session runs on next: the model it is on, else the phase's fallback. */
+  private async nextKey(
+    io: TurnIO,
+    keys: SubscriptionKeys,
+    session: SessionModel,
+  ): Promise<{ key: SubscriptionKey; session: SessionModel } | null> {
+    for (const candidate of [session, session.fallback]) {
+      const key = candidate && (await this.assignedKey(io, keys, candidate.model));
+      if (key) {
+        this.log(`the session runs on subscription key ${key.label}`);
+        return { key, session: candidate };
+      }
+    }
+    return null;
+  }
+
+  /** The server's choice, which knows what the other runners use; this process's own when it gives none. */
+  private async assignedKey(
+    io: TurnIO,
+    keys: SubscriptionKeys,
+    model: string | null | undefined,
+  ): Promise<SubscriptionKey | null> {
+    try {
+      const answer = await io.assignSubscriptionKey({ model: model ?? null, keys: keys.report() });
+      if (answer) {
+        keys.recordShared(answer.keys);
+        return answer.label === null ? null : (keys.named(answer.label) ?? keys.current(model));
+      }
+    } catch (error) {
+      if (error instanceof LeaseLostError) throw error;
+      this.log(`the server assigned no subscription key: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return keys.current(model);
   }
 
   private async runSessionOnce(
@@ -762,10 +800,8 @@ export class ClaudeExecutor implements TurnExecutor {
                 // Read before the key is set aside: the windows say when it resets if the stream did not.
                 await recordPlanUsage(keys, key.label, stream.planUsage);
                 keys.markExhausted(key.label, rejectedResetsAt ?? null, text, model);
-                if (!closed) {
-                  if (runnable(keys, session)) outcome.rotate = true;
-                  else fail(allKeysExhausted(keys, session));
-                }
+                // Also after the last key this process knows of: asking for the next one reports the refusal.
+                if (!closed) outcome.rotate = true;
               }
             } else if (!parked) {
               const failure = classifyModelFailure({
@@ -800,13 +836,7 @@ export class ClaudeExecutor implements TurnExecutor {
           events.push(...activity.flush());
           // A session continuing under another key is not done.
           if (!outcome.rotate) {
-            events.push({
-              type: 'done',
-              ok: outcome.failure === null,
-              costUsd: spendOf(message, turn)?.costUsd,
-              numTurns: message.num_turns,
-              durationMs: message.duration_ms,
-            });
+            events.push(doneEvent(message, outcome.failure === null, turn));
           }
         }
         await io.emit(events);
@@ -1082,18 +1112,6 @@ function missingLimit(turn: TurnAssignment): TurnOutcome | null {
   return null;
 }
 
-/** The key and the model the session can run on now: the model it is on, else the phase's fallback. */
-function runnable(
-  keys: SubscriptionKeys,
-  session: SessionModel,
-): { key: SubscriptionKey; session: SessionModel } | null {
-  const key = keys.current(session.model);
-  if (key) return { key, session };
-  const { fallback } = session;
-  const backup = fallback && keys.current(fallback.model);
-  return fallback && backup ? { key: backup, session: fallback } : null;
-}
-
 /** The activity line of a session that moved to its phase's fallback; the run page shows what follows the tag. */
 function fallbackNotice(keys: SubscriptionKeys, session: SessionModel): string {
   const resetsAt = keys.nextResetAt(session.fallbackFor)?.toISOString();
@@ -1146,6 +1164,16 @@ async function recordPlanUsage(
 function sessionFailureOutcome(failure: SessionFailure): TurnOutcome {
   if (failure.transient) return { kind: 'transient', reason: failure.reason.slice(0, 2_000) };
   return failed(new TurnFailure(failure.code, failure.reason));
+}
+
+function doneEvent(result: NonNullable<SessionOutcome['result']>, ok: boolean, turn: TurnAssignment): RunnerEvent {
+  return {
+    type: 'done',
+    ok,
+    costUsd: spendOf(result, turn)?.costUsd,
+    numTurns: result.num_turns,
+    durationMs: result.duration_ms,
+  };
 }
 
 function lastMessageOf(result: SessionOutcome['result']): string | null {

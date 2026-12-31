@@ -1,6 +1,8 @@
 /** One turn at a time per process; a stopped or lease-lost turn is not completed. */
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  type AssignSubscriptionKeyRequest,
+  type AssignSubscriptionKeyResponse,
   type AttachIssueRequest,
   type AttachIssueResponse,
   type DeliveryReport,
@@ -28,6 +30,8 @@ import { secretMasker } from './mask-secrets.js';
 import { LeaseLostError, type RunnerApiClient, type TurnRef } from './runner-api.js';
 
 export interface TurnIO {
+  /** The subscription key the next session should run on; null when the server does not assign keys. */
+  assignSubscriptionKey(request: AssignSubscriptionKeyRequest): Promise<AssignSubscriptionKeyResponse | null>;
   emit(events: RunnerEvent[]): Promise<void>;
   /** Aborted when the server answers `stop` or the lease is lost: end the session at once. */
   signal: AbortSignal;
@@ -283,6 +287,7 @@ export class Runner {
             else throw error;
           }
         },
+        assignSubscriptionKey: (request) => this.options.api.assignSubscriptionKey(ref, request),
         proposeScope: (proposal) => this.options.api.proposeScope(ref, mask(proposal)),
         submitResult: (submitted) => this.options.api.submitResult(ref, mask(submitted)),
         requestRepo: async (requested) => {

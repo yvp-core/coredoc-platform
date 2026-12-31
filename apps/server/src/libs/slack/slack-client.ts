@@ -36,9 +36,9 @@ export class SlackClient {
     }
   }
 
-  /** A user id as the channel opens the direct conversation; `chat:write` is enough. */
-  async postMessage(userId: string, text: string): Promise<void> {
-    await this.call('chat.postMessage', { channel: userId, text });
+  /** A user id as the channel opens the direct conversation; `chat:write` is enough. The app must be in a channel it posts to. */
+  async postMessage(channel: string, text: string): Promise<void> {
+    await this.call('chat.postMessage', { channel, text });
   }
 
   private async call(method: string, params: Record<string, string>): Promise<Record<string, unknown>> {

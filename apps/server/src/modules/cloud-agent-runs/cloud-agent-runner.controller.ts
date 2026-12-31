@@ -15,6 +15,8 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import {
+  type AssignSubscriptionKeyRequest,
+  AssignSubscriptionKeyRequestSchema,
   type AttachIssue,
   AttachIssueRequestSchema,
   ClaimRequestSchema,
@@ -123,6 +125,19 @@ export class CloudAgentRunnerController {
     @Body(new ZodValidationPipe(HeartbeatRequestSchema)) body: HeartbeatRequest,
   ) {
     return this.turns.heartbeat(turnLease(request, turnId, lease), body.versions);
+  }
+
+  @Post('turns/:turnId/subscription-key')
+  @HttpCode(200)
+  @WorkspaceRole('admin')
+  @RequirePermission(TokenPermission.AgentRunnerRun)
+  assignSubscriptionKey(
+    @Req() request: RunnerRequest,
+    @Param('turnId', ParseUUIDPipe) turnId: string,
+    @Headers(RUNNER_LEASE_HEADER) lease: string | undefined,
+    @Body(new ZodValidationPipe(AssignSubscriptionKeyRequestSchema)) body: AssignSubscriptionKeyRequest,
+  ) {
+    return this.turns.assignSubscriptionKey(turnLease(request, turnId, lease), body);
   }
 
   @Post('turns/:turnId/events')

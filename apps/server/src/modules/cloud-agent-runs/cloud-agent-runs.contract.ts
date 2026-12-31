@@ -9,6 +9,7 @@ import { MAX_SPEC_MARKDOWN_BYTES } from './cloud-agent-run-scope.service.js';
 import { WorkflowAccessSchema } from './cloud-agent-run-workflows.service.js';
 import { QuestionAudience, RunStatus } from './run-states.js';
 import { WorkflowTriggersSchema } from './run-workflow.js';
+import { KeyAlertMode } from './subscription-key-alerts.js';
 
 /** Upper-cased before matching. */
 export const ISSUE_KEY_RE = /^[A-Z][A-Z0-9_]{0,63}-[1-9][0-9]{0,17}$/;
@@ -67,6 +68,16 @@ const jiraStatusName = (field: string) =>
     .nullable()
     .optional();
 
+/** A Slack channel by name or id. */
+const SLACK_CHANNEL_RE = /^(#[^\s#,@<>]{1,80}|[CG][A-Z0-9]{7,20})$/;
+const KeyAlertRecipientSchema = z
+  .string()
+  .trim()
+  .max(255)
+  .refine((value) => SLACK_CHANNEL_RE.test(value) || z.email().safeParse(value).success, {
+    error: 'a recipient is an email, a #channel or a Slack channel id',
+  });
+
 export const UpdateSettingsSchema = z
   .object({
     takeOverOwnership: z.literal(true).optional(),
@@ -110,6 +121,15 @@ export const UpdateSettingsSchema = z
     workflowResponders: WorkflowAccessSchema.optional(),
     /** Replaces the whole map; a workflow left out is not started by a status. */
     workflowTriggers: WorkflowTriggersSchema.optional(),
+    keyAlertMode: z.enum(KeyAlertMode).optional(),
+    keyAlertFiveHourPercent: intBetween('keyAlertFiveHourPercent', 1, 100).optional(),
+    keyAlertSevenDayPercent: intBetween('keyAlertSevenDayPercent', 1, 100).optional(),
+    /** Replaces the whole list; an empty list turns the alerts off. */
+    keyAlertRecipients: z
+      .array(KeyAlertRecipientSchema)
+      .max(20, { error: 'keyAlertRecipients takes at most 20 recipients' })
+      .transform((recipients) => [...new Set(recipients)])
+      .optional(),
   })
   .strict();
 export type UpdateSettingsInput = z.infer<typeof UpdateSettingsSchema>;
