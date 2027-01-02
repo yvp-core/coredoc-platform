@@ -1027,6 +1027,19 @@ branch must build on that branch, not the default one.
 - For a branch named after something else, `list_branches` names a
   repository's branches without cloning it. A turn clones at most 20
   repositories with `read_repo`, apart from the run's repository cap.
+- **The pull requests of an issue.** In a run that has an issue, a turn that
+  can read repositories also has `find_pull_requests`: the pull requests that
+  name the issue's key in their title, description or head branch, in every
+  repository the turn may read, whoever opened them. Each is listed with its
+  state, base and head branch, head commit and labels. With `branch`, it also
+  says whether each one's head commit is in that branch of its repository, for
+  a workflow that must know what has reached the branch an environment is
+  deployed from; a pull request merged into that branch counts as in it. The
+  runner asks GitHub with the bot token, which the session never holds: one
+  request per repository for its 100 most recently updated pull requests, and
+  one per listed pull request when `branch` is given. A repository the token
+  cannot read is named in the answer and does not fail the call. Titles,
+  branch names and labels are text people wrote, and the answer says so.
 - A scope that finds no repository needs a change sets `noCodeChange` and
   lists none. Accepting it ends the run with the specification as its
   outcome: no implement phase, no pull request.

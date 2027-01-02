@@ -925,6 +925,18 @@ export const ListBranchesRequestSchema = z.object({
   contains: z.string().trim().min(1).max(255).optional(),
 });
 
+/** Runner-local, scope and implement: the pull requests that name the run's issue, in the repositories the turn may read. */
+export const FindPullRequestsRequestSchema = z.object({
+  /** Also say whether each pull request's head commit is in this branch of its repository. */
+  branch: z
+    .string()
+    .trim()
+    .min(1)
+    .max(255)
+    .regex(/^[A-Za-z0-9._/-]+$/)
+    .optional(),
+});
+
 /** Validated like proposal repositories and against the repository cap. */
 export const RequestRepoRequestSchema = z.object({
   key: z.string().trim().min(1).max(255),
