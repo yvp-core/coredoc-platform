@@ -30,6 +30,7 @@ import { listBaseCandidates } from '../git/branch-scan.js';
 import { branchLister, repositoryReader } from '../git/read-repo.js';
 import { type Clone, TurnGit } from '../git/turn-git.js';
 import { type BotGithubOptions, botGithub, checkBotPermissions, requireBot } from '../github/bot-github.js';
+import { issuePullFinder } from '../github/issue-pulls.js';
 import { pullFeedback } from '../github/pull-feedback.js';
 import { sdkPlugins } from '../manifest.js';
 import { type PackageRegistry, writeUserRegistryConfig } from '../package-registries.js';
@@ -287,6 +288,9 @@ export class ClaudeExecutor implements TurnExecutor {
     if (turn.branchScan) {
       control.readRepository = repositoryReader(git, turn.branchScan, paths.work);
       control.listBranches = branchLister(git, turn.branchScan, paths.work);
+      if (turn.run.issueKey) {
+        control.findPullRequests = issuePullFinder(() => botGithub(this.options), turn.branchScan, turn.run.issueKey);
+      }
     }
     control.readPullFeedback = () =>
       pullFeedback(
@@ -531,6 +535,9 @@ export class ClaudeExecutor implements TurnExecutor {
     if (branchScan) {
       control.readRepository = repositoryReader(git, branchScan, paths.work);
       control.listBranches = branchLister(git, branchScan, paths.work);
+      if (turn.run.issueKey) {
+        control.findPullRequests = issuePullFinder(() => botGithub(this.options), branchScan, turn.run.issueKey);
+      }
     }
     const questions = new QuestionBridge(turn, io, control.resultPath);
     if (io.checkpoint.aborted) throw new TurnAbandoned();

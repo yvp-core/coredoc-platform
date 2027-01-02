@@ -58,7 +58,26 @@ export interface IssueComment {
 /** `ambiguous`: look the pull request up before retrying. */
 export type CreateResult = { kind: 'created'; number: number } | { kind: 'no_commits' } | { kind: 'ambiguous' };
 
-const label = (repository: AssignedRepository) => `${repository.github.owner}/${repository.github.name}`;
+/** What a request needs of a repository: a read of one the run did not clone has no more. */
+export type RepositoryRef = Pick<AssignedRepository, 'key' | 'github'>;
+
+/** A pull request as the list of a repository's pull requests gives it. */
+export interface ListedPull {
+  number: number;
+  title: string;
+  body: string | null;
+  open: boolean;
+  draft: boolean;
+  merged: boolean;
+  base: string;
+  head: string;
+  /** The head commit. */
+  sha: string;
+  labels: string[];
+  updatedAt: string;
+}
+
+const label = (repository: RepositoryRef) => `${repository.github.owner}/${repository.github.name}`;
 
 export const GITHUB_API_VERSION = '2022-11-28';
 
@@ -164,6 +183,73 @@ export class GithubApi {
           head: typeof pull.head?.sha === 'string' ? pull.head.sha : null,
         }
       : null;
+  }
+
+  /**
+   * The 100 most recently updated pull requests of a repository, in any state. Null when the bot's
+   * token cannot read them: one unreadable repository does not end a search across many.
+   */
+  async listRecentPulls(repository: RepositoryRef): Promise<ListedPull[] | null> {
+    const response = await this.get(
+      `${this.repoPath(repository)}/pulls?state=all&sort=updated&direction=desc&per_page=100`,
+      repository,
+    );
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    const pulls = (await response.json().catch(() => [])) as Array<{
+      number?: unknown;
+      title?: unknown;
+      body?: unknown;
+      state?: unknown;
+      draft?: unknown;
+      merged_at?: unknown;
+      updated_at?: unknown;
+      base?: { ref?: unknown };
+      head?: { ref?: unknown; sha?: unknown };
+      labels?: Array<{ name?: unknown }>;
+    }>;
+    if (!Array.isArray(pulls)) return null;
+    return pulls.flatMap((pull) =>
+      typeof pull.number === 'number' &&
+      typeof pull.base?.ref === 'string' &&
+      typeof pull.head?.ref === 'string' &&
+      typeof pull.head.sha === 'string'
+        ? [
+            {
+              number: pull.number,
+              title: typeof pull.title === 'string' ? pull.title : '',
+              body: typeof pull.body === 'string' ? pull.body : null,
+              open: pull.state === 'open',
+              draft: pull.draft === true,
+              merged: typeof pull.merged_at === 'string',
+              base: pull.base.ref,
+              head: pull.head.ref,
+              sha: pull.head.sha,
+              labels: (pull.labels ?? []).flatMap(({ name }) => (typeof name === 'string' ? [name] : [])),
+              updatedAt: typeof pull.updated_at === 'string' ? pull.updated_at : 'unknown',
+            },
+          ]
+        : [],
+    );
+  }
+
+  /** Whether a branch holds a commit. Null when the repository has no such branch, or no such commit. */
+  async containsCommit(repository: RepositoryRef, branch: string, sha: string): Promise<boolean | null> {
+    const response = await this.get(
+      `${this.repoPath(repository)}/compare/${encodeURIComponent(branch)}...${encodeURIComponent(sha)}?per_page=1`,
+      repository,
+    );
+    if (response.status === 404) {
+      await response.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    const body = (await (await this.ok(response, repository, RunFailureCode.GithubError)).json().catch(() => ({}))) as {
+      status?: unknown;
+    };
+    // The commit against the branch: `ahead` and `diverged` have commits the branch lacks.
+    return body.status === 'identical' || body.status === 'behind';
   }
 
   /** The latest run of each check on a commit; the first 100. */
@@ -286,16 +372,16 @@ export class GithubApi {
     );
   }
 
-  private repoPath(repository: AssignedRepository): string {
+  private repoPath(repository: RepositoryRef): string {
     return `/repos/${encodeURIComponent(repository.github.owner)}/${encodeURIComponent(repository.github.name)}`;
   }
 
-  private base(repository: AssignedRepository): string {
+  private base(repository: RepositoryRef): string {
     return repository.github.apiBaseUrl.replace(/\/+$/, '');
   }
 
   /** A redirect means the repository moved; any other refusal is permanent for this turn. */
-  private async ok(response: Response, repository: AssignedRepository, failure: RunnerFailureCode): Promise<Response> {
+  private async ok(response: Response, repository: RepositoryRef, failure: RunnerFailureCode): Promise<Response> {
     if (response.ok) return response;
     await response.body?.cancel().catch(() => undefined);
     if (response.status >= 300 && response.status < 400) {
@@ -304,14 +390,14 @@ export class GithubApi {
     throw new TurnFailure(failure, `GitHub refused a request for ${label(repository)} (HTTP ${response.status}).`);
   }
 
-  private get(path: string, repository: AssignedRepository, failure: RunnerFailureCode = RunFailureCode.GithubError) {
+  private get(path: string, repository: RepositoryRef, failure: RunnerFailureCode = RunFailureCode.GithubError) {
     return this.send('GET', path, repository, failure);
   }
 
   private send(
     method: 'GET' | 'PATCH',
     path: string,
-    repository: AssignedRepository,
+    repository: RepositoryRef,
     failure: RunnerFailureCode,
     body?: unknown,
   ): Promise<Response> {

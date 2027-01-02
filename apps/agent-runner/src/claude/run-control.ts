@@ -9,6 +9,7 @@ import {
   AskedQuestionSchema,
   type AssignedRepository,
   AttachIssueRequestSchema,
+  FindPullRequestsRequestSchema,
   MAX_QUESTION_BATCH_BYTES,
   MAX_QUESTIONS_PER_BATCH,
   MAX_SPEC_MARKDOWN_CHARS,
@@ -55,6 +56,8 @@ export interface RunControlState {
   /** Turns with a branch scan; throws with the reason the agent should see. */
   readRepository?: (key: string, branch?: string) => Promise<RepositoryRead>;
   listBranches?: (key: string, contains?: string) => Promise<string>;
+  /** Turns with a branch scan of a run that has an issue; throws with the reason the agent should see. */
+  findPullRequests?: (branch?: string) => Promise<string>;
   /** The last phase of a workflow with repositories; throws with the reason the agent should see. */
   readPullFeedback?: () => Promise<string>;
   /** The last phase of a workflow with repositories: commits and pushes the work so far; throws with the reason the agent should see. */
@@ -257,6 +260,18 @@ export function runControlServer(
       }
     },
   );
+  const findPullRequests = tool(
+    'find_pull_requests',
+    "List the pull requests that name this run's issue key in their title, description or branch, in the workspace repositories this run may read: each with its state, base and head branch, head commit and labels. It reads the 100 most recently updated pull requests of each repository. branch also says whether each one's head commit is in that branch of its repository: the branch an environment is deployed from, for example.",
+    FindPullRequestsRequestSchema.shape,
+    async (args) => {
+      try {
+        return { content: [{ type: 'text' as const, text: await state.findPullRequests!(args.branch) }] };
+      } catch (error) {
+        return { isError: true, content: [{ type: 'text' as const, text: (error as Error).message }] };
+      }
+    },
+  );
   const readPrFeedback = tool(
     'read_pr_feedback',
     "Read the checks (with the end of each failed job's log), reviews, review comments and conversation comments on this run's pull requests, oldest first.",
@@ -443,7 +458,11 @@ export function runControlServer(
   const asking = state.questionBatches ? [askQuestions] : [];
   const transferring = state.driveFiles ? [fetchDriveFile, ...(state.driveFiles.store ? [storeDriveFile] : [])] : [];
   const starting = state.startsFromInput ? [attachIssue, setRunTitle] : [];
-  const reading = [...(state.readRepository ? [readRepo] : []), ...(state.listBranches ? [listBranches] : [])];
+  const reading = [
+    ...(state.readRepository ? [readRepo] : []),
+    ...(state.listBranches ? [listBranches] : []),
+    ...(state.findPullRequests ? [findPullRequests] : []),
+  ];
   const saving = state.saveProgress ? [saveProgress] : [];
   const feedback = state.readPullFeedback ? [readPrFeedback] : [];
   const requesting = state.cloneRepository ? [requestRepo] : [];
